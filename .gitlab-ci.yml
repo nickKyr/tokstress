@@ -1,5 +1,22 @@
 # Pipeline: lint -> build -> test -> benchmark -> docs -> package
 # Badges in README.md read the pipeline status and the coverage value reported by the `test` job.
+variables:
+  CI_IMAGE: $CI_REGISTRY_IMAGE/ci:1      # bump to ci:2 when you change ci/Dockerfile
+
+# ------------------------------------------------------------------ CI image
+ci-image:
+  stage: .pre                            # built-in stage that runs before all others
+  image: docker:27
+  services: [docker:27-dind]
+  variables:
+    DOCKER_TLS_CERTDIR: "/certs"
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes: [ci/Dockerfile]
+  script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+    - docker build -t "$CI_IMAGE" ci/
+    - docker push "$CI_IMAGE"
 
 stages: [lint, build, test, benchmark, docs, package]
 
@@ -39,27 +56,22 @@ hadolint:
   stage: lint
   image: hadolint/hadolint:latest-debian
   script:
-    - hadolint Dockerfile
+    - hadolint Dockerfile ci/Dockerfile
 
 # ------------------------------------------------------------------ C++ toolchain
 .cpp:
-  image: ubuntu:24.04
+  image: $CI_IMAGE
   variables:
-    DEBIAN_FRONTEND: noninteractive
-    VCPKG_ROOT: $CI_PROJECT_DIR/.cache/vcpkg-root
     VCPKG_DEFAULT_BINARY_CACHE: $CI_PROJECT_DIR/.cache/vcpkg-archives
+  retry:
+    max: 2
+    when: [runner_system_failure, stuck_or_timeout_failure, script_failure]
   cache:
     key:
       files: [vcpkg.json]
       prefix: vcpkg
     paths: [.cache/vcpkg-archives]
   before_script:
-    - apt-get update -qq
-    - >-
-      apt-get install -y -qq --no-install-recommends build-essential cmake ninja-build git curl
-      zip unzip tar pkg-config ca-certificates python3 python3-matplotlib gcovr > /dev/null
-    - git clone --quiet https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
-    - $VCPKG_ROOT/bootstrap-vcpkg.sh -disableMetrics
     - mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
 
 # ------------------------------------------------------------------ build

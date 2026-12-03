@@ -20,5 +20,5 @@ RUN --mount=type=cache,target=/root/.cache/vcpkg \
 FROM ubuntu:24.04
 RUN useradd --create-home --uid 10001 app
 COPY --from=builder /out/bin/ /usr/local/bin/
-USER app
+USER 10001
 ENTRYPOINT ["tokstress"]
