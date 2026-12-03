@@ -52,7 +52,7 @@ SendTimes run(LoadMode mode, double rate, unsigned workers, Duration duration) {
 std::size_t pairs_closer_than(const std::vector<TimePoint>& times, Duration window) {
     std::size_t count = 0;
     for (std::size_t i = 1; i < times.size(); ++i) {
-        count += times[i] - times[i - 1] < window ? 1 : 0;
+        count += times[i] - times[i - 1] < window ? 1U : 0U;
     }
     return count;
 }

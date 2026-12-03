@@ -312,7 +312,7 @@ TEST(LoadYamlConfig, RejectsUnknownBackendModeWorkloadOrTokensFrom) {
 }
 
 TEST(LoadYamlConfig, RejectsInvalidDurationFields) {
-    for (const std::string& key :
+    for (const std::string key :
          {"duration", "warmup", "drain_timeout", "connect_timeout", "abort_after",
           "first_byte_timeout", "ttft_timeout", "request_timeout"}) {
         const std::string path = write_temp_file(key + ": not-a-duration\n", ".yaml");
@@ -324,7 +324,7 @@ TEST(LoadYamlConfig, RejectsInvalidDurationFields) {
 }
 
 TEST(LoadYamlConfig, RejectsInvalidSloDurations) {
-    for (const std::string& key : {"ttft", "tpot", "e2e"}) {
+    for (const std::string key : {"ttft", "tpot", "e2e"}) {
         const std::string path = write_temp_file("slo:\n  " + key + ": not-a-duration\n", ".yaml");
         RunConfig cfg;
         const auto err = load_yaml_config(path, cfg);

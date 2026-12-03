@@ -35,11 +35,15 @@ public:
     }
 
     asio::awaitable<IoResult> async_read_some(asio::mutable_buffer buf) override {
-        co_return co_await socket_.async_read_some(buf, asio::as_tuple(asio::use_awaitable));
+        const auto [ec, n] =
+            co_await socket_.async_read_some(buf, asio::as_tuple(asio::use_awaitable));
+        co_return IoResult{ec, n};
     }
 
     asio::awaitable<IoResult> async_write_some(asio::const_buffer buf) override {
-        co_return co_await socket_.async_write_some(buf, asio::as_tuple(asio::use_awaitable));
+        const auto [ec, n] =
+            co_await socket_.async_write_some(buf, asio::as_tuple(asio::use_awaitable));
+        co_return IoResult{ec, n};
     }
 
     void close() override {
@@ -58,18 +62,24 @@ public:
 
     asio::awaitable<asio::error_code> async_handshake(const std::string& sni_host) override {
         // SNI must be set before the handshake so virtual-hosted servers present the right cert.
-        ::SSL_set_tlsext_host_name(stream_.native_handle(), sni_host.c_str());
+        // Spelled out because the SSL_set_tlsext_host_name() macro contains an old-style cast.
+        ::SSL_ctrl(stream_.native_handle(), SSL_CTRL_SET_TLSEXT_HOSTNAME, TLSEXT_NAMETYPE_host_name,
+                   const_cast<char*>(sni_host.c_str()));
         const auto [ec] = co_await stream_.async_handshake(asio::ssl::stream_base::client,
                                                            asio::as_tuple(asio::use_awaitable));
         co_return ec;
     }
 
     asio::awaitable<IoResult> async_read_some(asio::mutable_buffer buf) override {
-        co_return co_await stream_.async_read_some(buf, asio::as_tuple(asio::use_awaitable));
+        const auto [ec, n] =
+            co_await stream_.async_read_some(buf, asio::as_tuple(asio::use_awaitable));
+        co_return IoResult{ec, n};
     }
 
     asio::awaitable<IoResult> async_write_some(asio::const_buffer buf) override {
-        co_return co_await stream_.async_write_some(buf, asio::as_tuple(asio::use_awaitable));
+        const auto [ec, n] =
+            co_await stream_.async_write_some(buf, asio::as_tuple(asio::use_awaitable));
+        co_return IoResult{ec, n};
     }
 
     void close() override {

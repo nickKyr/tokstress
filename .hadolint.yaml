@@ -1,0 +1,4 @@
+# DL3008 (pin apt versions): Ubuntu removes superseded package versions from its archive, so pinned
+# versions make later builds fail. The base image tag is what is pinned.
+ignored:
+  - DL3008
