@@ -1,0 +1,483 @@
+#include "tokstress/mock/mock_server.hpp"
+
+#include <algorithm>
+#include <array>
+#include <asio/experimental/awaitable_operators.hpp>
+#include <cctype>
+#include <charconv>
+#include <cstdio>
+#include <nlohmann/json.hpp>
+#include <optional>
+#include <random>
+#include <sstream>
+
+namespace tokstress::mock {
+
+namespace {
+
+using namespace asio::experimental::awaitable_operators;
+
+[[nodiscard]] std::string_view trim(std::string_view s) {
+    std::size_t b = 0;
+    std::size_t e = s.size();
+    while (b < e && std::isspace(static_cast<unsigned char>(s[b])) != 0) {
+        ++b;
+    }
+    while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1])) != 0) {
+        --e;
+    }
+    return s.substr(b, e - b);
+}
+
+[[nodiscard]] std::string ascii_lower(std::string_view s) {
+    std::string out(s);
+    std::transform(out.begin(), out.end(), out.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return out;
+}
+
+[[nodiscard]] std::string to_hex(std::size_t n) {
+    std::ostringstream oss;
+    oss << std::hex << n;
+    return oss.str();
+}
+
+asio::awaitable<bool> write_all(asio::ip::tcp::socket& socket, std::string_view data) {
+    std::size_t written = 0;
+    while (written < data.size()) {
+        auto [ec, n] = co_await socket.async_write_some(
+            asio::buffer(data.data() + written, data.size() - written),
+            asio::as_tuple(asio::use_awaitable));
+        if (ec) {
+            co_return false;
+        }
+        written += n;
+    }
+    co_return true;
+}
+
+asio::awaitable<bool> write_chunk(asio::ip::tcp::socket& socket, std::string_view data) {
+    // One write for the whole chunk (size line + data + trailing CRLF) rather than three, so a
+    // token never waits on more than one write/flush cycle.
+    std::string framed = to_hex(data.size());
+    framed += "\r\n";
+    framed += data;
+    framed += "\r\n";
+    co_return co_await write_all(socket, framed);
+}
+
+asio::awaitable<void> delay(asio::any_io_executor executor, Duration d) {
+    if (d <= Duration::zero()) {
+        co_return;
+    }
+    asio::steady_timer timer(executor);
+    timer.expires_after(d);
+    co_await timer.async_wait(asio::as_tuple(asio::use_awaitable));
+}
+
+[[nodiscard]] Duration jitter(std::mt19937_64& rng, Duration base, Duration spread) {
+    if (spread <= Duration::zero()) {
+        return base;
+    }
+    std::uniform_int_distribution<std::int64_t> dist(-spread.count(), spread.count());
+    const auto value = base.count() + dist(rng);
+    return Duration(value < 0 ? 0 : value);
+}
+
+}  // namespace
+
+MockServer::MockServer(MockConfig default_config) : default_config_(default_config) {}
+
+MockServer::~MockServer() {
+    stop();
+}
+
+void MockServer::start(unsigned short port) {
+    start_time_ = tokstress::now();
+    acceptor_ = std::make_unique<asio::ip::tcp::acceptor>(
+        io_context_, asio::ip::tcp::endpoint(asio::ip::address_v4::loopback(), port));
+    port_ = acceptor_->local_endpoint().port();
+    asio::co_spawn(io_context_, accept_loop(), asio::detached);
+    thread_ = std::thread([this] {
+        try {
+            io_context_.run();
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "tokstress mock: uncaught exception: %s\n", e.what());
+        }
+    });
+}
+
+void MockServer::stop() {
+    if (!thread_.joinable()) {
+        return;
+    }
+    io_context_.stop();
+    thread_.join();
+}
+
+std::string MockServer::base_url() const {
+    return "http://127.0.0.1:" + std::to_string(port_);
+}
+
+std::vector<ReceivedRequest> MockServer::received_requests() const {
+    std::lock_guard<std::mutex> lock(received_mutex_);
+    return received_;
+}
+
+asio::awaitable<void> MockServer::accept_loop() {
+    // `co_spawn(..., asio::detached)` has nowhere to deliver an exception - left uncaught
+    // anywhere in this call chain, asio calls std::terminate() and takes the whole process down
+    // over one bad request or a transient allocation failure under load. A test server must
+    // survive whatever its (possibly buggy, mid-development) client throws at it, so every step
+    // here - accepting, and spawning the handler - is defensive, not just the handler itself.
+    for (;;) {
+        try {
+            auto [ec, socket] =
+                co_await acceptor_->async_accept(asio::as_tuple(asio::use_awaitable));
+            if (ec) {
+                co_return;  // acceptor closed (server stopping)
+            }
+            asio::error_code nodelay_ec;
+            socket.set_option(asio::ip::tcp::no_delay(true), nodelay_ec);
+            asio::co_spawn(io_context_, serve_connection(std::move(socket)), asio::detached);
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "tokstress mock: accept_loop exception: %s\n", e.what());
+        }
+    }
+}
+
+asio::awaitable<void> MockServer::serve_connection(asio::ip::tcp::socket socket) {
+    try {
+        co_await serve_connection_impl(socket);
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "tokstress mock: serve_connection exception: %s\n", e.what());
+    }
+}
+
+asio::awaitable<void> MockServer::serve_connection_impl(asio::ip::tcp::socket& socket) {
+    std::mt19937_64 rng(std::random_device{}());
+    for (;;) {
+        std::string buf;
+        std::size_t pos = 0;
+        std::array<char, 1 << 16> read_arr{};
+
+        const auto fill = [&]() -> asio::awaitable<bool> {
+            auto [ec, n] = co_await socket.async_read_some(asio::buffer(read_arr),
+                                                           asio::as_tuple(asio::use_awaitable));
+            if (ec || n == 0) {
+                co_return false;
+            }
+            buf.append(read_arr.data(), n);
+            co_return true;
+        };
+
+        if (default_config_.idle_timeout > Duration::zero()) {
+            const auto first =
+                co_await (socket.async_wait(asio::ip::tcp::socket::wait_read,
+                                            asio::as_tuple(asio::use_awaitable)) ||
+                          delay(socket.get_executor(), default_config_.idle_timeout));
+            if (first.index() == 1) {
+                co_return;  // idle keep-alive timeout: drop the connection
+            }
+        }
+
+        auto nl = buf.find("\r\n", pos);
+        while (nl == std::string::npos) {
+            if (!co_await fill()) {
+                co_return;
+            }
+            nl = buf.find("\r\n", pos);
+        }
+        const std::string_view request_line(buf.data() + pos, nl - pos);
+        const auto first_space = request_line.find(' ');
+        const auto second_space = first_space == std::string_view::npos
+                                      ? std::string_view::npos
+                                      : request_line.find(' ', first_space + 1);
+        if (first_space == std::string_view::npos || second_space == std::string_view::npos) {
+            co_return;
+        }
+        const std::string target(
+            request_line.substr(first_space + 1, second_space - first_space - 1));
+        pos = nl + 2;
+
+        std::size_t content_length = 0;
+        bool client_wants_close = false;
+        while (true) {
+            auto hnl = buf.find("\r\n", pos);
+            while (hnl == std::string::npos) {
+                if (!co_await fill()) {
+                    co_return;
+                }
+                hnl = buf.find("\r\n", pos);
+            }
+            if (hnl == pos) {
+                pos = hnl + 2;
+                break;
+            }
+            const std::string_view line(buf.data() + pos, hnl - pos);
+            const auto colon = line.find(':');
+            if (colon != std::string_view::npos) {
+                const std::string name = ascii_lower(trim(line.substr(0, colon)));
+                const std::string_view value = trim(line.substr(colon + 1));
+                if (name == "content-length") {
+                    std::size_t v = 0;
+                    std::from_chars(value.data(), value.data() + value.size(), v);
+                    content_length = v;
+                } else if (name == "connection" &&
+                           ascii_lower(value).find("close") != std::string::npos) {
+                    client_wants_close = true;
+                }
+            }
+            pos = hnl + 2;
+        }
+        while (buf.size() - pos < content_length) {
+            if (!co_await fill()) {
+                co_return;
+            }
+        }
+        const std::string body = buf.substr(pos, content_length);
+
+        if (target == "/__stats") {
+            std::lock_guard<std::mutex> lock(received_mutex_);
+            nlohmann::json doc = nlohmann::json::array();
+            for (const auto& r : received_) {
+                doc.push_back({{"model", r.model},
+                               {"has_system_prompt", r.has_system_prompt},
+                               {"system_prompt_hash", r.system_prompt_hash},
+                               {"message_count", r.message_count}});
+            }
+            const std::string response_body = doc.dump();
+            const std::string headers =
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                "Content-Length: " +
+                std::to_string(response_body.size()) + "\r\nConnection: close\r\n\r\n";
+            co_await write_all(socket, headers);
+            co_await write_all(socket, response_body);
+            co_return;
+        }
+
+        const auto parsed = nlohmann::json::parse(body, nullptr, false);
+        const bool is_chat = target.find("chat/completions") != std::string::npos;
+
+        std::string model;
+        bool has_system = false;
+        std::size_t system_hash = 0;
+        std::size_t message_count = 0;
+        MockConfig effective = default_config_;
+        bool probability_overridden = false;
+        std::optional<std::uint32_t> max_tokens;
+
+        if (!parsed.is_discarded() && parsed.is_object()) {
+            if (parsed.contains("model") && parsed["model"].is_string()) {
+                model = parsed["model"].get<std::string>();
+            }
+            if (parsed.contains("max_tokens") && parsed["max_tokens"].is_number_unsigned()) {
+                max_tokens = parsed["max_tokens"].get<std::uint32_t>();
+            }
+            if (is_chat && parsed.contains("messages") && parsed["messages"].is_array()) {
+                message_count = parsed["messages"].size();
+                if (message_count > 0 && parsed["messages"][0].contains("role") &&
+                    parsed["messages"][0]["role"] == "system" &&
+                    parsed["messages"][0].contains("content")) {
+                    has_system = true;
+                    system_hash = std::hash<std::string>{}(
+                        parsed["messages"][0]["content"].get<std::string>());
+                }
+            }
+            if (parsed.contains("mock") && parsed["mock"].is_object()) {
+                const auto& m = parsed["mock"];
+                if (m.contains("ttft_ms")) {
+                    effective.ttft = std::chrono::milliseconds(m["ttft_ms"].get<std::int64_t>());
+                }
+                if (m.contains("itl_ms")) {
+                    effective.itl = std::chrono::milliseconds(m["itl_ms"].get<std::int64_t>());
+                }
+                if (m.contains("output_tokens")) {
+                    effective.output_tokens = m["output_tokens"].get<std::uint32_t>();
+                }
+                if (m.contains("status")) {
+                    effective.error_status = m["status"].get<int>();
+                }
+                if (m.contains("error_probability")) {
+                    effective.error_probability = m["error_probability"].get<double>();
+                    probability_overridden = true;
+                }
+                if (m.contains("disconnect_after_tokens")) {
+                    effective.disconnect_after_tokens =
+                        m["disconnect_after_tokens"].get<std::uint32_t>();
+                }
+                if (m.contains("stall")) {
+                    effective.stall = m["stall"].get<bool>();
+                }
+                if (m.contains("include_usage")) {
+                    effective.include_usage = m["include_usage"].get<bool>();
+                }
+                if (m.contains("send_finish_reason")) {
+                    effective.send_finish_reason = m["send_finish_reason"].get<bool>();
+                }
+            }
+        }
+        // Like a real server: never generate past max_tokens, and say so in finish_reason.
+        const bool hit_length = max_tokens && effective.output_tokens >= *max_tokens;
+        if (hit_length) {
+            effective.output_tokens = *max_tokens;
+        }
+        if (effective.error_status != 0 && !probability_overridden) {
+            effective.error_probability = 1.0;
+        }
+        request_count_.fetch_add(1, std::memory_order_relaxed);
+        if (effective.slow_duration > Duration::zero() &&
+            tokstress::now() - start_time_ < effective.slow_duration) {
+            effective.ttft = effective.slow_ttft;
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(received_mutex_);
+            received_.push_back(ReceivedRequest{model, has_system, system_hash, message_count});
+        }
+
+        if (effective.close_before_response) {
+            co_return;
+        }
+
+        if (effective.stall) {
+            co_await delay(io_context_.get_executor(), std::chrono::hours(1));
+            co_return;
+        }
+
+        if (effective.error_status != 0) {
+            std::uniform_real_distribution<double> roll(0.0, 1.0);
+            if (roll(rng) < effective.error_probability) {
+                const std::string response = "HTTP/1.1 " + std::to_string(effective.error_status) +
+                                             " Injected Error\r\nContent-Length: 0\r\n"
+                                             "Connection: close\r\n\r\n";
+                co_await write_all(socket, response);
+                co_return;
+            }
+        }
+
+        const bool keep_alive = !client_wants_close && !effective.close_delimited;
+        const std::string status_headers =
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n" +
+            std::string(effective.close_delimited ? "" : "Transfer-Encoding: chunked\r\n") +
+            "Cache-Control: no-cache\r\nConnection: " +
+            std::string(keep_alive ? "keep-alive" : "close") + "\r\n\r\n";
+        if (!co_await write_all(socket, status_headers)) {
+            co_return;
+        }
+
+        const auto write_event = [&](std::string_view event) -> asio::awaitable<bool> {
+            if (effective.close_delimited) {
+                return write_all(socket, event);
+            }
+            return write_chunk(socket, event);
+        };
+
+        if (effective.send_role_chunk && is_chat) {
+            const nlohmann::json role = {{"id", "mock"},
+                                         {"object", "chat.completion.chunk"},
+                                         {"choices",
+                                          {{{"index", 0},
+                                            {"delta", {{"role", "assistant"}, {"content", ""}}},
+                                            {"finish_reason", nullptr}}}}};
+            if (!co_await write_event("data: " + role.dump() + "\n\n")) {
+                co_return;
+            }
+        }
+
+        co_await delay(io_context_.get_executor(),
+                       jitter(rng, effective.ttft, effective.ttft_jitter));
+
+        bool disconnected = false;
+        bool ended_early = false;
+        for (std::uint32_t i = 0; i < effective.output_tokens; ++i) {
+            if (effective.disconnect_after_tokens != 0 && i >= effective.disconnect_after_tokens) {
+                disconnected = true;
+                break;
+            }
+            if (effective.end_stream_after_tokens != 0 && i >= effective.end_stream_after_tokens) {
+                ended_early = true;
+                break;
+            }
+            if (i > 0) {
+                co_await delay(io_context_.get_executor(),
+                               jitter(rng, effective.itl, effective.itl_jitter));
+            }
+            nlohmann::json chunk;
+            if (is_chat) {
+                chunk = {{"id", "mock"},
+                         {"object", "chat.completion.chunk"},
+                         {"choices",
+                          {{{"index", 0},
+                            {"delta", {{"content", "tok "}}},
+                            {"finish_reason", nullptr}}}}};
+            } else {
+                chunk = {{"id", "mock"},
+                         {"object", "text_completion"},
+                         {"choices", {{{"index", 0}, {"text", "tok "}}}}};
+            }
+            if (is_chat && i < effective.reasoning_tokens) {
+                chunk["choices"][0]["delta"] = {{"reasoning_content", "hm "}};
+            }
+            if (effective.continuous_usage) {
+                chunk["usage"] = {{"prompt_tokens", body.size() / 4}, {"completion_tokens", i + 1}};
+            }
+            const std::string sse_event = "data: " + chunk.dump() + "\n\n";
+            if (!co_await write_event(sse_event)) {
+                co_return;
+            }
+        }
+
+        if (disconnected) {
+            co_return;  // closing the socket now is the "mid-stream disconnect" injection
+        }
+
+        if (effective.send_finish_reason && !ended_early) {
+            const char* reason = hit_length ? "length" : "stop";
+            nlohmann::json final_chunk;
+            if (is_chat) {
+                final_chunk = {{"id", "mock"},
+                               {"object", "chat.completion.chunk"},
+                               {"choices",
+                                {{{"index", 0},
+                                  {"delta", nlohmann::json::object()},
+                                  {"finish_reason", reason}}}}};
+            } else {
+                final_chunk = {
+                    {"id", "mock"},
+                    {"object", "text_completion"},
+                    {"choices", {{{"index", 0}, {"text", ""}, {"finish_reason", reason}}}}};
+            }
+            if (!co_await write_event("data: " + final_chunk.dump() + "\n\n")) {
+                co_return;
+            }
+        }
+        if (effective.include_usage && !ended_early) {
+            const std::size_t prompt_chars = body.size();
+            nlohmann::json usage_chunk = {{"id", "mock"},
+                                          {"choices", nlohmann::json::array()},
+                                          {"usage",
+                                           {{"prompt_tokens", prompt_chars / 4},
+                                            {"completion_tokens", effective.output_tokens}}}};
+            const std::string sse_event = "data: " + usage_chunk.dump() + "\n\n";
+            if (!co_await write_event(sse_event)) {
+                co_return;
+            }
+        }
+        if (!ended_early && !co_await write_event("data: [DONE]\n\n")) {
+            co_return;
+        }
+        if (!effective.close_delimited && !co_await write_all(socket, "0\r\n\r\n")) {
+            co_return;
+        }
+
+        if (!keep_alive) {
+            co_return;
+        }
+        // Loop again for the next request on this keep-alive connection; any bytes already
+        // buffered past the body we just consumed belong to it and are intentionally dropped -
+        // the client never pipelines, so there are none in practice.
+    }
+}
+
+}  // namespace tokstress::mock

@@ -1,0 +1,36 @@
+#pragma once
+
+#include <asio.hpp>
+#include <asio/ssl.hpp>
+#include <memory>
+#include <string>
+
+#include "tokstress/net/http_client.hpp"
+#include "tokstress/net/http_request.hpp"
+#include "tokstress/net/stream.hpp"
+
+namespace tokstress::net {
+
+/// The only `HttpClient` implementation today (decision 3, docs/design.md section 7): one
+/// HTTP/1.1 connection, at most one in-flight request (HTTP/1.1 cannot multiplex streams), reused
+/// across calls to `send()` while the server allows keep-alive. Owns a 64 KiB read buffer so
+/// steady-state reads do not allocate.
+class Http1Client final : public HttpClient {
+public:
+    Http1Client(asio::any_io_executor executor, Endpoint endpoint, asio::ssl::context* ssl_ctx);
+
+    asio::awaitable<std::optional<ErrorKind>> ensure_connected(Duration connect_timeout) override;
+    asio::awaitable<HttpOutcome> send(const HttpRequest& request, const BodySink& on_body,
+                                      const SendDeadlines& deadlines) override;
+    [[nodiscard]] bool is_open() const override { return stream_ != nullptr; }
+    void close() override;
+
+private:
+    asio::any_io_executor executor_;
+    Endpoint endpoint_;
+    asio::ssl::context* ssl_ctx_;
+    std::unique_ptr<IStream> stream_;
+    std::array<char, 1 << 16> read_array_{};
+};
+
+}  // namespace tokstress::net

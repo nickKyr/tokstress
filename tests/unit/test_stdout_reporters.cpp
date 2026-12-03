@@ -1,0 +1,163 @@
+#include <gtest/gtest.h>
+
+#include "tokstress/report/progress_reporter.hpp"
+#include "tokstress/report/stdout_table_reporter.hpp"
+
+using namespace tokstress;
+using namespace tokstress::stats;
+using namespace tokstress::report;
+
+// StdoutTableReporter and ProgressReporter write to stdout/stderr rather than a file, so there
+// is nothing to parse back; these tests exist to exercise every branch (error breakdown lines,
+// tokens_estimated suffix, progress enabled/disabled) without crashing or throwing, following
+// CLAUDE.md's "every public function gets unit tests" for the only two reporters not already
+// covered via file output in test_reporters.cpp.
+
+TEST(StdoutTableReporter, OnFinishWithNoErrorsDoesNotThrow) {
+    StdoutTableReporter reporter;
+    RunSummary summary;
+    summary.total_requests = 10;
+    summary.succeeded = 10;
+    summary.goodput = 1.0;
+    EXPECT_NO_THROW(reporter.on_finish(summary, {}));
+}
+
+TEST(StdoutTableReporter, OnFinishWithErrorsAndEstimatedTokensDoesNotThrow) {
+    StdoutTableReporter reporter;
+    RunSummary summary;
+    summary.total_requests = 10;
+    summary.succeeded = 7;
+    summary.errors_by_kind[ErrorKind::HttpError] = 2;
+    summary.errors_by_kind[ErrorKind::ConnectFailed] = 1;
+    summary.tokens_estimated = true;
+    summary.goodput = 0.7;
+    EXPECT_NO_THROW(reporter.on_finish(summary, {}));
+}
+
+TEST(ProgressReporter, DisabledWhenNoProgressRequested) {
+    ProgressReporter reporter;
+    RunConfig cfg;
+    cfg.progress = false;
+    reporter.on_run_start(cfg);
+    ProgressSnapshot snap;
+    EXPECT_NO_THROW(reporter.on_progress(snap));
+    EXPECT_NO_THROW(reporter.on_finish(RunSummary{}, {}));
+}
+
+TEST(ProgressReporter, EnabledButNotATtyStillDoesNotThrow) {
+    // In the test runner, stdout is typically not a TTY, so this also exercises the "enabled
+    // but isatty() is false" path deterministically.
+    ProgressReporter reporter;
+    RunConfig cfg;
+    cfg.progress = true;
+    reporter.on_run_start(cfg);
+    ProgressSnapshot snap;
+    snap.started = 5;
+    snap.completed = 3;
+    snap.errors = 1;
+    snap.output_tokens = 42;
+    snap.elapsed_s = 1.5;
+    snap.total_s = 10.0;
+    EXPECT_NO_THROW(reporter.on_progress(snap));
+    EXPECT_NO_THROW(reporter.on_finish(RunSummary{}, {}));
+}
+
+// --- format_summary: the content of the stdout table -----------------------------------------
+
+TEST(FormatSummary, GoodputNotApplicableWithoutSlo) {
+    RunSummary summary;
+    summary.total_requests = 10;
+    summary.succeeded = 10;
+    const std::string out = format_summary(summary);
+    EXPECT_NE(out.find("goodput: n/a (no SLOs set)"), std::string::npos) << out;
+    EXPECT_EQ(out.find("100.00%"), std::string::npos) << out;
+}
+
+TEST(FormatSummary, GoodputPercentWithSlo) {
+    RunSummary summary;
+    summary.goodput = 0.7;
+    EXPECT_NE(format_summary(summary).find("goodput: 70.00%"), std::string::npos);
+}
+
+TEST(FormatSummary, TokenMeansAndFinishBreakdown) {
+    RunSummary summary;
+    summary.mean_prompt_tokens = 512.0;
+    summary.mean_output_tokens = 37.25;
+    summary.mean_max_output_tokens = 256.0;
+    summary.finished_stop = 97;
+    summary.finished_length = 3;
+    const std::string out = format_summary(summary);
+    EXPECT_NE(out.find("tokens/request: input mean=512.0, output mean=37.2 (max_tokens "
+                       "mean=256.0)"),
+              std::string::npos)
+        << out;
+    EXPECT_NE(out.find("finish: 3 hit length limit, 97 stopped early\n"), std::string::npos) << out;
+}
+
+TEST(FormatSummary, UnknownPromptOtherAndUnknownFinishShown) {
+    RunSummary summary;
+    summary.mean_output_tokens = 4.0;
+    summary.tokens_estimated = true;
+    summary.finished_other = 2;
+    summary.finished_unknown = 5;
+    const std::string out = format_summary(summary);
+    EXPECT_NE(out.find("input mean=n/a (no usage), output mean=4.0 (est.)\n"), std::string::npos)
+        << out;
+    EXPECT_NE(out.find(", 2 other, 5 unknown (no finish_reason or usage)"), std::string::npos)
+        << out;
+}
+
+TEST(FormatSummary, EmptyLatencyRowsPrintNotApplicable) {
+    RunSummary summary;
+    summary.e2e.count = 1;
+    const std::string out = format_summary(summary);
+    EXPECT_NE(out.find("  ttft           n/a  (n=0)\n"), std::string::npos) << out;
+    EXPECT_EQ(out.find("  e2e            n/a"), std::string::npos) << out;
+}
+
+TEST(FormatSummary, HttpErrorsBrokenDownByStatus) {
+    RunSummary summary;
+    summary.errors_by_kind[ErrorKind::HttpError] = 18;
+    summary.http_errors_by_status = {{429, 2}, {503, 16}};
+    const std::string out = format_summary(summary);
+    EXPECT_NE(out.find("  - http_error: 18\n      429: 2\n      503: 16\n"), std::string::npos)
+        << out;
+}
+
+TEST(FormatSummary, SuccessfulAndAttemptedThroughputRetriesAndAbort) {
+    RunSummary summary;
+    EXPECT_EQ(format_summary(summary).find("retries:"), std::string::npos);
+    EXPECT_EQ(format_summary(summary).find("ABORTED"), std::string::npos);
+    summary.requests_per_s = 2.4;
+    summary.attempted_per_s = 172.1;
+    summary.retries = 40;
+    summary.abort_reason = "too many errors";
+    const std::string out = format_summary(summary);
+    EXPECT_NE(out.find("throughput: 2.40 req/s"), std::string::npos) << out;
+    EXPECT_NE(out.find("(attempted: 172.10 req/s)"), std::string::npos) << out;
+    EXPECT_NE(out.find("retries: 40"), std::string::npos) << out;
+    EXPECT_NE(out.find("ABORTED: too many errors; results are partial"), std::string::npos) << out;
+}
+
+// --- format_progress_line ---------------------------------------------------------------------
+
+TEST(FormatProgressLine, DenominatorIsPlannedRunWithoutDrain) {
+    ProgressSnapshot snap;
+    snap.elapsed_s = 12.0;
+    snap.total_s = 35.0;
+    snap.drain_timeout_s = 30.0;
+    const std::string line = format_progress_line(snap);
+    EXPECT_NE(line.find("[  12.0s /   35.0s]"), std::string::npos) << line;
+    EXPECT_EQ(line.find("drain"), std::string::npos) << "drain shown only while draining";
+}
+
+TEST(FormatProgressLine, ShowsDrainOnlyWhileDraining) {
+    ProgressSnapshot snap;
+    snap.elapsed_s = 36.5;
+    snap.total_s = 35.0;
+    snap.draining = true;
+    snap.drain_elapsed_s = 1.5;
+    snap.drain_timeout_s = 30.0;
+    const std::string line = format_progress_line(snap);
+    EXPECT_NE(line.find("[  35.0s /   35.0s] drain  1.5s / 30.0s"), std::string::npos) << line;
+}

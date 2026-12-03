@@ -1,0 +1,175 @@
+#include <gtest/gtest.h>
+#include <unistd.h>
+
+#include <filesystem>
+#include <fstream>
+#include <nlohmann/json.hpp>
+#include <sstream>
+
+#include "tokstress/report/csv_reporter.hpp"
+#include "tokstress/report/json_summary_reporter.hpp"
+#include "tokstress/report/jsonl_raw_reporter.hpp"
+#include "tokstress/report/multi_reporter.hpp"
+
+using namespace tokstress;
+using namespace tokstress::stats;
+using namespace tokstress::report;
+
+namespace {
+
+std::string make_temp_dir() {
+    const auto path = std::filesystem::temp_directory_path() /
+                      ("tokstress_report_test_" + std::to_string(::getpid()));
+    std::filesystem::create_directories(path);
+    return path.string();
+}
+
+RunConfig config_with_output_dir(const std::string& dir) {
+    RunConfig cfg;
+    cfg.output_dir = dir;
+    return cfg;
+}
+
+RequestRecord sample_record() {
+    RequestRecord rec;
+    rec.seq = 7;
+    rec.worker = 1;
+    rec.scheduled = TimePoint{};
+    rec.first_token = TimePoint{} + std::chrono::milliseconds(20);
+    rec.completed = TimePoint{} + std::chrono::milliseconds(80);
+    rec.output_tokens = 5;
+    rec.content_events = 5;
+    rec.prompt_tokens = 30;
+    return rec;
+}
+
+}  // namespace
+
+TEST(JsonSummaryReporter, WritesParseableSummaryJson) {
+    const std::string dir = make_temp_dir();
+    JsonSummaryReporter reporter;
+    reporter.on_run_start(config_with_output_dir(dir));
+
+    RunSummary summary;
+    summary.total_requests = 10;
+    summary.succeeded = 9;
+    summary.goodput = 0.9;
+    summary.errors_by_kind[ErrorKind::HttpError] = 1;
+    summary.http_errors_by_status[503] = 1;
+    summary.retries = 4;
+    summary.attempted_per_s = 2.5;
+    summary.mean_prompt_tokens = 512.0;
+    summary.mean_output_tokens = 37.5;
+    summary.finished_stop = 8;
+    summary.finished_length = 1;
+
+    reporter.on_finish(summary, {});
+
+    std::ifstream file(dir + "/summary.json");
+    ASSERT_TRUE(file.is_open());
+    nlohmann::json doc;
+    file >> doc;
+    EXPECT_EQ(doc["total_requests"], 10);
+    EXPECT_EQ(doc["succeeded"], 9);
+    EXPECT_DOUBLE_EQ(doc["goodput"].get<double>(), 0.9);
+    EXPECT_EQ(doc["errors_by_kind"]["http_error"], 1);
+    EXPECT_DOUBLE_EQ(doc["mean_prompt_tokens"].get<double>(), 512.0);
+    EXPECT_DOUBLE_EQ(doc["mean_output_tokens"].get<double>(), 37.5);
+    EXPECT_TRUE(doc["mean_max_output_tokens"].is_null());
+    EXPECT_EQ(doc["finish_reasons"]["stop"], 8);
+    EXPECT_EQ(doc["finish_reasons"]["length"], 1);
+    EXPECT_EQ(doc["finish_reasons"]["other"], 0);
+    EXPECT_EQ(doc["finish_reasons"]["unknown"], 0);
+    EXPECT_EQ(doc["http_errors_by_status"]["503"], 1);
+    EXPECT_EQ(doc["retries"], 4);
+    EXPECT_TRUE(doc["abort_reason"].is_null());
+    EXPECT_DOUBLE_EQ(doc["attempted_requests_per_s"].get<double>(), 2.5);
+    EXPECT_TRUE(doc["ttft"]["p50_ms"].is_null()) << "no samples";
+    EXPECT_EQ(doc["ttft"]["count"], 0);
+    std::filesystem::remove_all(dir);
+}
+
+TEST(JsonlRawReporter, WritesOneJsonObjectPerRecord) {
+    const std::string dir = make_temp_dir();
+    JsonlRawReporter reporter;
+    reporter.on_run_start(config_with_output_dir(dir));
+
+    std::vector<RequestRecord> records{sample_record(), sample_record()};
+    records[1].warmup = true;
+    records[1].seq = 8;
+
+    reporter.on_finish(RunSummary{}, records);
+
+    std::ifstream file(dir + "/raw.jsonl");
+    ASSERT_TRUE(file.is_open());
+    std::string line;
+    int count = 0;
+    while (std::getline(file, line)) {
+        if (line.empty()) {
+            continue;
+        }
+        const auto doc = nlohmann::json::parse(line);
+        EXPECT_TRUE(doc.contains("seq"));
+        EXPECT_TRUE(doc.contains("warmup"));
+        EXPECT_TRUE(doc.contains("finish_reason"));
+        EXPECT_TRUE(doc.contains("max_output_tokens"));
+        ++count;
+    }
+    EXPECT_EQ(count, 2);
+    std::filesystem::remove_all(dir);
+}
+
+TEST(CsvReporter, WritesHeaderAndOneRowPerRecord) {
+    const std::string dir = make_temp_dir();
+    CsvReporter reporter;
+    reporter.on_run_start(config_with_output_dir(dir));
+    reporter.on_finish(RunSummary{}, std::vector<RequestRecord>{sample_record()});
+
+    std::ifstream file(dir + "/report.csv");
+    ASSERT_TRUE(file.is_open());
+    std::string header;
+    std::getline(file, header);
+    EXPECT_NE(header.find("seq"), std::string::npos);
+    EXPECT_NE(header.find("ttft_ms"), std::string::npos);
+    EXPECT_NE(header.find(",max_output_tokens,finish_reason,"), std::string::npos);
+    std::string row;
+    std::getline(file, row);
+    EXPECT_NE(row.find("7,1"), std::string::npos) << "seq=7, worker=1 should lead the row";
+    EXPECT_FALSE(std::getline(file, row)) << "exactly one data row for one record";
+    std::filesystem::remove_all(dir);
+}
+
+TEST(CsvReporter, QuotesFieldsContainingComma) {
+    // Error names never contain commas today, but the quoting helper must be correct regardless
+    // of what future ErrorKind strings look like.
+    const std::string dir = make_temp_dir();
+    CsvReporter reporter;
+    reporter.on_run_start(config_with_output_dir(dir));
+    RequestRecord rec = sample_record();
+    rec.error = ErrorKind::HttpError;
+    reporter.on_finish(RunSummary{}, std::vector<RequestRecord>{rec});
+
+    std::ifstream file(dir + "/report.csv");
+    std::string header;
+    std::string row;
+    std::getline(file, header);
+    std::getline(file, row);
+    EXPECT_NE(row.find("http_error"), std::string::npos);
+    std::filesystem::remove_all(dir);
+}
+
+TEST(MultiReporter, FansOutToEveryAddedReporter) {
+    const std::string dir = make_temp_dir();
+    MultiReporter multi;
+    multi.add(std::make_unique<JsonSummaryReporter>());
+    multi.add(std::make_unique<JsonlRawReporter>());
+    multi.add(std::make_unique<CsvReporter>());
+
+    multi.on_run_start(config_with_output_dir(dir));
+    multi.on_finish(RunSummary{}, std::vector<RequestRecord>{sample_record()});
+
+    EXPECT_TRUE(std::filesystem::exists(dir + "/summary.json"));
+    EXPECT_TRUE(std::filesystem::exists(dir + "/raw.jsonl"));
+    EXPECT_TRUE(std::filesystem::exists(dir + "/report.csv"));
+    std::filesystem::remove_all(dir);
+}

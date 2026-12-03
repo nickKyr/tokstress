@@ -1,0 +1,54 @@
+@startuml threads
+' Threading model. Update when the concurrency design changes.
+title tokstress: threading model (shared-nothing workers)
+skinparam shadowing false
+
+node "main thread" as main {
+  component "Engine: timeline, drain,\nAggregator, file reporters" as eng
+}
+
+node "progress thread (10 Hz)" as prog {
+  component "ProgressReporter\nrelaxed atomic reads" as pr
+}
+
+node "worker thread 0" as w0 {
+  component "io_context 0" as io0
+  component "ConnectionPool 0" as cp0
+  component "WorkloadSource + PRNG(seed+0)" as ws0
+  component "ArrivalProcess (rate/W)" as ap0
+  component "WorkerRecorder 0\nvector<RequestRecord> + 4 HdrHistograms" as wr0
+  component "LiveCounters 0 (padded)" as lc0
+}
+
+node "worker thread w ..." as wn {
+  component "io_context w" as ion
+  component "... identical, nothing shared ..." as etc
+  component "WorkerRecorder w" as wrn
+  component "LiveCounters w (padded)" as lcn
+}
+
+eng --> w0 : start / stop / drain
+eng --> wn : start / stop / drain
+eng <-- wr0 : merge after drain (hdr_add)
+eng <-- wrn : merge after drain (hdr_add)
+
+pr <.. lc0 : memory_order_relaxed
+pr <.. lcn : memory_order_relaxed
+
+note right of w0
+  Hot path per token:
+    read -> SseParser::feed -> simdjson field
+    -> steady_clock::now() -> histogram record
+  No locks, no allocation, no cross-thread traffic.
+  One memcpy of the event into the worker's
+  padded simdjson scratch buffer.
+end note
+
+note bottom of eng
+  Shared, immutable, built once:
+  prompt corpus, JSONL rows, shared prefixes
+  (held by shared_ptr<const T>).
+  The only cross-thread writes are the
+  relaxed LiveCounters for the progress line.
+end note
+@enduml

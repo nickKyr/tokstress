@@ -1,0 +1,33 @@
+# --- editors / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# --- local environments and caches
+.venv/
+.cache/
+.env
+.env.*
+
+# --- benchmark raw output (keep the summaries)
+benchmark/results/raw*.json
+
+# --- rendered docs
+public/
+docs/diagrams/*.svg
+docs/diagrams/*.png
+
+# --- C++ build
+build/
+out/
+vcpkg_installed/
+compile_commands.json
+CMakeUserPresets.json
+*.o
+*.a
+*.so
+*.gcda
+*.gcno
+coverage*.xml
+coverage*.html

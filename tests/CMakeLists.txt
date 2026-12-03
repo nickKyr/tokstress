@@ -1,0 +1,39 @@
+find_package(GTest CONFIG REQUIRED)
+include(GoogleTest)
+
+add_executable(
+  tokstress_tests
+  unit/test_sse_parser.cpp
+  unit/test_config.cpp
+  unit/test_arrival.cpp
+  unit/test_workload.cpp
+  unit/test_histogram.cpp
+  unit/test_aggregator.cpp
+  unit/test_backend_adapter.cpp
+  unit/test_reporters.cpp
+  unit/test_stdout_reporters.cpp
+  unit/test_net_endpoint.cpp
+  unit/test_run_control.cpp
+  integration/test_closed_loop.cpp
+  integration/test_poisson_rate.cpp
+  integration/test_slo_goodput.cpp
+  integration/test_finish_reason.cpp
+  integration/test_accuracy.cpp
+  integration/test_errors.cpp
+  integration/test_connection_faults.cpp
+  integration/test_request_timeout.cpp
+  integration/test_ttft_timeout.cpp
+  integration/test_warmup_exclusion.cpp
+  integration/test_outputs.cpp
+  integration/test_shared_prefix.cpp
+  integration/test_cli_subprocess.cpp)
+target_link_libraries(
+  tokstress_tests
+  PRIVATE tokstress::tokstress tokstress::mock GTest::gtest_main
+          nlohmann_json::nlohmann_json project_warnings)
+# Lets test_cli_subprocess.cpp exec the actual CLI binary end-to-end, rather
+# than only testing the library that backs it.
+target_compile_definitions(
+  tokstress_tests PRIVATE TOKSTRESS_CLI_PATH="$<TARGET_FILE:tokstress_cli>")
+add_dependencies(tokstress_tests tokstress_cli)
+gtest_discover_tests(tokstress_tests)

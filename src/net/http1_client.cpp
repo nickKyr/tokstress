@@ -1,0 +1,431 @@
+#include "tokstress/net/http1_client.hpp"
+
+#include <algorithm>
+#include <asio/experimental/awaitable_operators.hpp>
+#include <cctype>
+#include <charconv>
+#include <cstdlib>
+#include <utility>
+
+#include "tokstress/time.hpp"
+
+namespace tokstress::net {
+
+namespace {
+
+using namespace asio::experimental::awaitable_operators;
+
+[[nodiscard]] std::string_view trim(std::string_view s) {
+    std::size_t b = 0;
+    std::size_t e = s.size();
+    while (b < e && std::isspace(static_cast<unsigned char>(s[b])) != 0) {
+        ++b;
+    }
+    while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1])) != 0) {
+        --e;
+    }
+    return s.substr(b, e - b);
+}
+
+[[nodiscard]] std::string ascii_lower(std::string_view s) {
+    std::string out(s);
+    std::transform(out.begin(), out.end(), out.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return out;
+}
+
+[[nodiscard]] bool ci_contains(std::string_view haystack, std::string_view needle) {
+    const std::string h = ascii_lower(haystack);
+    const std::string n = ascii_lower(needle);
+    return h.find(n) != std::string::npos;
+}
+
+[[nodiscard]] std::optional<std::size_t> parse_size(std::string_view s) {
+    s = trim(s);
+    std::size_t value = 0;
+    const auto* begin = s.data();
+    const auto* end = s.data() + s.size();
+    const auto res = std::from_chars(begin, end, value);
+    if (res.ec != std::errc{} || res.ptr != end) {
+        return std::nullopt;
+    }
+    return value;
+}
+
+[[nodiscard]] std::optional<std::size_t> parse_hex_size(std::string_view s) {
+    const auto semi = s.find(';');  // chunk extensions are ignored
+    if (semi != std::string_view::npos) {
+        s = s.substr(0, semi);
+    }
+    s = trim(s);
+    if (s.empty()) {
+        return std::nullopt;
+    }
+    std::size_t value = 0;
+    for (char c : s) {
+        const int digit = std::isxdigit(static_cast<unsigned char>(c)) != 0
+                              ? (std::isdigit(static_cast<unsigned char>(c)) != 0
+                                     ? c - '0'
+                                     : std::tolower(static_cast<unsigned char>(c)) - 'a' + 10)
+                              : -1;
+        if (digit < 0) {
+            return std::nullopt;
+        }
+        value = value * 16 + static_cast<std::size_t>(digit);
+    }
+    return value;
+}
+
+[[nodiscard]] std::string serialize_request(const HttpRequest& request, const Endpoint& endpoint) {
+    std::string wire;
+    wire.reserve(256 + request.body.size());
+    wire.append(request.method)
+        .append(" ")
+        .append(endpoint.base_path)
+        .append(request.target)
+        .append(" HTTP/1.1\r\n");
+    wire.append("Host: ").append(endpoint.host).append(":").append(endpoint.port).append("\r\n");
+    wire.append("Connection: keep-alive\r\n");
+    bool has_content_length = false;
+    for (const auto& [name, value] : request.headers) {
+        if (ascii_lower(name) == "content-length") {
+            has_content_length = true;
+        }
+        wire.append(name).append(": ").append(value).append("\r\n");
+    }
+    if (!has_content_length) {
+        wire.append("Content-Length: ").append(std::to_string(request.body.size())).append("\r\n");
+    }
+    wire.append("\r\n").append(request.body);
+    return wire;
+}
+
+}  // namespace
+
+Http1Client::Http1Client(asio::any_io_executor executor, Endpoint endpoint,
+                         asio::ssl::context* ssl_ctx)
+    : executor_(std::move(executor)), endpoint_(std::move(endpoint)), ssl_ctx_(ssl_ctx) {}
+
+void Http1Client::close() {
+    if (stream_) {
+        stream_->close();
+        stream_.reset();
+    }
+}
+
+asio::awaitable<std::optional<ErrorKind>> Http1Client::ensure_connected(Duration connect_timeout) {
+    if (stream_) {
+        co_return std::nullopt;
+    }
+
+    asio::ip::tcp::resolver resolver(executor_);
+    auto [resolve_ec, results] = co_await resolver.async_resolve(
+        endpoint_.host, endpoint_.port, asio::as_tuple(asio::use_awaitable));
+    if (resolve_ec || results.empty()) {
+        co_return ErrorKind::ConnectFailed;
+    }
+
+    asio::ip::tcp::socket socket(executor_);
+    asio::steady_timer timer(executor_);
+    timer.expires_after(connect_timeout);
+    auto connect_result =
+        co_await (asio::async_connect(socket, results, asio::as_tuple(asio::use_awaitable)) ||
+                  timer.async_wait(asio::as_tuple(asio::use_awaitable)));
+    if (connect_result.index() == 1) {
+        co_return ErrorKind::ConnectTimeout;
+    }
+    const auto& [connect_ec, used_endpoint] = std::get<0>(connect_result);
+    (void)used_endpoint;
+    if (connect_ec) {
+        co_return ErrorKind::ConnectFailed;
+    }
+    // Nagle's algorithm batches small writes, which otherwise adds a few ms of jitter to every
+    // token - unacceptable against the sub-millisecond TTFT/TPOT accuracy target (docs/design.md,
+    // constraints).
+    {
+        asio::error_code nodelay_ec;
+        socket.set_option(asio::ip::tcp::no_delay(true), nodelay_ec);
+    }
+
+    if (endpoint_.use_tls) {
+        stream_ = std::make_unique<TlsStream>(std::move(socket), *ssl_ctx_);
+    } else {
+        stream_ = std::make_unique<TcpStream>(std::move(socket));
+    }
+    const auto handshake_ec = co_await stream_->async_handshake(endpoint_.host);
+    if (handshake_ec) {
+        stream_.reset();
+        co_return ErrorKind::ConnectFailed;
+    }
+    co_return std::nullopt;
+}
+
+asio::awaitable<HttpOutcome> Http1Client::send(const HttpRequest& request, const BodySink& on_body,
+                                               const SendDeadlines& deadlines) {
+    HttpOutcome outcome;
+    if (!stream_) {
+        outcome.error = ErrorKind::ConnectFailed;
+        co_return outcome;
+    }
+
+    // Absolute limits, never re-armed per read: a server that keeps dripping bytes must still hit
+    // them. `limit()` is the earliest one that still applies, and the error it stands for - the
+    // client giving up is never a disconnect.
+    bool first_byte_seen = false;
+    bool first_token_seen = false;
+    const auto limit = [&]() -> std::pair<TimePoint, ErrorKind> {
+        std::pair<TimePoint, ErrorKind> earliest{deadlines.request, ErrorKind::RequestTimeout};
+        if (!first_token_seen && deadlines.first_token <= earliest.first) {
+            earliest = {deadlines.first_token, ErrorKind::TtftTimeout};
+        }
+        if (!first_byte_seen && deadlines.first_byte <= earliest.first) {
+            earliest = {deadlines.first_byte, ErrorKind::FirstByteTimeout};
+        }
+        return earliest;
+    };
+    const auto deliver = [&](std::string_view body) {
+        if (on_body(body)) {
+            first_token_seen = true;
+        }
+    };
+
+    const std::string wire = serialize_request(request, endpoint_);
+    {
+        std::size_t written = 0;
+        while (written < wire.size()) {
+            const auto [when, kind] = limit();
+            if (tokstress::now() >= when) {
+                close();
+                outcome.error = kind;
+                co_return outcome;
+            }
+            asio::steady_timer timer(executor_);
+            timer.expires_at(when);
+            const auto result = co_await (stream_->async_write_some(asio::buffer(
+                                              wire.data() + written, wire.size() - written)) ||
+                                          timer.async_wait(asio::as_tuple(asio::use_awaitable)));
+            if (result.index() == 1) {
+                close();
+                outcome.error = kind;
+                co_return outcome;
+            }
+            const auto& [ec, n] = std::get<0>(result);
+            if (ec) {
+                close();
+                outcome.error = ErrorKind::NoResponse;  // nothing has been read yet
+                co_return outcome;
+            }
+            written += n;
+        }
+    }
+
+    std::string buf;
+    std::size_t pos = 0;
+
+    // Reads more bytes into `buf`. On failure says whether we gave up (a timeout) or the connection
+    // ended.
+    auto fill_more = [&]() -> asio::awaitable<std::optional<ErrorKind>> {
+        const auto [when, kind] = limit();
+        if (tokstress::now() >= when) {
+            co_return kind;  // always-ready data must not win the race below forever
+        }
+        asio::steady_timer timer(executor_);
+        timer.expires_at(when);
+        auto result = co_await (stream_->async_read_some(asio::buffer(read_array_)) ||
+                                timer.async_wait(asio::as_tuple(asio::use_awaitable)));
+        if (result.index() == 1) {
+            co_return kind;
+        }
+        const auto& [ec, n] = std::get<0>(result);
+        if (ec || n == 0) {
+            co_return first_byte_seen ? ErrorKind::MidStreamDisconnect : ErrorKind::NoResponse;
+        }
+        if (!first_byte_seen) {
+            outcome.first_byte_at = tokstress::now();
+            first_byte_seen = true;
+        }
+        buf.append(read_array_.data(), n);
+        co_return std::nullopt;
+    };
+
+    // ---- status line ----
+    while (buf.find("\r\n", pos) == std::string::npos) {
+        const auto err = co_await fill_more();
+        if (err) {
+            close();
+            outcome.error = *err;
+            co_return outcome;
+        }
+    }
+    {
+        const auto line_end = buf.find("\r\n", pos);
+        const std::string_view status_line(buf.data() + pos, line_end - pos);
+        const auto first_space = status_line.find(' ');
+        const auto second_space = first_space == std::string_view::npos
+                                      ? std::string_view::npos
+                                      : status_line.find(' ', first_space + 1);
+        if (first_space == std::string_view::npos || second_space == std::string_view::npos) {
+            close();
+            outcome.error = ErrorKind::MalformedResponse;
+            co_return outcome;
+        }
+        const auto code =
+            parse_size(status_line.substr(first_space + 1, second_space - first_space - 1));
+        if (!code) {
+            close();
+            outcome.error = ErrorKind::MalformedResponse;
+            co_return outcome;
+        }
+        outcome.status = static_cast<int>(*code);
+        pos = line_end + 2;
+    }
+
+    // ---- headers ----
+    std::optional<std::size_t> content_length;
+    bool chunked = false;
+    bool conn_close = false;
+    while (true) {
+        auto nl = buf.find("\r\n", pos);
+        while (nl == std::string::npos) {
+            const auto err = co_await fill_more();
+            if (err) {
+                close();
+                outcome.error = *err;
+                co_return outcome;
+            }
+            nl = buf.find("\r\n", pos);
+        }
+        if (nl == pos) {
+            pos = nl + 2;
+            break;
+        }
+        const std::string_view line(buf.data() + pos, nl - pos);
+        const auto colon = line.find(':');
+        if (colon != std::string_view::npos) {
+            const std::string name = ascii_lower(trim(line.substr(0, colon)));
+            const std::string_view value = trim(line.substr(colon + 1));
+            if (name == "content-length") {
+                content_length = parse_size(value);
+            } else if (name == "transfer-encoding" && ci_contains(value, "chunked")) {
+                chunked = true;
+            } else if (name == "connection" && ci_contains(value, "close")) {
+                conn_close = true;
+            }
+        }
+        pos = nl + 2;
+    }
+
+    if (outcome.status >= 400) {
+        outcome.error = ErrorKind::HttpError;
+        outcome.keep_alive = false;
+        close();
+        co_return outcome;
+    }
+
+    const auto compact = [&] {
+        if (pos > buf.size() / 2 && pos > (1U << 15)) {
+            buf.erase(0, pos);
+            pos = 0;
+        }
+    };
+
+    if (chunked) {
+        while (true) {
+            auto nl = buf.find("\r\n", pos);
+            while (nl == std::string::npos) {
+                const auto err = co_await fill_more();
+                if (err) {
+                    close();
+                    outcome.error = *err;
+                    co_return outcome;
+                }
+                nl = buf.find("\r\n", pos);
+            }
+            const auto chunk_size = parse_hex_size(std::string_view(buf.data() + pos, nl - pos));
+            if (!chunk_size) {
+                close();
+                outcome.error = ErrorKind::MalformedResponse;
+                co_return outcome;
+            }
+            pos = nl + 2;
+            if (*chunk_size == 0) {
+                // Trailer headers (usually none) up to the terminating blank line.
+                while (true) {
+                    auto tnl = buf.find("\r\n", pos);
+                    while (tnl == std::string::npos) {
+                        const auto err = co_await fill_more();
+                        if (err) {
+                            close();
+                            outcome.error = *err;
+                            co_return outcome;
+                        }
+                        tnl = buf.find("\r\n", pos);
+                    }
+                    const bool blank = (tnl == pos);
+                    pos = tnl + 2;
+                    if (blank) {
+                        break;
+                    }
+                }
+                break;
+            }
+            while (buf.size() - pos < *chunk_size + 2) {
+                const auto err = co_await fill_more();
+                if (err) {
+                    close();
+                    outcome.error = *err;
+                    co_return outcome;
+                }
+            }
+            deliver(std::string_view(buf).substr(pos, *chunk_size));
+            pos += *chunk_size + 2;
+            compact();
+        }
+    } else if (content_length) {
+        std::size_t remaining = *content_length;
+        while (remaining > 0) {
+            if (pos >= buf.size()) {
+                const auto err = co_await fill_more();
+                if (err) {
+                    close();
+                    outcome.error = *err;
+                    co_return outcome;
+                }
+                continue;
+            }
+            const std::size_t take = std::min(buf.size() - pos, remaining);
+            deliver(std::string_view(buf).substr(pos, take));
+            pos += take;
+            remaining -= take;
+            compact();
+        }
+    } else {
+        conn_close = true;
+        if (pos < buf.size()) {
+            deliver(std::string_view(buf).substr(pos));
+            pos = buf.size();
+        }
+        while (true) {
+            const auto err = co_await fill_more();
+            if (err == ErrorKind::RequestTimeout || err == ErrorKind::TtftTimeout) {
+                close();
+                outcome.error = *err;
+                co_return outcome;
+            }
+            if (err) {
+                break;  // EOF marks the end of the body
+            }
+            deliver(std::string_view(buf).substr(pos));
+            pos = buf.size();
+        }
+    }
+
+    outcome.ok = true;
+    outcome.keep_alive = !conn_close;
+    if (!outcome.keep_alive) {
+        close();
+    }
+    co_return outcome;
+}
+
+}  // namespace tokstress::net

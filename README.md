@@ -1,0 +1,227 @@
+# tokstress
+
+[![pipeline status](https://gitlab.com/NikolausK/tokstress/badges/main/pipeline.svg)](https://gitlab.com/NikolausK/tokstress/-/commits/main)
+[![coverage report](https://gitlab.com/NikolausK/tokstress/badges/main/coverage.svg)](https://gitlab.com/NikolausK/tokstress/-/commits/main)
+![C++20](https://img.shields.io/badge/C%2B%2B-20-blue)
+
+A single static C++ binary that generates realistic streaming load against any
+OpenAI-compatible inference endpoint and reports token-level latency, throughput and goodput
+against your SLOs - without the client becoming the bottleneck, and without hiding queueing
+delay the way closed-loop-only load testers do (coordinated omission).
+
+See [docs/problem_statement.md](docs/problem_statement.md) for the full brief and
+[docs/design.md](docs/design.md) for the architecture.
+
+## Quick start
+
+```bash
+./scripts/bootstrap.sh          # local toolchain + git hooks, no sudo needed
+source .venv/bin/activate       # cmake, ninja, clang-format, gcovr, pre-commit
+cmake --preset dev && cmake --build --preset dev
+ctest --preset dev
+```
+
+Try it against the bundled mock server (no GPU, no API key needed):
+
+```bash
+./build/dev/tools/mock_server/tokstress_mock_server --port 8000 --ttft-ms 50 --itl-ms 10 &
+./build/dev/tokstress --url http://localhost:8000/v1 --model demo --concurrency 32 --duration 30s
+```
+
+Against a real server, set the model and (if required) an API key:
+
+```bash
+export TOKSTRESS_API_KEY=sk-...            # or OPENAI_API_KEY
+./build/dev/tokstress --url http://localhost:8000/v1 --model my-model \
+    --concurrency 64 --duration 60s --slo-ttft 500ms --slo-tpot 50ms
+```
+
+## Example output
+
+```
+tokstress: http://localhost:8000/v1 model=demo api_key=(none)
+
+=== tokstress summary ===
+requests: 416 measured, 416 succeeded, 0 truncated, 0 errors (0.00% error rate)
+throughput: 138.67 req/s, 1386.7 tok/s (attempted: 138.67 req/s)
+tokens/request: input mean=512.0, output mean=10.0 (max_tokens mean=128.0)
+finish: 0 hit length limit, 416 stopped early
+goodput: n/a (no SLOs set)
+latency:
+  ttft           mean=   31.46ms  p50=   31.57ms  p90=   31.98ms  p99=   32.13ms  max=   32.24ms  (n=416)
+  tpot           mean=    9.31ms  p50=    9.43ms  p90=    9.64ms  p99=    9.72ms  max=    9.75ms  (n=416)
+  itl            mean=    9.19ms  p50=    9.19ms  p90=    9.63ms  p99=   10.07ms  max=   10.34ms  (n=4464)
+  e2e            mean=  115.25ms  p50=  116.52ms  p90=  118.42ms  p99=  119.34ms  max=  119.54ms  (n=416)
+  schedule_delay mean=    0.02ms  p50=    0.01ms  p90=    0.04ms  p99=    0.08ms  max=    0.11ms  (n=496)
+```
+
+Plus, in `--output-dir` (default `results/`):
+
+| file | contents |
+|---|---|
+| `summary.json` | the same numbers as the stdout table, as JSON |
+| `raw.jsonl` | one JSON object per request (including warm-up/truncated ones, flagged - not omitted), with `max_output_tokens`, `finish_reason` and `retries` |
+| `report.csv` | the same per-request data as `raw.jsonl`, for spreadsheets |
+
+## How to read the metrics
+
+| metric | definition |
+|---|---|
+| **TTFT** | time to first *content* token - non-empty `content`/`text` or reasoning (`reasoning_content`/`reasoning`, which `completion_tokens` also counts); role-only and empty deltas don't count - measured from the request's **scheduled** time (open loop) or send time (closed loop) - not from when the socket connected |
+| **TPOT** | mean time per output token after the first: `(completion - first_token) / (output_tokens - 1)` |
+| **ITL** | inter-token latency: every individual gap between consecutive content tokens, as defined for TTFT (more samples than TTFT/TPOT/E2E - one per token, not one per request) |
+| **E2E** | total time from scheduled/sent to the final `[DONE]` |
+| **schedule_delay** | `sent - scheduled`; always ~0 in closed loop. In open loop, this is the client-health signal: if its p50 is above ~1ms, the client itself is saturated and the run's other numbers are no longer trustworthy - rerun with more `--workers` or lower `--rate` |
+| **req/s, tok/s** | **successful** requests and their tokens over the measurement window (warm-up excluded); `attempted` counts every measured request; `tok/s` is marked "(est.)" if any request fell back to counting SSE delta events because the server never sent `usage` |
+| **tokens/request** | means over succeeded requests: prompt tokens (from `usage`; `n/a` if the server never sent it), output tokens, and the `max_tokens` cap requested. An output mean well below the cap means the model is stopping early, which changes how TPOT and tok/s should be read |
+| **finish** | succeeded requests by why they ended: *hit length limit* (`finish_reason: length`) vs *stopped early* (`stop`: EOS or a stop sequence). When the server sends no `finish_reason`, it is inferred from `usage` counts (`output >= max_tokens` is length); `other`/`unknown` are shown only when non-zero |
+| **goodput** | share of *measured* requests that both succeeded and met every configured `--slo-*` threshold; `n/a (no SLOs set)` without any `--slo-*` flag (`null` in `summary.json`) |
+| **error rate** | share of measured requests that errored, broken down by kind: `connect_failed`, `connect_timeout`, `first_byte_timeout` (no response byte within `--first-byte-timeout`), `ttft_timeout` (no first content token within `--ttft-timeout`), `request_timeout` (tokstress gave up: response not complete within `--request-timeout`, measured over the whole request), `http_error` (with counts per status code), `no_response` (closed before any response byte), `mid_stream_disconnect` (the *server* closed after at least one byte), `incomplete_stream` (ended without `[DONE]` or `finish_reason`), `malformed_response`, `missing_usage`, `cancelled`. Failed requests contribute no TTFT/TPOT/ITL/E2E samples; a latency row with no samples prints `n/a` (`null` in `summary.json`) |
+| **retries** | requests resent once because a reused keep-alive connection turned out to be closed by the server; the delay is included in their latency. Shown only when non-zero |
+
+All percentiles are mean/p50/p90/p99/max, backed by an HdrHistogram-style histogram (3
+significant figures, 1ns-5min range; see [docs/design.md](docs/design.md) section 4), so reported
+values are within ~0.1% of the true percentile. Exact per-request values are always available in
+`raw.jsonl`.
+
+**Token counting**: `stream_options.include_usage` is always requested. If the server honors it,
+prompt/output token counts come from `usage` and are exact. If it doesn't, output tokens fall
+back to counting content-delta events (flagged `tokens_estimated` per request and "(est.)" in
+`tok/s`); `--tokens-from=usage_strict` turns a missing `usage` into a classified error
+(`missing_usage`) instead of a silent estimate.
+
+## Load modes
+
+| mode | flag | behavior | when to use |
+|---|---|---|---|
+| **Closed loop** | `--mode closed_loop` (default) + `--concurrency N` | keeps N requests in flight; sends a replacement the instant one finishes | simple capacity testing; matches how most load tools default to working |
+| **Poisson** | `--mode poisson` + `--rate R` | schedules arrivals as an open-loop Poisson process at rate R, sent regardless of how the server is doing | realistic multi-user traffic; the only mode that avoids coordinated omission - a stalled server shows up as latency, not as "fewer requests sent" |
+| **Constant rate** | `--mode constant_rate` + `--rate R` | open-loop, exactly `1/R` apart, deterministic | reproducible load for regression tests |
+
+Closed-loop testers (the common case for "benchmark" tools) hide queueing delay: if the server
+falls behind, a closed-loop client simply slows down and never notices. The two open-loop modes
+send on a fixed schedule no matter what the server does, so a degrading server shows up as rising
+latency and dropping goodput - which is the whole point of the `schedule_delay` metric above.
+
+## CLI reference
+
+```
+tokstress --url <url> --model <name> [options]
+
+connection:
+  --url URL                 endpoint base, e.g. http://localhost:8000/v1 (required)
+  --model NAME               model name sent in each request (required)
+  --backend KIND              openai_chat (default) | openai_completions
+  --config PATH               YAML config file; CLI flags override it (see below)
+
+load:
+  --mode MODE                 closed_loop (default) | poisson | constant_rate
+  --concurrency N              closed-loop: requests kept in flight (default 32)
+  --rate R                     poisson/constant-rate: target requests/second
+  --duration DUR                measurement duration, e.g. 30s (default 30s)
+  --warmup DUR                   warm-up duration, excluded from stats (default 0s)
+  --workers N                     worker threads (default: min(hardware_concurrency, 8))
+  --seed N                         PRNG seed, for reproducible synthetic workloads
+
+workload:
+  --workload KIND                   synthetic (default) | jsonl
+  --dataset PATH                     JSONL file (ShareGPT-style or {"messages": [...]})
+  --input-dist / --output-dist        fixed (default) | uniform | normal
+  --input-mean / --output-mean          token length mean (default 128 / 128)
+  --input-spread / --output-spread        uniform: half-width; normal: stddev
+  --input-min / --input-max                 bounds (also -output-)
+  --prefix-groups N                           shared-prefix groups (0 = disabled)
+  --prefix-tokens N                             shared system-prompt length (default 512)
+
+SLOs and reporting:
+  --slo-ttft / --slo-tpot / --slo-e2e DUR    goodput thresholds, e.g. --slo-ttft 500ms
+  --tokens-from MODE                           usage (default, falls back) | usage_strict
+  --output-dir DIR                              where summary.json/raw.jsonl/report.csv go
+  --no-progress                                  disable the live progress line ([elapsed / warmup+duration],
+                                                 plus "drain t / timeout" only while draining)
+
+timeouts and failure handling:
+  --max-consecutive-errors N  abort after N errors in a row across all workers
+                                 (default 100, or 2x concurrency in closed loop if larger;
+                                 0 = never); partial results are kept, exit code 1
+  --no-prewarm                do not open connections up front; also skips the startup check that
+                                 fails the run if no connection can be opened
+  --connect-timeout DUR       TCP connect (default 10s)
+  --first-byte-timeout DUR    until the first response byte, i.e. the headers (default 30s)
+  --ttft-timeout DUR          until the first content token; same definition and clock as the TTFT
+                                 metric, so queueing and connecting count (default 30s)
+  --request-timeout DUR       until the response is complete, from sending it (default 120s)
+  --drain-timeout DUR         wait for in-flight requests after the run (default 30s)
+
+  -h, --help      --version
+```
+
+The API key is **never** a flag: set `$TOKSTRESS_API_KEY` (preferred) or `$OPENAI_API_KEY`; it is
+redacted in every log line. A `--config run.yaml` file may set any of the above (using the same
+names, snake_case, e.g. `concurrency: 64`) except `api_key`; explicit CLI flags always win over
+the file, which wins over the built-in defaults.
+
+## Project layout
+
+```
+include/tokstress/      public headers (the library's interfaces)
+src/                       library sources + CLI (main.cpp)
+tools/mock_server/         OpenAI-compatible SSE mock (library + standalone CLI), used by tests
+tests/unit/                 GoogleTest unit tests (no network)
+tests/integration/            GoogleTest integration tests, against the embedded mock server
+benchmark/                      Google Benchmark micro-benchmarks + end-to-end self-overhead
+docs/                             problem statement, design, PlantUML diagrams
+scripts/                            bootstrap and helper scripts
+```
+
+## Benchmarks
+
+```bash
+cmake --preset bench && cmake --build --preset bench
+./build/bench/benchmark/tokstress_bench --benchmark_format=json --benchmark_out=benchmark/results/raw.json
+python benchmark/analyze.py benchmark/results/raw.json --out benchmark/results
+```
+
+This writes `speedup.md` (speedup S(p) = T(1)/T(p), efficiency E(p) = S(p)/p) and `speedup.png`.
+Four benchmark families, all following the n/threads convention below:
+
+- `BM_SseParser` - SSE parser throughput, one independent parser per thread (shared-nothing).
+- `BM_ChunkDecodeSimdjson` / `BM_ChunkDecodeNlohmann` - simdjson On Demand vs. an nlohmann
+  baseline on a real OpenAI delta chunk.
+- `BM_HistogramRecord` - per-token histogram record cost.
+- `BM_E2eOverhead` - the number the accuracy criteria depend on: client-added TTFT vs. the
+  in-process mock's configured TTFT, at increasing concurrency. Slow (runs a real `Engine::run()`
+  per data point); see [benchmark/results/speedup.md](benchmark/results/speedup.md) for the
+  latest numbers and their caveats on shared/virtualized hardware.
+
+CI runs the same steps on `main` and keeps the results as job artifacts.
+
+## Manual check against a real server
+
+The acceptance criteria require a documented manual run against a real vLLM or llama.cpp server
+(not automatable in CI, which has no GPU). To do this:
+
+```bash
+./build/release/tokstress --url http://<your-server>:8000/v1 --model <model> \
+    --concurrency 16 --duration 30s
+```
+
+tokstress speaks plain OpenAI Chat Completions streaming (SSE, `stream_options.include_usage`,
+`data: [DONE]`) with no server-specific code path, so this should work unmodified against any
+compliant server. _Record the command and output here once run._
+
+## Docker
+
+```bash
+docker build -t tokstress .
+docker run --rm tokstress --help
+```
+
+## Contributing
+
+Git hooks run formatting and linting on commit and the test suite on push.
+Run them manually with `pre-commit run --all-files` (commit hooks) and
+`pre-commit run --all-files --hook-stage pre-push` (push hooks).
+
+Raising the open-file limit (`ulimit -n 10240`) is recommended before running at high
+concurrency (1,000+ streams), on both the client and (if colocated) the server side.

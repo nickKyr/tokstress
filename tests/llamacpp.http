@@ -1,0 +1,90 @@
+# Requests against the local llama.cpp server (started with tools/dev_server.sh or Option A).
+# Works with the VS Code "REST Client" extension and the JetBrains HTTP Client:
+# click "Send Request" above each request.
+# Suggested location in the repo: tools/llamacpp.http
+
+@host = http://localhost:8080
+@model = any
+
+### Health check: expect {"status":"ok"}
+GET {{host}}/health
+
+### List models: shows the model id the server loaded
+GET {{host}}/v1/models
+
+### Chat completion, non-streaming: full answer in one JSON with usage
+POST {{host}}/v1/chat/completions
+Content-Type: application/json
+
+{
+  "model": "{{model}}",
+  "messages": [
+    {"role": "system", "content": "You are a concise assistant."},
+    {"role": "user", "content": "Tell me about SOLID principles."}
+  ],
+  "max_tokens": 50,
+  "temperature": 0
+}
+
+# ### Chat completion, streaming (SSE): the format tokstress parses
+# # REST Client shows the whole stream once it finishes; use curl -N to watch chunks arrive live.
+# POST {{host}}/v1/chat/completions
+# Content-Type: application/json
+# Accept: text/event-stream
+
+# {
+#   "model": "{{model}}",
+#   "messages": [
+#     {"role": "user", "content": "Count from 1 to 10."}
+#   ],
+#   "max_tokens": 50,
+#   "temperature": 0,
+#   "stream": true,
+#   "stream_options": {"include_usage": true}
+# }
+
+# ### Legacy completions endpoint, streaming (for the OpenAICompletionsAdapter)
+# POST {{host}}/v1/completions
+# Content-Type: application/json
+
+# {
+#   "model": "{{model}}",
+#   "prompt": "The capital of France is",
+#   "max_tokens": 20,
+#   "temperature": 0,
+#   "stream": true,
+#   "stream_options": {"include_usage": true}
+# }
+
+# ### Shared-prefix test: send twice and compare prompt speed in the server log (prefix cache hit)
+# POST {{host}}/v1/chat/completions
+# Content-Type: application/json
+
+# {
+#   "model": "{{model}}",
+#   "messages": [
+#     {"role": "system", "content": "You are a support assistant for an online bookstore. Always answer politely, mention the order number if the user gives one, and keep answers under three sentences. Our shipping takes 3-5 business days, returns are free within 30 days, and gift wrapping costs 2 euros."},
+#     {"role": "user", "content": "How long does shipping take?"}
+#   ],
+#   "max_tokens": 40,
+#   "temperature": 0,
+#   "stream": true,
+#   "stream_options": {"include_usage": true}
+# }
+
+# ### Error case: malformed JSON, tokstress must classify this as HTTP 4xx, not crash
+# POST {{host}}/v1/chat/completions
+# Content-Type: application/json
+
+# { "model": "{{model}}", "messages": [ }
+
+# ### Error case: exceeds the per-slot context (8192 / 4 = 2048 tokens), expect an error response
+# POST {{host}}/v1/chat/completions
+# Content-Type: application/json
+
+# {
+#   "model": "{{model}}",
+#   "messages": [{"role": "user", "content": "Hello"}],
+#   "max_tokens": 100000,
+#   "stream": true
+# }

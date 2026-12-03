@@ -1,0 +1,31 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "tokstress",
+  "version": "0.1.0",
+  "description": "Load tester for LLM inference servers",
+  "dependencies": [
+    "asio",
+    "openssl",
+    "simdjson",
+    "nlohmann-json",
+    "cli11",
+    "yaml-cpp",
+    "fmt",
+    "hdr-histogram"
+  ],
+  "features": {
+    "tests": {
+      "description": "Unit tests",
+      "dependencies": [
+        "gtest"
+      ]
+    },
+    "benchmarks": {
+      "description": "Benchmarks",
+      "dependencies": [
+        "benchmark"
+      ]
+    }
+  },
+  "builtin-baseline": "ba33ef1a2fb3c6519e819cd767bb8fd1677f1323"
+}

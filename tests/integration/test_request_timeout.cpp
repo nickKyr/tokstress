@@ -1,0 +1,189 @@
+#include <gtest/gtest.h>
+
+#include <asio.hpp>
+#include <string>
+#include <vector>
+
+#include "test_helpers.hpp"
+#include "tokstress/engine/engine.hpp"
+#include "tokstress/net/http1_client.hpp"
+#include "tokstress/report/reporter.hpp"
+
+using namespace tokstress;
+using namespace std::chrono_literals;
+
+// tokstress giving up is `request_timeout` / `ttft_timeout`; only the server closing the connection
+// is a disconnect.
+
+namespace {
+
+constexpr auto kTtft = 10s;
+constexpr auto kTotal = 200ms;
+
+struct Script {
+    std::string head;           ///< sent at once
+    std::string drip;           ///< then sent every 20 ms, if not empty
+    bool close_at_end = false;  ///< close after `head` instead of staying silent
+};
+
+struct Result {
+    net::HttpOutcome outcome;
+    Duration elapsed{};
+};
+
+asio::awaitable<void> serve(asio::ip::tcp::acceptor& acceptor, const Script& script) {
+    auto [accept_ec, socket] = co_await acceptor.async_accept(asio::as_tuple(asio::use_awaitable));
+    if (accept_ec) {
+        co_return;
+    }
+    char request[4096];
+    co_await socket.async_read_some(asio::buffer(request), asio::as_tuple(asio::use_awaitable));
+    if (!script.head.empty()) {
+        co_await asio::async_write(socket, asio::buffer(script.head),
+                                   asio::as_tuple(asio::use_awaitable));
+    }
+    if (script.close_at_end) {
+        co_return;
+    }
+    asio::steady_timer timer(co_await asio::this_coro::executor);
+    for (;;) {
+        timer.expires_after(20ms);
+        co_await timer.async_wait(asio::as_tuple(asio::use_awaitable));
+        if (!script.drip.empty()) {
+            auto [ec, n] = co_await asio::async_write(socket, asio::buffer(script.drip),
+                                                      asio::as_tuple(asio::use_awaitable));
+            if (ec) {
+                co_return;
+            }
+        }
+    }
+}
+
+Result exchange(const Script& script, Duration ttft = kTtft, Duration total = kTotal,
+                std::size_t body_bytes = 2, Duration first_byte = kTtft) {
+    asio::io_context io;
+    asio::ip::tcp::acceptor acceptor(io,
+                                     asio::ip::tcp::endpoint(asio::ip::address_v4::loopback(), 0));
+    net::Endpoint endpoint;
+    endpoint.host = "127.0.0.1";
+    endpoint.port = std::to_string(acceptor.local_endpoint().port());
+    net::Http1Client client(io.get_executor(), endpoint, nullptr);
+
+    Result result;
+    asio::co_spawn(io, serve(acceptor, script), asio::detached);
+    asio::co_spawn(
+        io,
+        [&]() -> asio::awaitable<void> {
+            co_await client.ensure_connected(1s);
+            net::HttpRequest request;
+            request.target = "/x";
+            request.body.assign(body_bytes, 'x');
+            const auto started = tokstress::now();
+            // `false`: no body byte of these scripts is a token, so `ttft` stays in force.
+            const net::SendDeadlines deadlines{started + first_byte, started + ttft,
+                                               started + total};
+            result.outcome =
+                co_await client.send(request, [](std::string_view) { return false; }, deadlines);
+            result.elapsed = tokstress::now() - started;
+            io.stop();
+        },
+        asio::detached);
+    io.run_for(5s);
+    return result;
+}
+
+void expect_timeout(const Script& script) {
+    const Result r = exchange(script);
+    EXPECT_FALSE(r.outcome.ok);
+    EXPECT_EQ(to_string(r.outcome.error), "request_timeout");
+    EXPECT_GE(r.elapsed, kTotal);
+    EXPECT_LT(r.elapsed, 2s);
+}
+
+const std::string kOk = "HTTP/1.1 200 OK\r\n";
+const std::string kChunked = kOk + "Transfer-Encoding: chunked\r\n\r\n";
+const std::string kLength = kOk + "Content-Length: 100000\r\n\r\n";
+const std::string kUnframed = kOk + "Connection: close\r\n\r\n";
+
+}  // namespace
+
+TEST(RequestTimeout, StallInEveryResponsePhase) {
+    const std::vector<std::pair<const char*, std::string>> phases = {
+        {"status line", "HTTP/1.1 2"},
+        {"headers", kOk + "Content-Ty"},
+        {"chunk size", kChunked},
+        {"chunk data", kChunked + "a\r\n123"},
+        {"trailer", kChunked + "0\r\n"},
+        {"content-length body", kLength + "abc"},
+        {"unframed body", kUnframed + "abc"},
+    };
+    for (const auto& [name, head] : phases) {
+        SCOPED_TRACE(name);
+        expect_timeout({head, "", false});
+    }
+}
+
+TEST(RequestTimeout, DripFeedingDoesNotExtendTheDeadline) {
+    for (const auto& head : {kChunked, kLength, kUnframed}) {
+        SCOPED_TRACE(head);
+        expect_timeout({head, head == kChunked ? "1\r\na\r\n" : "a", false});
+    }
+}
+
+TEST(RequestTimeout, AppliesWhileSendingTheRequest) {
+    // Far more than the socket buffers hold, against a server that reads only once.
+    const Result r = exchange({"", "", false}, kTtft, kTotal, std::size_t{64} << 20U);
+    EXPECT_EQ(to_string(r.outcome.error), "request_timeout");
+}
+
+TEST(RequestTimeout, BeforeTheFirstByteTheEarlierLimitNamesTheError) {
+    EXPECT_EQ(exchange({"", "", false}, 100ms, 10s).outcome.error, ErrorKind::TtftTimeout);
+    EXPECT_EQ(exchange({"", "", false}, 10s, 100ms).outcome.error, ErrorKind::RequestTimeout);
+    EXPECT_EQ(exchange({"", "", false}, 10s, 10s, 2, 100ms).outcome.error,
+              ErrorKind::FirstByteTimeout);
+    EXPECT_EQ(exchange({"", "", false}, 100ms, 100ms, 2, 100ms).outcome.error,
+              ErrorKind::FirstByteTimeout)
+        << "ties go to the most specific limit";
+}
+
+TEST(RequestTimeout, FirstByteLimitNoLongerAppliesAfterTheFirstByte) {
+    const Result r = exchange({kOk, "", false}, kTtft, kTotal, 2, 50ms);
+    EXPECT_EQ(r.outcome.error, ErrorKind::RequestTimeout);
+    EXPECT_GE(r.elapsed, kTotal);
+}
+
+TEST(RequestTimeout, BytesWithoutATokenDoNotSatisfyTheTtftLimit) {
+    for (const auto& head : {kOk, kChunked, kLength, kUnframed}) {
+        SCOPED_TRACE(head);
+        const std::string drip = head == kChunked ? "1\r\na\r\n" : head == kOk ? "" : "a";
+        EXPECT_EQ(to_string(exchange({head, drip, false}, 100ms, 10s).outcome.error),
+                  "ttft_timeout");
+    }
+}
+
+TEST(RequestTimeout, ServerCloseIsStillADisconnect) {
+    EXPECT_EQ(exchange({kOk, "", true}).outcome.error, ErrorKind::MidStreamDisconnect);
+    EXPECT_EQ(exchange({kChunked + "a\r\n123", "", true}).outcome.error,
+              ErrorKind::MidStreamDisconnect);
+    EXPECT_EQ(exchange({kLength + "abc", "", true}).outcome.error, ErrorKind::MidStreamDisconnect);
+    EXPECT_EQ(exchange({"", "", true}).outcome.error, ErrorKind::NoResponse);
+    EXPECT_TRUE(exchange({kUnframed + "abc", "", true}).outcome.ok) << "EOF ends an unframed body";
+}
+
+TEST(RequestTimeout, SlowStreamIsReportedEndToEnd) {
+    mock::MockConfig mock_cfg;
+    mock_cfg.ttft = 5ms;
+    mock_cfg.itl = 50ms;  // each gap is far below the limit; the whole response is far above it
+    mock_cfg.output_tokens = 100;
+    mock::MockServer server(mock_cfg);
+    server.start();
+    RunConfig cfg = test::config_for(server);
+    cfg.request_timeout = 300ms;
+    report::Reporter reporter;
+    const auto summary = engine::Engine(cfg).run(reporter);
+
+    EXPECT_GT(summary.total_requests, 0U);
+    EXPECT_EQ(summary.errors_of(ErrorKind::RequestTimeout), summary.total_requests);
+    EXPECT_EQ(summary.retries, 0U);
+    EXPECT_EQ(summary.itl.count, 0U);
+}

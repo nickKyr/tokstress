@@ -1,0 +1,464 @@
+# Design: tokstress
+
+> Written by Claude from [problem_statement.md](problem_statement.md) and reviewed by a human
+> before implementation starts. Keep it current when the architecture changes.
+
+## 1. Overview
+
+tokstress is a single static binary that drives streaming load against an OpenAI-compatible
+endpoint and reports token-level latency, throughput and goodput. The core is a C++20 library
+(`tokstress::`); `src/main.cpp` is a thin CLI over it.
+
+Three properties drive every decision below:
+
+1. **Measurement correctness beats features.** Open-loop arrivals are scheduled from an absolute
+   timeline and never from completions, so queueing delay lands in the numbers instead of
+   disappearing (coordinated omission, Gil Tene). Latency is measured from the *scheduled* time.
+2. **The client must not be the bottleneck.** N worker threads, one `asio::io_context` each,
+   shared-nothing. No locks, no allocations and no syscalls beyond the socket read on the
+   per-token path.
+3. **Extension points are interfaces.** `WorkloadSource`, `ArrivalProcess`, `BackendAdapter` and
+   `Reporter` are abstract; the engine depends only on them (DIP). Adding Poisson bursts, a TGI
+   adapter or an HTML report is a new class, not a change to the engine.
+
+Scope of this design: task items 1-6 of the problem statement (config, workloads, closed-loop and
+Poisson arrivals, SSE streaming and timestamping, aggregation, reporting) plus the mock server,
+tests and benchmarks. Phase-2 items (sweep, HTML report, burst/trace arrivals, TGI) are *designed
+for* as implementations of the existing interfaces but not built; section 8 says where each hooks in.
+
+### Vocabulary
+
+| Term | Definition used throughout |
+|---|---|
+| TTFT | time to first *content* token = `first_content_token - t_start` |
+| TPOT | per request, `(completion - first_content_token) / (output_tokens - 1)` |
+| ITL | inter-token latency: every individual gap between consecutive content tokens |
+| E2E | `completion - t_start` |
+| `t_start` | the **scheduled** arrival time in open loop, the send time in closed loop |
+| schedule delay | `actual_send - t_scheduled`; a client-health signal, never hidden in latency |
+| goodput | share of requests that succeed **and** meet every configured SLO |
+
+## 2. Components
+
+Diagram: [diagrams/architecture.puml](diagrams/architecture.puml),
+classes: [diagrams/classes.puml](diagrams/classes.puml),
+threading: [diagrams/threads.puml](diagrams/threads.puml)
+
+### 2.1 `config` - `include/tokstress/config.hpp`
+
+`RunConfig` is a plain aggregate: endpoint, model, backend kind, load mode, concurrency/rate,
+duration, warm-up, SLOs, output dir, connection and timeout knobs. Layering is
+**defaults < YAML file < CLI flags**, so `--config run.yaml --concurrency 64` works as expected.
+The API key is never a flag: it is read from `$TOKSTRESS_API_KEY`, falling back to
+`$OPENAI_API_KEY`, and is redacted in every output.
+
+```cpp
+struct Slo { std::optional<Duration> ttft, tpot, e2e; };
+struct RunConfig { /* ... */ };
+[[nodiscard]] std::vector<std::string> validate(const RunConfig&);   // empty == valid
+[[nodiscard]] Result<Duration> parse_duration(std::string_view);     // "30s", "500ms", "2m"
+```
+
+`validate` returns *all* problems at once rather than throwing on the first, so the CLI can print
+a complete list. Config parsing is pure (string in, struct out) and therefore unit-testable
+without a server.
+
+### 2.2 `WorkloadSource` - what to send
+
+```cpp
+struct GeneratedRequest {
+    std::vector<ChatMessage> messages;   // role + content
+    std::uint32_t max_output_tokens;
+    std::uint32_t prefix_group = 0;      // 0 = none; equal ids share a system prompt
+};
+
+class WorkloadSource {
+  public:
+    virtual ~WorkloadSource() = default;
+    [[nodiscard]] virtual GeneratedRequest next(std::uint64_t seq) = 0;
+    [[nodiscard]] virtual bool is_deterministic() const = 0;
+};
+```
+
+- `SyntheticWorkload` - input/output lengths from a `LengthDistribution`
+  (`Fixed | Uniform | Normal`, truncated to `[1, max]`). Prompt text is assembled from a fixed
+  lorem corpus at ~4 characters/token with the requested length; no tokenizer (out of scope), and
+  the README states that "tokens" here means characters/4 for *input* sizing only.
+- `JsonlReplayWorkload` - ShareGPT-style JSONL loaded once into memory at startup, then served
+  round-robin or sampled. Rows that fail to parse are counted and skipped, never fatal.
+- `SharedPrefixWorkload` - decorates another source: `--prefix-groups G --prefix-tokens T` builds
+  G system prompts of T tokens once and assigns request `seq` to group `seq % G`, so the prefix is
+  byte-identical within a group. This is a decorator, not a third copy of the generator logic.
+
+Sources are called from the worker thread that will send the request, so each worker owns its own
+instance and its own PRNG (`std::mt19937_64` seeded `seed + worker_id`) - reproducible and
+contention-free. Shared immutable data (the corpus, the JSONL rows, the prefixes) is built once
+and held by `shared_ptr<const T>`.
+
+### 2.3 `ArrivalProcess` - when to send
+
+```cpp
+class ArrivalProcess {
+  public:
+    virtual ~ArrivalProcess() = default;
+    // Absolute next arrival, derived from `previous_scheduled` - never from now().
+    [[nodiscard]] virtual TimePoint next(TimePoint previous_scheduled) = 0;
+    [[nodiscard]] virtual bool is_closed_loop() const = 0;
+};
+```
+
+- `ClosedLoopArrival` - `is_closed_loop() == true`; the worker refills on completion and the
+  timeline is irrelevant.
+- `PoissonArrival` - `previous_scheduled + Exp(rate_per_worker)` via
+  `std::exponential_distribution`.
+- `ConstantRateArrival` - `previous_scheduled + 1/rate_per_worker`, for deterministic tests.
+
+The `previous_scheduled` parameter is the whole trick: the signature makes it impossible to write
+an implementation that drifts with server latency, and it makes the process a pure function of its
+PRNG state, so tests can assert the generated timeline exactly without any I/O.
+
+### 2.4 `BackendAdapter` - how to speak to the server
+
+```cpp
+class BackendAdapter {
+  public:
+    virtual ~BackendAdapter() = default;
+    virtual void build_request(const GeneratedRequest&, HttpRequest& out) const = 0;   // reuses out's buffers
+    [[nodiscard]] virtual StreamEvent parse_event(std::string_view data) const = 0;
+};
+
+struct StreamEvent {
+    enum class Kind { Content, Empty, Usage, Done, Malformed } kind;
+    std::string_view content;                 // points into the caller's buffer
+    std::optional<TokenUsage> usage;
+};
+```
+
+`OpenAiChatAdapter` targets `POST {base}/chat/completions` with `stream: true` and
+`stream_options.include_usage: true`; `OpenAiCompletionsAdapter` targets the legacy
+`/completions`. `build_request` writes into a caller-owned `HttpRequest` whose body buffer is
+reused across requests, so steady-state request construction does not allocate. A TGI adapter
+(phase 2) is a third implementation and needs no engine change.
+
+### 2.5 `net` - HTTP/1.1 + TLS streaming client
+
+Asio has no HTTP, and the subset we need is small and performance-critical, so tokstress has its
+own minimal client rather than pulling in Beast (and with it Boost).
+
+```cpp
+class HttpClient {
+  public:
+    virtual ~HttpClient() = default;
+    virtual void open(const Endpoint&, CompletionHandler) = 0;
+    virtual void send_request(const HttpRequest&, CompletionHandler) = 0;
+    // Invokes on_bytes for each chunk of body received; completes the stream on EOF/error.
+    virtual void stream_response(ResponseSink& on_bytes, CompletionHandler) = 0;
+    virtual void close() = 0;
+};
+```
+
+`Http1Client` is the only implementation today (see decision 3 in section 7): it owns a socket
+(`tcp::socket` or `ssl::stream<tcp::socket>`), a reusable 64 KiB read buffer, an `SseParser` and a
+`simdjson::ondemand::parser`. One in-flight request per connection: HTTP/1.1 cannot multiplex
+streams. `ConnectionPool` depends only on `HttpClient`, so a future `Http2Client` (multiplexed
+streams per connection) is a second implementation with no change above the pool.
+
+- `ConnectionPool` - per worker, keyed by host:port, keeps `HttpClient`s alive across requests.
+  `--prewarm-connections` (default: on, `= concurrency/workers`) opens and TLS-handshakes
+  connections during warm-up so handshake cost never lands inside a measured TTFT.
+- Response handling is a small state machine: status line -> headers -> body
+  (`identity` or `chunked`) -> SSE. Only headers we act on are parsed (`content-length`,
+  `transfer-encoding`, `connection`).
+- Timeouts: `--connect-timeout`, `--ttft-timeout`, `--request-timeout`, plus an idle-stream
+  timeout, all as `asio::steady_timer` armed per phase.
+
+### 2.6 `SseParser` - `include/tokstress/sse/sse_parser.hpp`
+
+Incremental, resumable at any byte offset, zero-copy for events that arrive whole:
+
+```cpp
+class SseParser {
+  public:
+    // Calls `on_event(field_name, value)` per complete field and `on_dispatch()` per blank line.
+    template <class OnField, class OnDispatch>
+    void feed(std::string_view bytes, OnField&&, OnDispatch&&);
+    void reset();
+};
+```
+
+It handles `\n`, `\r\n` and lone `\r` line endings, comment/keep-alive lines starting with `:`,
+`field: value` with one optional leading space, multi-line `data:` joined with `\n`, the
+`data: [DONE]` sentinel, and unknown fields (ignored, per the SSE spec). A partial trailing line is
+the *only* thing carried over between `feed` calls, in a small inline buffer; when a `data` value
+is split across reads it is accumulated into a per-connection scratch string. Events that arrive in
+one read are handed out as a `string_view` into the read buffer - no copy at all.
+
+### 2.7 `stats` - recording and aggregation
+
+```cpp
+struct RequestRecord {               // POD, 128 bytes, no heap members
+    std::uint64_t seq;
+    std::uint16_t worker;
+    bool warmup, truncated;
+    ErrorKind error;
+    std::uint16_t http_status;
+    TimePoint scheduled, sent, first_byte, first_token, completed;
+    std::uint32_t prompt_tokens, output_tokens, content_events;
+    std::uint32_t prefix_group;
+};
+```
+
+- `WorkerRecorder` - one per worker, holds a `std::vector<RequestRecord>` reserved from the
+  expected request count and four `HdrHistogram`s (TTFT, TPOT, ITL, E2E). Nothing is shared, so
+  recording is lock-free by construction rather than by atomics. ITL gaps are recorded as they
+  arrive; per-token timestamps are kept only under `--record-tokens`.
+- `LiveCounters` - one cache-line-padded struct per worker with relaxed atomics (requests started,
+  completed, errors, output tokens) that the progress thread reads. Relaxed loads of stale values
+  are fine for a progress bar and cost nothing on the hot path.
+- `Aggregator` - merges worker recorders after the run: `hdr_add` for the histograms, concatenation
+  for the records, then derives `RunSummary` (percentiles, req/s, tok/s, error counts by kind,
+  goodput, schedule-delay health). Pure function of its inputs -> unit-testable with synthetic
+  records, which is how the goodput acceptance criterion is checked.
+
+### 2.8 `report` - `Reporter`
+
+```cpp
+class Reporter {
+  public:
+    virtual ~Reporter() = default;
+    virtual void on_run_start(const RunConfig&) {}
+    virtual void on_progress(const ProgressSnapshot&) {}
+    virtual void on_finish(const RunSummary&, std::span<const RequestRecord>) {}
+};
+```
+
+`StdoutTableReporter` (summary table via fmt), `ProgressReporter` (live single-line terminal
+update, suppressed when stdout is not a TTY), `JsonSummaryReporter` (`summary.json`),
+`JsonlRawReporter` (`raw.jsonl`, one object per request including warm-up rows flagged
+`"warmup": true`), `CsvReporter` (`report.csv`). `MultiReporter` is a composite so the engine holds
+exactly one `Reporter`. All file writers are off the hot path - they run after the drain phase,
+except the progress reporter, which is a separate thread ticking at 10 Hz. An `HtmlReporter`
+(phase 2) is one more implementation.
+
+### 2.9 `engine` - orchestration
+
+`Engine` owns the config, the reporters, W `Worker`s and the run timeline. `Worker` owns one
+`io_context`, one `ConnectionPool`, one `WorkloadSource`, one `ArrivalProcess`, one `WorkerRecorder`
+and its PRNG. `Engine::run()` starts the workers, waits for the deadline, triggers drain and
+returns the `RunSummary`.
+
+### 2.10 `tools/mock_server` - OpenAI-compatible SSE mock
+
+Built on the same Asio core, shipped as a library (`tokstress_mock`) plus a `tokstress_mock_server`
+executable, so integration tests embed it **in-process** (no port races, no child processes, exact
+knowledge of its configured delays). Configurable globally by flag and per request by a `"mock"`
+object in the request body:
+
+`ttft`, `itl` (per-token delay), `output_tokens`, jitter on both delays, `status` + probability for
+HTTP error injection, `disconnect_after_tokens` for mid-stream disconnects, `stall` for timeout
+tests, and `include_usage`. It records every received request (model, message hashes, system-prompt
+hash, group) and exposes them on `GET /__stats` - that is how the shared-prefix criterion is
+verified: identical system-prompt hashes within a group.
+
+## 3. Data flow
+
+Diagram: [diagrams/sequence.puml](diagrams/sequence.puml)
+
+```
+CLI flags + YAML ──> RunConfig ──> Engine
+                                     │  per worker thread:
+   WorkloadSource ──> GeneratedRequest│
+   ArrivalProcess ──> t_scheduled ────┼──> BackendAdapter.build_request ──> Connection (TCP/TLS)
+                                      │                                        │ bytes
+                                      │        SseParser ──> data payload ◀────┘
+                                      │           │  simdjson on-demand
+                                      │   BackendAdapter.parse_event ──> StreamEvent
+                                      │           │  timestamps per token
+                                      │   WorkerRecorder (histograms + records) + LiveCounters
+                                      ▼
+                        Aggregator ──> RunSummary ──> MultiReporter
+                                                        ├─ stdout table
+                                                        ├─ summary.json
+                                                        ├─ raw.jsonl
+                                                        └─ report.csv
+```
+
+### 3.1 Run timeline
+
+`t0` (start) -> warm-up `[t0, t0+W)` -> measurement `[t0+W, t0+W+D)` -> drain (at most
+`--drain-timeout`, default = request timeout). A record is included in the statistics iff
+`t_start >= t0+W`, `t_start < t0+W+D`, and it completed before the drain deadline. Requests still
+streaming when drain expires are marked `truncated`, excluded from latency statistics and reported
+as a separate count, so they can never silently improve the percentiles.
+
+### 3.2 How open-loop timing avoids coordinated omission
+
+The failure mode: a closed-loop client with N in-flight requests can only issue a new request when
+an old one finishes, so when the server stalls the client stops asking and the stall is never
+measured. The fix has three parts, and all three are needed:
+
+1. **An absolute schedule.** Each worker computes `t_{k+1} = ArrivalProcess::next(t_k)` from the
+   previous *scheduled* time, not from `now()` and not from a completion. Late arrivals therefore
+   do not push the schedule back; the interface makes the correct version the easy one.
+2. **Sending is never gated on completions.** At `t_k` the worker launches request `k` whatever is
+   in flight. With `--max-connections 0` (default) it opens another connection; with a limit, the
+   request enters a FIFO queue - and because latency is measured from `t_scheduled`, the wait shows
+   up in the reported latency instead of being hidden.
+3. **Latency measured from the scheduled time.** `t_start = t_scheduled` in open loop, so TTFT and
+   E2E include any client-side queueing. `schedule_delay = sent - scheduled` is reported
+   separately (p50/p99/max): if its p50 exceeds 1 ms, tokstress prints a *client saturated*
+   warning, because at that point it is measuring itself and the run should be rejected or spread
+   over more workers. Honest self-measurement is the point.
+4. Rate `λ` is split across W workers as W independent Poisson processes of rate `λ/W`. Their
+   superposition is exactly Poisson(λ), so the global arrival process is correct with zero
+   cross-thread coordination. (Only true for Poisson; `ConstantRateArrival` interleaves workers
+   with a per-worker phase offset of `w/λ` instead.)
+
+In closed loop `t_scheduled == t_sent` by definition and `schedule_delay` is always 0 - the metric
+is what distinguishes the two modes rather than a special case in the recorder.
+
+## 4. Key decisions and trade-offs
+
+| Decision | Alternatives considered | Why |
+|---|---|---|
+| Standalone Asio, one `io_context` per worker thread, shared-nothing | One shared `io_context` with a thread pool; raw epoll/kqueue; libuv | A shared context means cross-thread wakeups and handler migration at exactly the concurrency we care about. Per-thread contexts give linear scaling and make every per-request structure thread-local, which is what makes lock-free recording trivial. Raw epoll costs portability (macOS is a stated best-effort target). |
+| Own minimal HTTP/1.1 client | Boost.Beast; libcurl multi; cpp-httplib | Beast brings Boost, which the problem statement wants justified; libcurl's streaming callbacks make precise per-token timestamping awkward and it allocates per transfer; cpp-httplib is blocking-per-connection. We need request + chunked-response + keep-alive and nothing else, and we need control of exactly where the timestamps are taken. |
+| simdjson On Demand on the token path, nlohmann-json for config and output | nlohmann everywhere; hand-rolled scan for `"content":"` | On Demand is lazy, so reading `choices[0].delta.content` touches almost nothing; nlohmann allocates a DOM per chunk. nlohmann stays where ergonomics matter and throughput does not. A hand-rolled scan would be fastest and wrong on escapes. |
+| vcpkg `hdr-histogram` (0.12.1, CC0-1.0) wrapped in RAII | Own log-bucketed histogram; t-digest; keep all samples | The port exists, so the fallback the problem statement allows is unnecessary. 3 significant figures over 1 µs - 300 s bounds the percentile error at 0.1 % (documented in the README) in ~190 KiB per histogram. Exact values stay in `raw.jsonl`, so nothing is lost for offline analysis. |
+| Latency measured from `t_scheduled`, with `schedule_delay` reported separately | Measure from actual send time | Measuring from the send time is precisely coordinated omission. Splitting the two keeps the number honest *and* makes client saturation visible instead of silently inflating latency. |
+| Interfaces for the four extension points; concrete `steady_clock` on the hot path | Also abstract the clock behind an interface; template the engine on policies | A virtual call per request (not per token) is free; a virtual call per `now()` is not. Testability is kept by making the timing-dependent logic (`ArrivalProcess`, `Aggregator`) take timestamps as *parameters*, so tests inject synthetic timelines without a clock interface. Templates would compile-bloat and remove the runtime `--mode` choice. |
+| Mock server as an in-process library plus a CLI | Separate process started by the test; Python mock | In-process gives tests the mock's exact configured delays, no port allocation races and no fixture teardown flakiness - which is what the sub-millisecond accuracy criteria need. The CLI exists for manual runs and the README quickstart. |
+| One connection per in-flight stream, pooled, pre-warmed | New connection per request; HTTP/2 multiplexing | HTTP/1.1 cannot interleave two streaming responses on one connection. Pooling plus pre-warming keeps handshake cost out of measured TTFT; a fresh connection per request would add a round trip to every TTFT. HTTP/2 is a phase-2 option, listed as an open question. |
+| `--prewarm-connections` on by default | Off by default | Without it the first request on each connection carries TCP (and TLS) handshake latency, which would break the 1 ms TTFT accuracy criterion for reasons that have nothing to do with the server. |
+
+## 5. Performance plan
+
+**Hot path** (per token, per stream): socket read -> `SseParser::feed` -> simdjson field access ->
+timestamp -> histogram record. Budget: no allocation, no lock, no syscall beyond the read, and one
+`memcpy` of the event payload into the worker's padded simdjson scratch buffer (On Demand requires
+`SIMDJSON_PADDING` slack after the document; parsing in place from the ring buffer would be fragile
+at buffer boundaries, so one small copy buys correctness cheaply).
+
+Steady-state allocation is zero: read buffers, record vectors, request bodies and the scratch
+buffer are all reserved up front and reused; `RequestRecord` is a POD with no heap members.
+
+**Parallelisation**: W = `--workers` (default `min(hardware_concurrency, 8)`), shared-nothing,
+with `--pin-threads` for affinity on Linux. Scaling is expected to be near-linear until the NIC or
+the kernel's socket path saturates.
+
+**Benchmarks** (`benchmark/`, convention `range(0)` = n, `range(1)` = threads, counters `n` and
+`threads`, `UseRealTime()`):
+
+| Benchmark | n | What it shows |
+|---|---|---|
+| `bench_sse_parser` | stream bytes | ns/event and MB/s; per-thread parsers to prove shared-nothing scaling |
+| `bench_chunk_decode` | chunks | simdjson On Demand vs an nlohmann baseline on real delta chunks |
+| `bench_histogram` | samples | record cost (~ns) and linear scaling with per-worker histograms |
+| `bench_e2e_overhead` | concurrent streams | client-added TTFT vs the in-process mock's configured TTFT - the self-overhead number the accuracy criteria depend on |
+
+`benchmark/analyze.py` produces speedup S(p)=T(1)/T(p) and efficiency E(p)=S(p)/p into
+`benchmark/results/speedup.md`, so every threaded benchmark includes a `threads=1` point.
+
+**Targets**: client-added TTFT p50 within 1 ms of the mock's configured TTFT at 100 and 2,000
+streams; 10,000 concurrent streams on 8 cores (needs `ulimit -n` raised - documented in the README).
+
+## 6. Test plan
+
+Unit tests (`tests/`, GoogleTest, `gtest_discover_tests`), target >= 80 % line coverage via the
+`coverage` preset:
+
+- **`SseParser`** - the acceptance criterion drives the main test: a fixed multi-event stream is
+  fed split at *every* byte offset (and in 1-byte chunks) and must yield identical events every
+  time. Plus multi-line `data:`, comments/keep-alives, `\r\n` vs `\n` vs `\r`, unknown fields,
+  `[DONE]`, empty data, and malformed JSON surfacing as `Kind::Malformed` rather than an exception.
+- **`parse_duration` / config** - valid units, bad input, YAML < CLI precedence, `validate()`
+  listing every problem, API key from env, key redaction in output.
+- **`ArrivalProcess`** - `PoissonArrival` with a fixed seed produces a known timeline; mean gap
+  converges to 1/λ over 100k samples; a deliberately late `previous_scheduled` does *not* shift the
+  schedule (the regression test for coordinated omission); `ConstantRateArrival` is exact.
+- **Workloads** - length distributions respect bounds; `SharedPrefixWorkload` emits byte-identical
+  system prompts within a group and different ones across groups; JSONL replay skips bad rows and
+  counts them.
+- **`Aggregator`** - synthetic records with known values give known percentiles, req/s, tok/s and
+  **goodput** (the SLO criterion is checked here exactly, then again end-to-end); warm-up rows are
+  excluded; truncated rows are excluded from latency but counted; errors count as SLO misses.
+- **`HdrHistogram` wrapper** - merge correctness and the documented error bound.
+- **Reporters** - `summary.json` schema, `raw.jsonl` round-trip, CSV header and quoting.
+
+Integration tests against the in-process mock (`tests/integration/`):
+
+- closed loop, 32 streams, 5 s: prints/returns all percentiles, req/s, tok/s, error rate.
+- `--rate 20 --mode poisson` against a *slow* mock: observed send rate 20 ± 1 req/s, and the
+  schedule holds even though the mock cannot keep up.
+- accuracy: mock TTFT 50 ms / ITL 10 ms at **100** streams -> measured p50 within 1 ms. The
+  **2,000**-stream case is the same test parameterised, gated behind `TOKSTRESS_HEAVY_TESTS=1`
+  (and an fd-limit check) so the default suite stays fast and laptop-safe; CI runs it on Linux.
+- errors: connection refused (closed port), HTTP 429/500 injection, mid-stream disconnect, stall
+  past `--ttft-timeout` -> each classified, counted, and the run completes with a non-zero error
+  rate instead of crashing.
+- goodput against a mock with a known latency distribution.
+- warm-up exclusion: mock configured to be slow only during warm-up; statistics must be unaffected.
+- shared prefix: after the run, `GET /__stats` shows one distinct system-prompt hash per group.
+- outputs: all three files exist, parse, and agree with the returned `RunSummary`.
+
+Not covered by automated tests: the real-server check (vLLM / llama.cpp) stays a documented manual
+step in the README, per the acceptance criteria.
+
+## 7. Decisions (resolved after review)
+
+1. **Token counting.** `stream_options.include_usage: true` is always requested. When the final
+   chunk carries `usage`, both `prompt_tokens` and `output_tokens` come from it (not chars/4 - that
+   approximation is for *sizing synthetic prompts only*, never for reported metrics). When a server
+   omits `usage`, tokstress falls back to counting content-delta events as output tokens, flags
+   every affected `RequestRecord` and the run's `RunSummary` as `"tokens_estimated": true`, prints a
+   one-line warning, and labels the derived `tok/s` column `tok/s (est.)` in the stdout table and
+   README. `--tokens-from=usage` is strict mode: a missing `usage` field is then a classified error
+   (`ErrorKind::MissingUsage`) for that request rather than a silent estimate. Default is the
+   graceful fallback, so the common case (vLLM, llama.cpp server with `include_usage`) is unaffected
+   and only misbehaving backends get flagged.
+2. **The 2,000-stream accuracy test in CI.** Default suite verifies 100 streams; the 2,000-stream
+   case is the same test parameterised, gated behind `TOKSTRESS_HEAVY_TESTS=1` and an fd-limit
+   check, run on a tagged Linux runner and treated as a trend rather than a hard gate.
+3. **HTTP/2.** Deferred to phase 2. To keep that option open without a rewrite, `net` exposes an
+   `HttpClient` interface (`open`, `send_request`, `read_event` - see 2.5) implemented by
+   `Http1Client` today; a future `Http2Client` plugs in behind the same interface and the only
+   caller that needs to change is `ConnectionPool`'s factory, not `Worker` or the engine.
+4. **Duplicate problem statement.** The root-level copy is deleted; `docs/problem_statement.md` is
+   the single source of truth.
+5. **`--pin-threads`** is Linux-only (`sched_setaffinity`); on macOS it is a no-op with a one-line
+   warning, consistent with macOS being best-effort.
+
+## 8. Phase-2 hooks
+
+| Phase-2 item | Where it plugs in |
+|---|---|
+| Burst arrivals, trace replay | new `ArrivalProcess` implementations |
+| TGI native adapter | new `BackendAdapter` |
+| HTML report with charts | new `Reporter` |
+| Sweep mode (step load, find the knee) | a `SweepRunner` that calls `Engine::run()` per step and compares goodput against a threshold; no change to the engine |
+
+## 9. Dependencies
+
+All via vcpkg manifest mode - nothing vendored, no system packages. Core deps go in
+`"dependencies"`; test/benchmark-only deps stay behind the existing features so the `release`
+preset (and the Docker image) does not build them.
+
+| Port | Version at baseline | License | Used for | CMake |
+|---|---|---|---|---|
+| `asio` | 1.38.2 | BSL-1.0 | event loops, sockets, timers, `ssl::stream` | `find_package(asio CONFIG REQUIRED)` -> `asio::asio` |
+| `openssl` | 3.6.5 | Apache-2.0 | TLS for `https://` endpoints | `find_package(OpenSSL REQUIRED)` -> `OpenSSL::SSL`, `OpenSSL::Crypto` |
+| `simdjson` | 5.3.0 | Apache-2.0 | hot-path delta/usage parsing | `find_package(simdjson CONFIG REQUIRED)` -> `simdjson::simdjson` |
+| `nlohmann-json` | 3.12.0 | MIT | `summary.json`, `raw.jsonl`, request bodies | `find_package(nlohmann_json CONFIG REQUIRED)` -> `nlohmann_json::nlohmann_json` |
+| `cli11` | 2.7.2 | BSD-3-Clause | CLI flags | `find_package(CLI11 CONFIG REQUIRED)` -> `CLI11::CLI11` |
+| `yaml-cpp` | 0.9.0 | MIT | optional YAML run config | `find_package(yaml-cpp CONFIG REQUIRED)` -> `yaml-cpp::yaml-cpp` |
+| `fmt` | 12.2.1 | MIT | summary table, progress line | `find_package(fmt CONFIG REQUIRED)` -> `fmt::fmt` |
+| `hdr-histogram` | 0.12.1 | CC0-1.0 | latency histograms | `find_package(hdr_histogram CONFIG REQUIRED)` -> `hdr_histogram::hdr_histogram` |
+| `gtest` (feature `tests`) | 1.18.0 | BSD-3-Clause | unit + integration tests | already wired |
+| `benchmark` (feature `benchmarks`) | 1.10.0 | Apache-2.0 | micro + E2E benchmarks | already wired |
+
+No Boost, no GPL. `asio` is the standalone port (`ASIO_STANDALONE`, `ASIO_NO_DEPRECATED`), compiled
+with `ASIO_SEPARATE_COMPILATION` in one translation unit to keep build times sane.
+
+New CMake targets: `tokstress` (library), `tokstress_cli` (the binary, output name `tokstress`),
+`tokstress_mock` + `tokstress_mock_server` (under `tools/`), `tokstress_tests`, `tokstress_bench`.
+`LICENSE` (Apache-2.0) is added at the repo root as the constraints require.

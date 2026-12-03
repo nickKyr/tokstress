@@ -1,0 +1,79 @@
+#include "tokstress/report/json_summary_reporter.hpp"
+
+#include <filesystem>
+#include <fstream>
+#include <nlohmann/json.hpp>
+#include <optional>
+
+namespace tokstress::report {
+
+namespace {
+
+nlohmann::json percentiles_json(const stats::Percentiles& p) {
+    if (p.count == 0) {
+        return {{"mean_ms", nullptr}, {"p50_ms", nullptr}, {"p90_ms", nullptr},
+                {"p99_ms", nullptr},  {"max_ms", nullptr}, {"count", 0}};
+    }
+    return {{"mean_ms", tokstress::to_millis(p.mean)}, {"p50_ms", tokstress::to_millis(p.p50)},
+            {"p90_ms", tokstress::to_millis(p.p90)},   {"p99_ms", tokstress::to_millis(p.p99)},
+            {"max_ms", tokstress::to_millis(p.max)},   {"count", p.count}};
+}
+
+}  // namespace
+
+void JsonSummaryReporter::on_finish(const stats::RunSummary& summary,
+                                    std::span<const stats::RequestRecord> /*records*/) {
+    nlohmann::json errors = nlohmann::json::object();
+    for (const auto& [kind, count] : summary.errors_by_kind) {
+        errors[std::string(to_string(kind))] = count;
+    }
+
+    nlohmann::json http_errors = nlohmann::json::object();
+    for (const auto& [status, count] : summary.http_errors_by_status) {
+        http_errors[std::to_string(status)] = count;
+    }
+
+    // Optional values serialize as JSON null: "not applicable", never a misleading 0 or 1.
+    const auto opt = [](const std::optional<double>& v) -> nlohmann::json {
+        return v ? nlohmann::json(*v) : nlohmann::json(nullptr);
+    };
+
+    const nlohmann::json doc = {
+        {"total_requests", summary.total_requests},
+        {"succeeded", summary.succeeded},
+        {"truncated", summary.truncated},
+        {"error_count", summary.error_count()},
+        {"error_rate", summary.error_rate()},
+        {"errors_by_kind", errors},
+        {"http_errors_by_status", http_errors},
+        {"retries", summary.retries},
+        {"abort_reason",
+         summary.abort_reason ? nlohmann::json(*summary.abort_reason) : nlohmann::json(nullptr)},
+        {"requests_per_s", summary.requests_per_s},
+        {"attempted_requests_per_s", summary.attempted_per_s},
+        {"output_tokens_per_s", summary.output_tokens_per_s},
+        {"output_tokens_total", summary.output_tokens_total},
+        {"prompt_tokens_total", summary.prompt_tokens_total},
+        {"tokens_estimated", summary.tokens_estimated},
+        {"mean_prompt_tokens", opt(summary.mean_prompt_tokens)},
+        {"mean_output_tokens", summary.mean_output_tokens},
+        {"mean_max_output_tokens", opt(summary.mean_max_output_tokens)},
+        {"finish_reasons",
+         {{"stop", summary.finished_stop},
+          {"length", summary.finished_length},
+          {"other", summary.finished_other},
+          {"unknown", summary.finished_unknown}}},
+        {"goodput", opt(summary.goodput)},
+        {"ttft", percentiles_json(summary.ttft)},
+        {"tpot", percentiles_json(summary.tpot)},
+        {"itl", percentiles_json(summary.itl)},
+        {"e2e", percentiles_json(summary.e2e)},
+        {"schedule_delay", percentiles_json(summary.schedule_delay)},
+    };
+
+    std::filesystem::create_directories(output_dir_);
+    std::ofstream file(std::filesystem::path(output_dir_) / "summary.json");
+    file << doc.dump(2);
+}
+
+}  // namespace tokstress::report

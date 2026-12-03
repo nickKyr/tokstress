@@ -1,0 +1,109 @@
+#pragma once
+
+#include <asio.hpp>
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "tokstress/time.hpp"
+
+namespace tokstress::mock {
+
+/// Default delays/behaviour for every request; overridden per request by a `"mock": {...}`
+/// object in the request body (docs/design.md 2.10).
+struct MockConfig {
+    Duration ttft = std::chrono::milliseconds(50);
+    Duration itl = std::chrono::milliseconds(10);
+    Duration ttft_jitter = Duration::zero();
+    Duration itl_jitter = Duration::zero();
+    std::uint32_t output_tokens = 16;
+    int error_status = 0;  ///< 0 == never inject an HTTP error
+    double error_probability = 0.0;
+    std::uint32_t disconnect_after_tokens = 0;  ///< 0 == never disconnect mid-stream
+    bool stall = false;                         ///< never respond (for timeout tests)
+    bool include_usage = true;
+    /// Send a final chunk with `finish_reason` ("length" if the request's `max_tokens` capped the
+    /// output, else "stop"), as real servers do. Output is always capped at `max_tokens`.
+    bool send_finish_reason = true;
+
+    /// Send a role-only delta right after the headers, before the `ttft` delay (chat only).
+    bool send_role_chunk = false;
+    /// Stream the first N of `output_tokens` as `reasoning_content` deltas (chat only).
+    std::uint32_t reasoning_tokens = 0;
+    /// Put running `usage` in every content chunk, like vLLM's continuous_usage_stats.
+    bool continuous_usage = false;
+
+    // --- connection faults (server-wide only) ---
+    /// Close a keep-alive connection that has been idle this long, like llama.cpp's 5 s
+    /// (zero == never).
+    Duration idle_timeout = Duration::zero();
+    /// End the response cleanly after this many tokens, without finish_reason, usage or [DONE]
+    /// (0 == never). Unlike `disconnect_after_tokens` the HTTP framing stays valid.
+    std::uint32_t end_stream_after_tokens = 0;
+    /// No chunked framing or Content-Length: the body ends when the connection closes.
+    bool close_delimited = false;
+    /// Read the request, then close the connection without sending a byte.
+    bool close_before_response = false;
+
+    /// For `slow_duration` after the server starts (`MockServer::start()`), every request uses
+    /// `slow_ttft` instead of `ttft` (`slow_duration == Duration::zero()` disables this). Lets a
+    /// test make the server slow only early in a run - matching the client's own time-based
+    /// warm-up window directly, so there is no ordering mismatch between "the client's warm-up
+    /// clock" and "the server's request count" the way a count-based ramp would have (see
+    /// docs/design.md 6, "warm-up exclusion" test case).
+    Duration slow_duration = Duration::zero();
+    Duration slow_ttft = std::chrono::seconds(1);
+};
+
+/// One accepted request, recorded for test assertions (`GET /__stats`) - docs/design.md 2.10.
+struct ReceivedRequest {
+    std::string model;
+    bool has_system_prompt = false;
+    std::size_t system_prompt_hash = 0;  ///< hash of the first "system" message, if any
+    std::size_t message_count = 0;
+};
+
+/// An OpenAI-compatible SSE mock server, built on the same Asio core as the client, so it can be
+/// embedded in-process by tests (no port races, exact knowledge of its own configured delays -
+/// docs/design.md 2.10). Serves `POST /v1/chat/completions`, `POST /v1/completions`, and
+/// `GET /__stats` for test assertions.
+class MockServer {
+public:
+    explicit MockServer(MockConfig default_config);
+    ~MockServer();
+
+    MockServer(const MockServer&) = delete;
+    MockServer& operator=(const MockServer&) = delete;
+
+    /// Starts listening on an ephemeral port (or `port` if nonzero) and spawns its own thread.
+    void start(unsigned short port = 0);
+    void stop();
+
+    [[nodiscard]] unsigned short port() const noexcept { return port_; }
+    [[nodiscard]] std::string base_url() const;
+
+    [[nodiscard]] std::vector<ReceivedRequest> received_requests() const;
+    [[nodiscard]] std::size_t request_count() const noexcept { return request_count_.load(); }
+
+private:
+    asio::awaitable<void> accept_loop();
+    asio::awaitable<void> serve_connection(asio::ip::tcp::socket socket);
+    asio::awaitable<void> serve_connection_impl(asio::ip::tcp::socket& socket);
+
+    MockConfig default_config_;
+    asio::io_context io_context_;
+    std::unique_ptr<asio::ip::tcp::acceptor> acceptor_;
+    std::thread thread_;
+    unsigned short port_ = 0;
+    TimePoint start_time_{};
+    std::atomic<std::size_t> request_count_{0};
+
+    mutable std::mutex received_mutex_;
+    std::vector<ReceivedRequest> received_;
+};
+
+}  // namespace tokstress::mock

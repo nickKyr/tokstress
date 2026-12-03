@@ -1,0 +1,76 @@
+#pragma once
+
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <string>
+
+#include "tokstress/error.hpp"
+#include "tokstress/stats/percentiles.hpp"
+
+namespace tokstress::stats {
+
+/// The fully-aggregated result of a run: everything the reporters write to stdout/JSON/CSV.
+struct RunSummary {
+    std::uint64_t total_requests = 0;  ///< measured requests: warm-up and truncated excluded
+    std::uint64_t succeeded = 0;
+    std::uint64_t truncated = 0;  ///< still in flight at the drain deadline; counted, not timed
+    std::map<ErrorKind, std::uint64_t> errors_by_kind;
+    std::map<std::uint16_t, std::uint64_t> http_errors_by_status;  ///< breakdown of `HttpError`
+    std::uint64_t retries = 0;  ///< stale keep-alive connections retried; not errors by themselves
+    std::optional<std::string> abort_reason;  ///< set if the run stopped early on errors
+
+    Percentiles ttft;
+    Percentiles tpot;
+    Percentiles itl;
+    Percentiles e2e;
+    Percentiles schedule_delay;  ///< client-health signal; see docs/design.md 3.2
+
+    double requests_per_s = 0.0;   ///< succeeded requests only
+    double attempted_per_s = 0.0;  ///< every measured request
+    double output_tokens_per_s = 0.0;
+    std::uint64_t output_tokens_total = 0;
+    std::uint64_t prompt_tokens_total = 0;
+
+    /// Per-request token means over succeeded requests. `mean_prompt_tokens` is nullopt when no
+    /// request reported `usage` (prompt size is only known from the server); the output mean is
+    /// estimated when `tokens_estimated` is set. `mean_max_output_tokens` is the mean `max_tokens`
+    /// cap that was requested, so "stopped early" is visible at a glance next to the output mean.
+    std::optional<double> mean_prompt_tokens;
+    double mean_output_tokens = 0.0;
+    std::optional<double> mean_max_output_tokens;
+
+    /// Succeeded requests by `RequestRecord::effective_finish_reason()`.
+    std::uint64_t finished_stop = 0;     ///< model stopped on its own, before the cap
+    std::uint64_t finished_length = 0;   ///< hit the `max_tokens` cap
+    std::uint64_t finished_other = 0;    ///< any other reported reason
+    std::uint64_t finished_unknown = 0;  ///< not reported and not inferable
+
+    /// Share of measured requests that succeeded AND met every SLO; nullopt when no SLO is
+    /// configured, because "100% of requests met no thresholds" says nothing.
+    std::optional<double> goodput;
+    bool tokens_estimated = false;  ///< true if any measured record fell back to counting deltas
+
+    [[nodiscard]] std::uint64_t error_count() const noexcept {
+        std::uint64_t total = 0;
+        for (const auto& [kind, count] : errors_by_kind) {
+            total += count;
+        }
+        return total;
+    }
+
+    /// Const-safe lookup (`errors_by_kind[k]` would require a non-const map, and `.at()` would
+    /// throw for a kind that never occurred): returns 0 for any kind not present.
+    [[nodiscard]] std::uint64_t errors_of(ErrorKind kind) const noexcept {
+        const auto it = errors_by_kind.find(kind);
+        return it == errors_by_kind.end() ? 0 : it->second;
+    }
+
+    [[nodiscard]] double error_rate() const noexcept {
+        return total_requests == 0
+                   ? 0.0
+                   : static_cast<double>(error_count()) / static_cast<double>(total_requests);
+    }
+};
+
+}  // namespace tokstress::stats

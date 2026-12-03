@@ -1,0 +1,52 @@
+# `pre-commit install` installs BOTH hook types below (see default_install_hook_types).
+#   commit: fast checks (format, lint) on staged files
+#   push:   slow checks (build + tests) on the whole repo
+# Bump versions with: pre-commit autoupdate
+default_install_hook_types: [pre-commit, pre-push]
+default_stages: [pre-commit]
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+        args: [--unsafe]          # allow GitLab CI tags such as !reference
+      - id: check-toml
+      - id: check-json
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: [--maxkb=1024]
+      - id: detect-private-key
+      - id: mixed-line-ending
+        args: [--fix=lf]
+
+  - repo: https://github.com/pre-commit/mirrors-clang-format
+    rev: v21.1.0
+    hooks:
+      - id: clang-format
+        types_or: [c++, c]
+
+  - repo: https://github.com/cheshirekow/cmake-format-precommit
+    rev: v0.6.13
+    hooks:
+      - id: cmake-format
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.14.0
+    hooks:
+      - id: ruff                  # Python files (benchmark/ and scripts)
+        args: [--fix]
+      - id: ruff-format
+
+  # ------------------------------------------------------------ pre-push
+  - repo: local
+    hooks:
+      - id: build-and-test
+        name: cmake build + ctest (dev preset)
+        entry: scripts/pre_push.sh
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]

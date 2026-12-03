@@ -1,0 +1,73 @@
+#include <CLI/CLI.hpp>
+#include <csignal>
+#include <cstdint>
+#include <iostream>
+#include <thread>
+
+#include "tokstress/mock/mock_server.hpp"
+
+int main(int argc, char** argv) {
+    // Writing to a socket whose peer has already reset the connection raises SIGPIPE on BSD/macOS;
+    // the default disposition terminates the process outright, bypassing every try/catch. Every
+    // long-running network server needs this - see docs/design.md 2.10.
+    std::signal(SIGPIPE, SIG_IGN);
+
+    CLI::App app{
+        "tokstress-mock-server: a standalone OpenAI-compatible SSE mock, for manual "
+        "testing against tokstress (see docs/design.md 2.10)"};
+
+    unsigned short port = 0;
+    std::int64_t ttft_ms = 50;
+    std::int64_t itl_ms = 10;
+    std::uint32_t output_tokens = 16;
+    int error_status = 0;
+    double error_probability = 0.0;
+    std::uint32_t disconnect_after_tokens = 0;
+    bool stall = false;
+    std::int64_t idle_timeout_ms = 0;
+    std::uint32_t end_stream_after_tokens = 0;
+    bool no_usage = false;
+
+    app.add_option("--port", port, "TCP port to listen on (0 = pick an ephemeral port)");
+    app.add_option("--ttft-ms", ttft_ms, "delay before the first content token");
+    app.add_option("--itl-ms", itl_ms, "delay between subsequent content tokens");
+    app.add_option("--output-tokens", output_tokens, "content tokens to stream per response");
+    app.add_option("--error-status", error_status, "inject this HTTP status (0 = never)");
+    app.add_option("--error-probability", error_probability,
+                   "probability of injecting --error-status (default: 1.0 once a status is set)");
+    app.add_option("--disconnect-after-tokens", disconnect_after_tokens,
+                   "close the connection mid-stream after this many tokens (0 = never)");
+    app.add_option("--idle-timeout-ms", idle_timeout_ms,
+                   "close keep-alive connections idle for this long (0 = never)");
+    app.add_option("--end-stream-after-tokens", end_stream_after_tokens,
+                   "end the stream cleanly but without [DONE] after this many tokens (0 = never)");
+    app.add_flag("--stall", stall, "never respond (for timeout testing)");
+    app.add_flag("--no-usage", no_usage, "omit the `usage` field from the final chunk");
+
+    CLI11_PARSE(app, argc, argv);
+
+    tokstress::mock::MockConfig cfg;
+    cfg.ttft = std::chrono::milliseconds(ttft_ms);
+    cfg.itl = std::chrono::milliseconds(itl_ms);
+    cfg.output_tokens = output_tokens;
+    cfg.error_status = error_status;
+    cfg.error_probability = error_probability;
+    cfg.disconnect_after_tokens = disconnect_after_tokens;
+    cfg.stall = stall;
+    cfg.idle_timeout = std::chrono::milliseconds(idle_timeout_ms);
+    cfg.end_stream_after_tokens = end_stream_after_tokens;
+    cfg.include_usage = !no_usage;
+
+    tokstress::mock::MockServer server(cfg);
+    server.start(port);
+    std::cout << "tokstress-mock-server listening on " << server.base_url() << std::endl;
+    std::cout << "  POST " << server.base_url() << "/v1/chat/completions" << std::endl;
+    std::cout << "  GET  " << server.base_url() << "/__stats" << std::endl;
+    std::cout << "Press Ctrl+C to stop." << std::endl;
+
+    // The server's own io_context runs on its internal thread (MockServer::start); block the
+    // main thread here forever rather than returning, which would destroy the server.
+    for (;;) {
+        std::this_thread::sleep_for(std::chrono::hours(24));
+    }
+}

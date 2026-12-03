@@ -1,0 +1,8 @@
+# Developer tools for the C++ project, installed into ./.venv by scripts/bootstrap.sh (no sudo).
+cmake>=3.28
+ninja>=1.11
+clang-format==21.1.0
+clang-tidy>=19
+gcovr>=7
+pre-commit>=4
+matplotlib>=3.8

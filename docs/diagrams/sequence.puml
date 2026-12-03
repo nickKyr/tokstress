@@ -1,0 +1,72 @@
+@startuml sequence
+' Sequence diagram of the main use case. Update when the data flow changes.
+title tokstress: one measured request in open-loop (Poisson) mode
+skinparam shadowing false
+
+actor User
+participant "CLI" as cli
+participant "Engine" as engine
+participant "Worker w" as worker
+participant "ArrivalProcess" as arrival
+participant "WorkloadSource" as workload
+participant "BackendAdapter" as backend
+participant "Connection" as conn
+participant "SseParser" as sse
+participant "WorkerRecorder" as rec
+participant "Aggregator" as agg
+participant "Reporter" as rep
+participant "Server / mock" as srv
+
+User -> cli : --url ... --rate 20 --mode poisson --duration 60s
+cli -> engine : run(RunConfig)
+engine -> rep : on_run_start(config)
+engine -> worker : start(t0, rate/W)
+worker -> conn : prewarm connections (during warm-up)
+
+== scheduling (independent of completions) ==
+worker -> arrival : next(t_prev_scheduled)
+arrival --> worker : t_k = t_prev_scheduled + Exp(rate/W)
+note right of arrival
+  derived from the previous **scheduled**
+  time, never from now() or a completion
+  => no coordinated omission
+end note
+worker -> worker : steady_timer.expires_at(t_k)
+
+== at t_k: send regardless of what is in flight ==
+worker -> workload : next(seq)
+workload --> worker : GeneratedRequest
+worker -> backend : build_request(req, http)
+worker -> conn : write(http)   ' lease from pool, or open a new one
+conn --> worker : t_sent
+note right of worker
+  t_start = t_k (scheduled)
+  schedule_delay = t_sent - t_k
+end note
+
+== streaming ==
+srv --> conn : HTTP 200 + headers
+conn -> rec : t_first_byte
+loop per SSE chunk
+  srv --> conn : "data: {...delta...}\n\n"
+  conn -> sse : feed(bytes)
+  sse --> conn : data payload (view into read buffer)
+  conn -> backend : parse_event(data)
+  backend --> conn : StreamEvent{Content | Usage | Done | Malformed}
+  alt first content token
+    conn -> rec : t_first_token  => TTFT = t_first_token - t_start
+  else subsequent content token
+    conn -> rec : record ITL gap (histogram, no alloc, no lock)
+  end
+end
+srv --> conn : "data: [DONE]"
+conn -> rec : t_completed, usage => TPOT, E2E, output_tokens
+conn -> worker : release connection to pool
+
+== end of run ==
+engine -> worker : stop at t0+warmup+duration, then drain
+engine -> agg : merge(worker recorders)
+agg --> engine : RunSummary (percentiles, req/s, tok/s, errors, goodput)
+engine -> rep : on_finish(summary, records)
+rep --> User : stdout table + summary.json + raw.jsonl + report.csv
+@enduml

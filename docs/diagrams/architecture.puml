@@ -1,0 +1,68 @@
+@startuml architecture
+' Component diagram. Update when components or their dependencies change.
+title tokstress: components
+skinparam componentStyle rectangle
+skinparam shadowing false
+
+actor "ML platform engineer" as user
+
+component "tokstress CLI\n(src/main.cpp)" as cli
+
+package "tokstress library" {
+  component "config\nRunConfig, YAML + flags, SLOs" as config
+  component "Engine\nrun timeline, drain" as engine
+  component "Worker\n1 io_context, no sharing" as worker
+
+  package "extension points" {
+    component "WorkloadSource\nsynthetic | jsonl | shared-prefix" as workload
+    component "ArrivalProcess\nclosed-loop | poisson | constant" as arrival
+    component "BackendAdapter\nopenai-chat | openai-completions" as backend
+    component "Reporter\ntable | json | jsonl | csv | progress" as reporter
+  }
+
+  component "net\nHTTP/1.1 + TLS, ConnectionPool" as net
+  component "SseParser\nincremental, resumable" as sse
+  component "stats\nWorkerRecorder, Aggregator, RunSummary" as stats
+}
+
+package "third party" {
+  component "asio (standalone)" as asio
+  component "openssl" as ssl
+  component "simdjson" as simdjson
+  component "nlohmann-json" as njson
+  component "hdr_histogram" as hdr
+  component "cli11 / yaml-cpp / fmt" as misc
+}
+
+component "mock server\ntools/mock_server (lib + CLI)" as mock
+component "inference server\nvLLM | SGLang | llama.cpp | TGI" as server
+
+user --> cli : flags, YAML
+cli --> config
+cli --> engine : RunConfig
+cli ..> misc : CLI11, fmt
+
+engine --> worker : spawn W
+engine --> stats : merge, summarise
+engine --> reporter : on_progress, on_finish
+
+worker --> workload : next(seq)
+worker --> arrival : next(previous_scheduled)
+worker --> backend : build_request / parse_event
+worker --> net : send, stream
+worker --> stats : record
+
+net --> sse : feed(bytes)
+net ..> asio
+net ..> ssl
+backend ..> simdjson : delta parsing (hot path)
+config ..> misc : yaml-cpp
+reporter ..> njson : summary.json / raw.jsonl
+stats ..> hdr
+
+net --> server : HTTP/1.1 SSE
+net --> mock : HTTP/1.1 SSE (tests, benchmarks)
+mock ..> asio
+
+reporter --> user : table, summary.json, raw.jsonl, report.csv
+@enduml

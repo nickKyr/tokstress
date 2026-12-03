@@ -1,0 +1,15 @@
+# Managed by Copier: do not edit. Lets `copier update` re-apply the template with these answers.
+_commit: v0.1.0
+_src_path: ./
+author_email: nick.kyriazhs@gmail.com
+author_name: Nikos Kyriazis
+cxx_standard: '20'
+default_branch: main
+description: Load tester for LLM inference servers
+gitlab_host: gitlab.com
+gitlab_namespace: NikolausK
+language: cpp
+module_name: tokstress
+project_name: tokstress
+project_slug: tokstress
+python_version: '3.12'

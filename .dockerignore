@@ -1,0 +1,20 @@
+# Keep the build context small and free of secrets.
+.git
+.gitlab-ci.yml
+.pre-commit-config.yaml
+.claude
+.venv
+.cache
+.env
+.env.*
+**/__pycache__
+docs
+benchmark
+tests
+public
+*.md
+!README.md
+build
+out
+vcpkg_installed
+CMakeUserPresets.json
