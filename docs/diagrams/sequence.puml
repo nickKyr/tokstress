@@ -19,9 +19,13 @@ participant "Server / mock" as srv
 
 User -> cli : --url ... --rate 20 --mode poisson --duration 60s
 cli -> engine : run(RunConfig)
+engine -> worker : prewarm()
+worker -> conn : open connections
+alt no connection opened on any worker
+  engine --> cli : throw StartupError (exit 1)
+end
 engine -> rep : on_run_start(config)
-engine -> worker : start(t0, rate/W)
-worker -> conn : prewarm connections (during warm-up)
+engine -> worker : run(t0)
 
 == scheduling (independent of completions) ==
 worker -> arrival : next(t_prev_scheduled)
@@ -39,6 +43,9 @@ workload --> worker : GeneratedRequest
 worker -> backend : build_request(req, http)
 worker -> conn : write(http)   ' lease from pool, or open a new one
 conn --> worker : t_sent
+opt reused connection closed before any response byte
+  worker -> conn : reconnect, write(http) again (once; retries = 1)
+end
 note right of worker
   t_start = t_k (scheduled)
   schedule_delay = t_sent - t_k
@@ -47,23 +54,27 @@ end note
 == streaming ==
 srv --> conn : HTTP 200 + headers
 conn -> rec : t_first_byte
+note right of conn
+  deadlines: first byte and first token
+  from t_k (scheduled), request from t_sent
+end note
 loop per SSE chunk
   srv --> conn : "data: {...delta...}\n\n"
   conn -> sse : feed(bytes)
   sse --> conn : data payload (view into read buffer)
   conn -> backend : parse_event(data)
   backend --> conn : StreamEvent{Content | Usage | Done | Malformed}
-  alt first content token
+  alt first content token (content or reasoning)
     conn -> rec : t_first_token  => TTFT = t_first_token - t_start
   else subsequent content token
-    conn -> rec : record ITL gap (histogram, no alloc, no lock)
+    conn -> worker : buffer ITL gap (committed only on success)
   end
 end
 srv --> conn : "data: [DONE]"
 conn -> rec : t_completed, usage => TPOT, E2E, output_tokens
 conn -> worker : release connection to pool
 
-== end of run ==
+== end of run (or --max-consecutive-errors reached: skip drain, mark truncated) ==
 engine -> worker : stop at t0+warmup+duration, then drain
 engine -> agg : merge(worker recorders)
 agg --> engine : RunSummary (percentiles, req/s, tok/s, errors, goodput)

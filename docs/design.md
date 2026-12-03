@@ -30,13 +30,14 @@ for* as implementations of the existing interfaces but not built; section 8 says
 
 | Term | Definition used throughout |
 |---|---|
-| TTFT | time to first *content* token = `first_content_token - t_start` |
+| TTFT | time to first *content* token (reasoning included, see 2.4) = `first_content_token - t_start` |
 | TPOT | per request, `(completion - first_content_token) / (output_tokens - 1)` |
 | ITL | inter-token latency: every individual gap between consecutive content tokens |
 | E2E | `completion - t_start` |
 | `t_start` | the **scheduled** arrival time in open loop, the send time in closed loop |
 | schedule delay | `actual_send - t_scheduled`; a client-health signal, never hidden in latency |
-| goodput | share of requests that succeed **and** meet every configured SLO |
+| goodput | share of requests that succeed **and** meet every configured SLO; **n/a** when no SLO is set (a vacuous 100% would be misleading) |
+| finish reason | why a successful stream ended: `stop` (model stopped on its own, before `max_tokens`), `length` (hit `max_tokens`), `other`, or `unknown` |
 
 ## 2. Components
 
@@ -131,8 +132,19 @@ struct StreamEvent {
     enum class Kind { Content, Empty, Usage, Done, Malformed } kind;
     std::string_view content;                 // points into the caller's buffer
     std::optional<TokenUsage> usage;
+    std::optional<FinishReason> finish_reason;  // set whenever the payload had a non-null one
 };
 ```
+
+Both adapters read `choices[].finish_reason` on every payload, independent of `kind`: servers put
+it on an empty-delta chunk (OpenAI), on the last content chunk, or next to `usage` (llama.cpp).
+A **content token** is an event with non-empty `content` (`text` for completions) or non-empty
+`reasoning_content` / `reasoning` (the same field under its newer name). Reasoning counts because
+`usage.completion_tokens` includes it: skipping it would make TPOT divide the answer's duration by
+reasoning *plus* answer tokens. This one definition drives TTFT, ITL, the fallback token count and
+`--ttft-timeout`. Content in an event that also carries `usage` counts too (`Kind::Content` with
+`usage` set). An empty `content`/`text` string is not a token (`Kind::Empty`), so a role-only or final
+`"text": ""` chunk never shifts TTFT or inflates the fallback token count.
 
 `OpenAiChatAdapter` targets `POST {base}/chat/completions` with `stream: true` and
 `stream_options.include_usage: true`; `OpenAiCompletionsAdapter` targets the legacy
@@ -165,12 +177,37 @@ streams per connection) is a second implementation with no change above the pool
 
 - `ConnectionPool` - per worker, keyed by host:port, keeps `HttpClient`s alive across requests.
   `--prewarm-connections` (default: on, `= concurrency/workers`) opens and TLS-handshakes
-  connections during warm-up so handshake cost never lands inside a measured TTFT.
+  connections before `t0` so handshake cost never lands inside a measured TTFT. Each worker stops
+  pre-warming once failed attempts have used up one connect timeout.
+- **Stale keep-alive connections.** Servers close idle connections (llama.cpp: 5 s), which a client
+  only notices when it next uses one. If a request on a *reused* connection (pre-warmed or already
+  used) fails before any response byte, `Worker` reconnects and resends it once. Timeouts, failures
+  after the first byte, and failures on a fresh connection are never retried. Retries are counted
+  (`RequestRecord::retries`), and since latency runs from `scheduled`, their cost stays in TTFT/E2E.
+- A connection that closes with no response byte is `no_response`; `mid_stream_disconnect` means at
+  least one byte arrived. A response that ends cleanly at the HTTP level but without `[DONE]` or a
+  `finish_reason` is `incomplete_stream`.
 - Response handling is a small state machine: status line -> headers -> body
   (`identity` or `chunked`) -> SSE. Only headers we act on are parsed (`content-length`,
   `transfer-encoding`, `connection`).
-- Timeouts: `--connect-timeout`, `--ttft-timeout`, `--request-timeout`, plus an idle-stream
-  timeout, all as `asio::steady_timer` armed per phase.
+- Timeouts are absolute deadlines (`SendDeadlines`), never re-armed per read, so a server dripping
+  bytes cannot outlive them:
+
+  | limit | bounds | clock starts at | error |
+  |---|---|---|---|
+  | `--connect-timeout` | each TCP connect | the connect | `connect_timeout` |
+  | `--first-byte-timeout` | first response byte | `scheduled` | `first_byte_timeout` |
+  | `--ttft-timeout` | first content token | `scheduled` | `ttft_timeout` |
+  | `--request-timeout` | complete response | sending the request | `request_timeout` |
+
+  The earliest limit still applicable names the error; on a tie the one listed first wins (with the
+  30 s defaults a silent server is therefore `first_byte_timeout`). `--ttft-timeout` shares the TTFT
+  metric's definition *and* timestamp, so no successful request reports a TTFT above it. The HTTP
+  layer knows bytes, not tokens: `BodySink` returns whether the wait for the first token is over
+  (a token arrived, or the stream ended without any). The connect phase is bounded by its own limit,
+  but its time counts toward the two `scheduled` limits. A retry gets a fresh request deadline only.
+  Tokstress giving up is never reported as a disconnect, and a timeout on a body without framing is
+  an error rather than end of body.
 
 ### 2.6 `SseParser` - `include/tokstress/sse/sse_parser.hpp`
 
@@ -205,19 +242,31 @@ struct RequestRecord {               // POD, 128 bytes, no heap members
     TimePoint scheduled, sent, first_byte, first_token, completed;
     std::uint32_t prompt_tokens, output_tokens, content_events;
     std::uint32_t prefix_group;
+    std::uint32_t max_output_tokens;   // the max_tokens cap sent
+    FinishReason finish_reason;        // as reported by the server
+    FinishReason effective_finish_reason() const;  // reported, else inferred (below)
 };
 ```
 
+`effective_finish_reason()` returns the server's `finish_reason` if it sent one; otherwise, only
+when token counts come from `usage` (never from counted deltas, where one event can carry several
+tokens), it infers `length` if `output_tokens >= max_output_tokens` and `stop` otherwise; anything
+else is `unknown`. Failed requests have no finish reason.
+
 - `WorkerRecorder` - one per worker, holds a `std::vector<RequestRecord>` reserved from the
-  expected request count and four `HdrHistogram`s (TTFT, TPOT, ITL, E2E). Nothing is shared, so
-  recording is lock-free by construction rather than by atomics. ITL gaps are recorded as they
-  arrive; per-token timestamps are kept only under `--record-tokens`.
+  expected request count and the ITL and schedule-delay histograms. Nothing is shared, so
+  recording is lock-free by construction rather than by atomics. ITL gaps are buffered per request
+  and committed only if it succeeds, so failed streams never reach the latency stats; per-token timestamps are kept only under `--record-tokens`.
 - `LiveCounters` - one cache-line-padded struct per worker with relaxed atomics (requests started,
   completed, errors, output tokens) that the progress thread reads. Relaxed loads of stale values
   are fine for a progress bar and cost nothing on the hot path.
 - `Aggregator` - merges worker recorders after the run: `hdr_add` for the histograms, concatenation
   for the records, then derives `RunSummary` (percentiles, req/s, tok/s, error counts by kind,
-  goodput, schedule-delay health). Pure function of its inputs -> unit-testable with synthetic
+  HTTP errors by status, retries, goodput, schedule-delay health, mean prompt/output/`max_tokens` per succeeded request, and
+  succeeded requests by finish reason). Goodput is `std::optional<double>`: nullopt when no SLO is
+  configured. `requests_per_s` counts successful requests only; `attempted_per_s` counts all measured
+  ones. The prompt mean is nullopt when no request reported `usage` (the client only
+  knows the prompt size from the server). Pure function of its inputs -> unit-testable with synthetic
   records, which is how the goodput acceptance criterion is checked.
 
 ### 2.8 `report` - `Reporter`
@@ -237,15 +286,32 @@ update, suppressed when stdout is not a TTY), `JsonSummaryReporter` (`summary.js
 `JsonlRawReporter` (`raw.jsonl`, one object per request including warm-up rows flagged
 `"warmup": true`), `CsvReporter` (`report.csv`). `MultiReporter` is a composite so the engine holds
 exactly one `Reporter`. All file writers are off the hot path - they run after the drain phase,
-except the progress reporter, which is a separate thread ticking at 10 Hz. An `HtmlReporter`
+except the progress reporter, which is a separate thread ticking at 10 Hz. Its line is
+`[elapsed / warm-up+duration]`; the drain timeout is not part of the denominator, because most
+runs drain in well under it. While draining (past warm-up+duration with requests in flight) the
+line caps elapsed at the planned length and appends `drain <t> / <drain-timeout>`.
+`format_summary()` and `format_progress_line()` are pure string functions so both outputs are
+unit-tested. An `HtmlReporter`
 (phase 2) is one more implementation.
 
 ### 2.9 `engine` - orchestration
 
 `Engine` owns the config, the reporters, W `Worker`s and the run timeline. `Worker` owns one
 `io_context`, one `ConnectionPool`, one `WorkloadSource`, one `ArrivalProcess`, one `WorkerRecorder`
-and its PRNG. `Engine::run()` starts the workers, waits for the deadline, triggers drain and
-returns the `RunSummary`.
+and its PRNG. `Engine::run()` pre-warms every worker, sets `t0`, starts the workers, waits for the
+deadline, triggers drain and returns the `RunSummary`.
+
+Dead or failing servers:
+
+- If pre-warm is on and opens no connection on any worker, `run()` throws `StartupError` before the
+  run starts; the CLI prints it and exits 1.
+- A closed-loop slot whose request failed to connect backs off 50 ms, doubling to 500 ms, reset by
+  the next request that connects. Open loop never backs off: that would alter the arrival schedule.
+- `RunControl` (shared, atomic) counts consecutive errors across workers. At
+  `--max-consecutive-errors` (0 disables; default 100, or twice the concurrency in closed loop if
+  larger, because one startup burst of refused connects can exceed 100 on a healthy server) it aborts: workers stop issuing, in-flight
+  requests are marked truncated, results so far are reported with `RunSummary::abort_reason`,
+  rates use the time actually measured, and the CLI exits 1.
 
 ### 2.10 `tools/mock_server` - OpenAI-compatible SSE mock
 
@@ -256,7 +322,9 @@ object in the request body:
 
 `ttft`, `itl` (per-token delay), `output_tokens`, jitter on both delays, `status` + probability for
 HTTP error injection, `disconnect_after_tokens` for mid-stream disconnects, `stall` for timeout
-tests, and `include_usage`. It records every received request (model, message hashes, system-prompt
+tests, `include_usage`, and (server-wide only) `idle_timeout` (close idle keep-alive connections),
+`end_stream_after_tokens` (clean end without `[DONE]`), `close_delimited` (body ends at EOF) and
+`close_before_response`. It records every received request (model, message hashes, system-prompt
 hash, group) and exposes them on `GET /__stats` - that is how the shared-prefix criterion is
 verified: identical system-prompt hashes within a group.
 
@@ -394,8 +462,12 @@ Integration tests against the in-process mock (`tests/integration/`):
   **2,000**-stream case is the same test parameterised, gated behind `TOKSTRESS_HEAVY_TESTS=1`
   (and an fd-limit check) so the default suite stays fast and laptop-safe; CI runs it on Linux.
 - errors: connection refused (closed port), HTTP 429/500 injection, mid-stream disconnect, stall
-  past `--ttft-timeout` -> each classified, counted, and the run completes with a non-zero error
+  past `--first-byte-timeout`, headers but no token past `--ttft-timeout` -> each classified, counted, and the run completes with a non-zero error
   rate instead of crashing.
+- connection faults (`test_connection_faults.cpp`): idle-close is retried transparently, a server
+  that never answers is retried once and only on reused connections, streams without a terminator
+  are `incomplete_stream` (and slow or stalled ones `request_timeout`) and leave no latency samples, a refused port fails at startup, backs off
+  without pre-warm, and trips `--max-consecutive-errors`.
 - goodput against a mock with a known latency distribution.
 - warm-up exclusion: mock configured to be slow only during warm-up; statistics must be unaffected.
 - shared prefix: after the run, `GET /__stats` shows one distinct system-prompt hash per group.

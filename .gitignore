@@ -4,6 +4,10 @@
 *.swp
 .DS_Store
 
+# --- Claude
+.claude
+CLAUDE.md
+
 # --- local environments and caches
 .venv/
 .cache/

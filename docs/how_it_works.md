@@ -61,12 +61,27 @@ Here's who does what, in the order they'd introduce themselves if tokstress were
 
 - **CLI** (`tokstress --url ... --concurrency 32 ...`) - reads what you typed, figures out the
   full set of settings (merging in a YAML file if you gave one), and hands that to the Engine.
-- **Engine** - the foreman. Works out how many worker threads to use, builds everything each
-  worker needs, starts them, watches the progress, and once they're all done, collects everyone's
-  results into one final report.
-- **Worker** - one of several identical, independent "lanes." Each worker has its own network
-  connections and keeps its own tally; nothing is shared between workers while a test is running,
-  specifically so they're never blocking each other or fighting over a shared lock.
+- **Engine** - the foreman. Works out how many worker threads tokstress itself should use
+  (`--workers`, default: one per CPU core, capped at 8), splits the requested load among them,
+  builds everything each worker needs, starts them, watches the progress, and once they're all
+  done, collects everyone's results into one final report.
+
+  Two numbers are easy to confuse here:
+  - **`--concurrency`** is what the *server* feels: how many questions are in flight at once,
+    i.e. how many simulated users vLLM is serving (closed-loop mode only; open-loop uses
+    `--rate`).
+  - **`--workers`** is purely about *tokstress's own* horsepower: how many CPU threads send the
+    requests, read the streamed bytes and timestamp every token. vLLM never sees this number.
+
+  The engine divides the concurrency across the workers: `--concurrency 32` with 8 workers means
+  each worker keeps 4 questions in flight. One worker can juggle many conversations at once (it
+  waits on all of them asynchronously), so you don't need a thread per user. You only need more
+  workers if tokstress itself can't keep up and starts stamping tokens late (watch
+  `schedule_delay`).
+- **Worker** - one of several identical, independent "lanes" of CPU work, each handling its share
+  of the in-flight questions. Each worker has its own network connections and keeps its own
+  tally; nothing is shared between workers while a test is running, specifically so they're never
+  blocking each other or fighting over a shared lock.
 - **Workload source** - decides *what* to ask. "Synthetic" makes up filler text of a size you
   configured; "jsonl" replays real questions from a file you provide.
 - **Arrival process** - decides *when* to send the next question. More on this below - it's the
@@ -155,15 +170,86 @@ every problem into one generic "error":
 - **Nobody picks up** (connection refused) - the server isn't running or the address is wrong.
 - **Busy signal / never connects** (connect timeout) - something's there but not responding to the
   initial handshake.
-- **They pick up but never say anything** (TTFT timeout) - connected fine, but no reply ever
+- **They pick up but never say anything** (first-byte timeout) - connected fine, but no reply ever
   starts arriving.
+- **"Please hold"... forever** (TTFT timeout) - they acknowledged the question, but the first word of
+  the answer (or of thinking out loud) never came in time.
 - **"Sorry, wrong extension"** (HTTP 4xx/5xx) - the server actively responded with an error status.
+- **The line was already dead** (no response) - the connection closed before a single byte of reply.
+  If it was a reused connection the server had quietly hung up on, tokstress redials and asks once
+  more, and counts that as a retry rather than an error.
 - **Line drops mid-sentence** (mid-stream disconnect) - it was answering, then the connection just
   stopped.
+- **They talk forever** (request timeout) - the answer was still going when tokstress ran out of
+  patience and hung up. That was our decision, so it is never blamed on the server as a dropped line.
+- **They hang up politely but too early** (incomplete stream) - the reply ended without the closing
+  `[DONE]` or a finish reason, so it cannot be trusted as a full answer.
 
 Every one of these gets counted and labeled by kind rather than crashing tokstress or silently
 getting ignored - a run full of nothing but errors still finishes cleanly and tells you exactly
 what kind of trouble every failed question ran into.
+
+## Choosing concurrency and workers
+
+There is no "ideal ratio" between the two, because they answer different questions:
+
+- **`--concurrency` is your experiment.** It's the knob you turn to learn something about the
+  *server*. The right value depends entirely on the model, the GPU, vLLM's own settings and your
+  prompt/answer lengths.
+- **`--workers` is your measuring equipment.** It only has to be *good enough* that tokstress is
+  never the slowest thing in the room. Past that point, more workers change nothing.
+
+So you decide them separately: first make sure the client keeps up, then sweep concurrency.
+
+### Do I have enough workers?
+
+What actually loads tokstress isn't the number of users, it's the **total rate of incoming
+tokens**: concurrency × tokens per second per answer. Every token arrives as its own little SSE
+event that has to be read, parsed and timestamped. This gets heavy when the model is small and
+fast, concurrency is high, the endpoint is `https` (decryption costs CPU), or the machine running
+tokstress is weak or shared with the server.
+
+If tokstress can't keep up, the damage is quiet: tokens sit unread for a moment and get stamped
+*late*, so TTFT and inter-token latency look worse than the server really is, and in closed-loop
+mode the server also gets less load than you asked for. Three ways to check:
+
+1. **The A/B test (the definitive one).** Run the same test twice, once with your usual workers
+   and once with double (e.g. `--workers 4` vs. `--workers 8`), same concurrency, same seed.
+   If TTFT, ITL and throughput come out the same (within run-to-run noise), you had enough
+   workers. If the doubled run looks noticeably *faster*, the client was the bottleneck - keep the
+   higher number and repeat the test until doubling stops helping.
+2. **Watch `schedule_delay`.** It's in the stdout table and `summary.json`: how late each question
+   was actually sent compared to when it should have been. Near zero means healthy; a p99 that
+   grows during the run means tokstress is falling behind. It's the sharpest signal in open-loop
+   mode (`--rate`), where every question has a planned send time. In closed-loop mode a question
+   is "planned" the instant a slot frees up, so it mostly catches waiting for a connection - a
+   low value there is necessary but not sufficient, which is why the A/B test is the real proof.
+3. **Watch the CPU.** While a run is going, open `top`/Activity Monitor: if tokstress threads sit
+   near 100% of a core each, the workers are saturated - add more.
+
+Rules of thumb:
+
+- The default (one worker per CPU core, capped at 8) is plenty for almost any single-GPU vLLM
+  setup. A single worker juggles many streams at once; it does not need a thread per user.
+- Keep `--concurrency` at least as large as `--workers`, otherwise some workers have nothing to do.
+- For very large loads (thousands of streams, or very fast small models), raise `--workers` above
+  8 and run tokstress on a different machine than vLLM so they don't fight over the same CPU.
+- Once you've settled on a worker count, **keep it fixed** for a whole series of runs so the only
+  thing changing between runs is the server load.
+
+### Finding the right concurrency
+
+Sweep it: run, for example, 1, 2, 4, 8, 16, 32, 64, 128 and plot the results. You'll typically
+see:
+
+- **Throughput** (output tokens/second) climbs, then flattens - the server's batch is full.
+- **TTFT and ITL** stay roughly flat, then shoot up - questions are now queuing inside the server.
+
+The sweet spot is usually the **knee**: the highest concurrency where throughput is still
+growing *and* your p99 latencies still meet your targets. Setting `--slo-*` thresholds and
+reading **goodput** turns this into a single number per run - pick the concurrency with the best
+goodput. This is genuinely case-dependent: a small model on a big GPU with short prompts might
+knee at 128+, while a large model with long prompts might knee at 8.
 
 ## A glossary, in plain English
 
@@ -176,5 +262,6 @@ what kind of trouble every failed question ran into.
 | **E2E** | Total time from asking the question to the very last word |
 | **schedule_delay** | How far behind its own plan the *test itself* is running - if this creeps up, tokstress is the bottleneck, not the server |
 | **Goodput** | The share of questions that both succeeded *and* came back fast enough to count as "good" by your own standards (your `--slo-*` thresholds) |
-| **Concurrency / workers** | How many independent "lanes" of questions are in flight / how many CPU threads are running them |
+| **Concurrency** | How many questions are in flight at once, i.e. how many simulated users the server sees (`--concurrency`) |
+| **Workers** | How many CPU threads tokstress uses to drive that load; invisible to the server, split evenly across the concurrency (`--workers`) |
 | **Warm-up** | The first few seconds of a run, deliberately excluded from the final numbers, because a server (and the test client) often need a moment to "get going" |

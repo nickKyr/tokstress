@@ -74,12 +74,18 @@ package engine {
   class Engine {
     + run() : RunSummary
   }
+  class RunControl <<atomics>> {
+    + on_result(kind : ErrorKind)
+    + aborted() : bool
+  }
   class Worker {
     - io : asio::io_context
     - rng : mt19937_64
   }
   Engine o--> "W" Worker
   Engine --> Reporter
+  Engine *--> RunControl
+  Worker --> RunControl
   Engine --> RunConfig
   Worker --> WorkloadSource
   Worker --> ArrivalProcess
@@ -107,12 +113,16 @@ package stats {
   class RequestRecord <<POD>> {
     + seq, worker, warmup, truncated
     + error : ErrorKind
+    + retries : uint8
     + scheduled, sent, first_byte, first_token, completed : TimePoint
     + prompt_tokens, output_tokens, content_events : uint32
+    + max_output_tokens : uint32
+    + finish_reason : FinishReason
+    + effective_finish_reason() : FinishReason
   }
   class WorkerRecorder {
     + records : vector<RequestRecord>
-    + ttft, tpot, itl, e2e : HdrHistogram
+    + itl, schedule_delay : HdrHistogram
   }
   class HdrHistogram {
     + record(value : int64)
@@ -125,12 +135,17 @@ package stats {
   }
   class RunSummary {
     + ttft, tpot, itl, e2e : Percentiles
-    + requests_per_s, output_tokens_per_s : double
-    + errors_by_kind : map
-    + goodput : double
+    + requests_per_s, attempted_per_s, output_tokens_per_s : double
+    + errors_by_kind, http_errors_by_status : map
+    + retries : uint64
+    + abort_reason : optional<string>
+    + goodput : optional<double>
+    + mean_prompt_tokens, mean_max_output_tokens : optional<double>
+    + mean_output_tokens : double
+    + finished_stop, finished_length, finished_other, finished_unknown : uint64
     + schedule_delay : Percentiles
   }
-  WorkerRecorder o--> "4" HdrHistogram
+  WorkerRecorder o--> "2" HdrHistogram
   WorkerRecorder o--> "*" RequestRecord
   Worker --> LiveCounters
   Aggregator ..> WorkerRecorder
@@ -146,7 +161,15 @@ class StreamEvent {
   + kind : Content | Empty | Usage | Done | Malformed
   + content : string_view
   + usage : optional<TokenUsage>
+  + finish_reason : optional<FinishReason>
 }
+enum FinishReason {
+  Unknown
+  Stop
+  Length
+  Other
+}
+StreamEvent ..> FinishReason
 WorkloadSource ..> GeneratedRequest
 BackendAdapter ..> StreamEvent
 @enduml
