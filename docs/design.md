@@ -222,9 +222,13 @@ implementation; `ConnectionPool` hands out `HttpClient`s and only its constructi
   than the number of workers or not divisible by it.
 - **Stale keep-alive connections.** Servers close idle connections (llama.cpp: 5 s), which a client
   only notices when it next uses one. If a request on a *reused* connection (pre-warmed or already
-  used) fails before any response byte, `Worker` reconnects and resends it once. Timeouts, failures
-  after the first byte, and failures on a fresh connection are never retried. Retries are counted
-  (`RequestRecord::retries`), and since latency runs from `scheduled`, their cost stays in TTFT/E2E.
+  used) fails before any response byte, `Worker` reconnects and resends it, at most once. Timeouts,
+  failures after the first byte (even a partial status line), and failures on a fresh connection are
+  never retried. tokstress cannot tell an idle close from a server that read the request and then hung
+  up, so such a server may see the request twice. Retries are counted (`RequestRecord::retries`).
+  Everything is measured from the original planned send: TTFT and E2E run from `scheduled`, `sent`
+  stays the first attempt, and the first-byte and TTFT limits are not restarted. Only
+  `--request-timeout` and `--connect-timeout` start anew, as they run from sending and connecting.
 - A connection that closes with no response byte is `no_response`; `mid_stream_disconnect` means at
   least one byte arrived. A response that ends cleanly at the HTTP level but without `[DONE]` or a
   `finish_reason` is `incomplete_stream`.
@@ -308,7 +312,8 @@ else is `unknown`. Failed requests have no finish reason.
   concatenation for the records (TTFT, TPOT, E2E and `connection_wait` come from those), then derives `RunSummary` (percentiles, req/s, tok/s, error counts by kind,
   HTTP errors by status, retries, goodput, schedule-delay health, mean prompt/output/`max_tokens` per succeeded request, and
   succeeded requests by finish reason). Goodput is `std::optional<double>`: nullopt when no SLO is
-  configured. `requests_per_s` counts successful requests only; `attempted_per_s` counts all measured
+  configured. `requests_per_s` (`successful_requests_per_s` in
+  `summary.json`) counts successful requests only; `attempted_per_s` counts all measured
   ones. The prompt mean is nullopt when no request reported `usage` (the client only
   knows the prompt size from the server). Pure function of its inputs -> unit-testable with synthetic
   records, which is how the goodput acceptance criterion is checked.

@@ -1,10 +1,13 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <asio.hpp>
+#include <atomic>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "test_helpers.hpp"
@@ -150,6 +153,168 @@ TEST(StaleConnection, DisconnectAfterFirstByteIsNotRetried) {
     EXPECT_GT(summary.errors_of(ErrorKind::MidStreamDisconnect), 0U);
     EXPECT_EQ(summary.errors_of(ErrorKind::NoResponse), 0U);
     EXPECT_EQ(summary.retries, 0U);
+}
+
+// --- what a retry is measured from, and when there is one ------------------------------------
+
+namespace {
+
+/// One connection's behaviour, once its request has been read.
+struct Script {
+    Duration wait{};         ///< before doing anything
+    std::string send = "";   ///< then this
+    bool stay_open = false;  ///< instead of closing the connection afterwards
+};
+
+const std::string kAnswer =
+    "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n"
+    "data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n"
+    "data: [DONE]\n\n";
+
+/// Plays script i on the i-th connection, and the last one on all later ones.
+class ScriptedServer {
+public:
+    explicit ScriptedServer(std::vector<Script> scripts) : scripts_(std::move(scripts)) {
+        asio::co_spawn(io_, accept_loop(), asio::detached);
+        thread_ = std::thread([this] { io_.run(); });
+    }
+    ~ScriptedServer() {
+        io_.stop();
+        thread_.join();
+    }
+    ScriptedServer(const ScriptedServer&) = delete;
+    ScriptedServer& operator=(const ScriptedServer&) = delete;
+
+    [[nodiscard]] std::string url() const {
+        return "http://127.0.0.1:" + std::to_string(acceptor_.local_endpoint().port()) + "/v1";
+    }
+    [[nodiscard]] int requests() const { return requests_; }
+
+private:
+    asio::awaitable<void> accept_loop() {
+        for (std::size_t i = 0;; ++i) {
+            auto socket = co_await acceptor_.async_accept(asio::use_awaitable);
+            asio::co_spawn(io_,
+                           serve(std::move(socket), scripts_[std::min(i, scripts_.size() - 1)]),
+                           asio::detached);
+        }
+    }
+    asio::awaitable<void> serve(asio::ip::tcp::socket socket, Script script) {
+        std::string request;
+        const auto [ec, n] = co_await asio::async_read_until(
+            socket, asio::dynamic_buffer(request), "\r\n\r\n", asio::as_tuple(asio::use_awaitable));
+        if (ec) {
+            co_return;
+        }
+        // The body too: closing with unread data would reset the connection and lose `send`.
+        const std::size_t body = std::stoul(request.substr(request.find("Content-Length: ") + 16));
+        if (request.size() < n + body) {
+            co_await asio::async_read(socket, asio::dynamic_buffer(request),
+                                      asio::transfer_exactly(n + body - request.size()),
+                                      asio::as_tuple(asio::use_awaitable));
+        }
+        ++requests_;
+        asio::steady_timer timer(io_, script.wait);
+        co_await timer.async_wait(asio::use_awaitable);
+        co_await asio::async_write(socket, asio::buffer(script.send),
+                                   asio::as_tuple(asio::use_awaitable));
+        if (script.stay_open) {
+            timer.expires_after(1h);
+            co_await timer.async_wait(asio::use_awaitable);
+        }
+    }
+
+    std::vector<Script> scripts_;
+    asio::io_context io_;
+    asio::ip::tcp::acceptor acceptor_{io_,
+                                      asio::ip::tcp::endpoint(asio::ip::address_v4::loopback(), 0)};
+    std::atomic<int> requests_{0};
+    std::thread thread_;
+};
+
+/// Exactly one request, on the one pre-warmed (so reused) connection.
+RunConfig one_request(const ScriptedServer& server, LoadMode mode = LoadMode::ConstantRate) {
+    RunConfig cfg;
+    cfg.url = server.url();
+    cfg.model = "m";
+    cfg.mode = mode;
+    cfg.rate_per_s = 0.1;
+    cfg.concurrency = 1;
+    cfg.workers = 1;
+    cfg.duration = 50ms;
+    cfg.progress = false;
+    return cfg;
+}
+
+stats::RequestRecord run_one(const RunConfig& cfg) {
+    CapturingReporter reporter;
+    (void)engine::Engine(cfg).run(reporter);
+    EXPECT_EQ(reporter.records.size(), 1U);
+    return reporter.records.empty() ? stats::RequestRecord{} : reporter.records.front();
+}
+
+}  // namespace
+
+TEST(Retry, LatencyRunsFromThePlannedSendNotFromTheRetry) {
+    for (const LoadMode mode : {LoadMode::ConstantRate, LoadMode::ClosedLoop}) {
+        SCOPED_TRACE(static_cast<int>(mode));
+        ScriptedServer server({{300ms, ""}, {50ms, kAnswer}});
+        const auto rec = run_one(one_request(server, mode));
+        EXPECT_EQ(rec.error, ErrorKind::None);
+        EXPECT_EQ(rec.retries, 1U);
+        EXPECT_EQ(server.requests(), 2);
+        ASSERT_TRUE(rec.ttft().has_value());
+        EXPECT_GE(*rec.ttft(), 350ms) << "the failed attempt (300 ms) and the retry (50 ms)";
+        EXPECT_LT(*rec.ttft(), 700ms);
+        EXPECT_GE(*rec.e2e(), *rec.ttft());
+        EXPECT_LT(rec.sent - rec.scheduled, 100ms) << "`sent` is the first attempt";
+    }
+}
+
+TEST(Retry, DoesNotRestartTheTtftLimit) {
+    ScriptedServer server({{200ms, ""}, {250ms, kAnswer}});
+    RunConfig cfg = one_request(server);
+    cfg.ttft_timeout = 350ms;  // either attempt alone would be fast enough
+    cfg.first_byte_timeout = 10s;
+    const auto rec = run_one(cfg);
+    EXPECT_EQ(rec.retries, 1U);
+    EXPECT_EQ(rec.error, ErrorKind::TtftTimeout);
+}
+
+TEST(Retry, AtMostOnce) {
+    ScriptedServer server({{0ms, ""}, {0ms, ""}, {0ms, kAnswer}});  // a third attempt would work
+    const auto rec = run_one(one_request(server));
+    EXPECT_EQ(rec.error, ErrorKind::NoResponse);
+    EXPECT_EQ(rec.retries, 1U);
+    EXPECT_EQ(server.requests(), 2);
+}
+
+TEST(Retry, NotAfterASingleResponseByte) {
+    ScriptedServer server({{0ms, "H"}, {0ms, kAnswer}});
+    const auto rec = run_one(one_request(server));
+    EXPECT_EQ(rec.error, ErrorKind::MidStreamDisconnect);
+    EXPECT_EQ(rec.retries, 0U);
+    EXPECT_EQ(server.requests(), 1);
+}
+
+TEST(Retry, NotAfterATimeout) {
+    ScriptedServer server({{0ms, "", true}, {0ms, kAnswer}});
+    RunConfig cfg = one_request(server);
+    cfg.first_byte_timeout = 200ms;
+    const auto rec = run_one(cfg);
+    EXPECT_EQ(rec.error, ErrorKind::FirstByteTimeout);
+    EXPECT_EQ(rec.retries, 0U);
+    EXPECT_EQ(server.requests(), 1);
+}
+
+TEST(Retry, NotOnAFreshConnection) {
+    ScriptedServer server({{0ms, ""}, {0ms, kAnswer}});
+    RunConfig cfg = one_request(server);
+    cfg.prewarm_connections = false;
+    const auto rec = run_one(cfg);
+    EXPECT_EQ(rec.error, ErrorKind::NoResponse);
+    EXPECT_EQ(rec.retries, 0U);
+    EXPECT_EQ(server.requests(), 1);
 }
 
 // --- bug 2: streams that end without [DONE] or finish_reason ---------------------------------

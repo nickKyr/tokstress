@@ -59,7 +59,7 @@ Plus, in `--output-dir` (default `results/`):
 
 | file | contents |
 |---|---|
-| `summary.json` | the same numbers as the stdout table, as JSON; `schema_version` (currently 2) changes whenever the layout does |
+| `summary.json` | the same numbers as the stdout table, as JSON; `schema_version` (currently 2) changes whenever the layout does. `successful_requests_per_s` counts successful requests, `attempted_requests_per_s` all measured ones |
 | `raw.jsonl` | one JSON object per request (including warm-up/truncated ones, flagged - not omitted), with `max_output_tokens`, `finish_reason` and `retries` |
 | `report.csv` | the same per-request data as `raw.jsonl`, for spreadsheets |
 
@@ -78,7 +78,7 @@ Plus, in `--output-dir` (default `results/`):
 | **finish** | succeeded requests by why they ended: *hit length limit* (`finish_reason: length`) vs *stopped early* (`stop`: EOS or a stop sequence). When the server sends no `finish_reason`, it is inferred from `usage` counts (`output >= max_tokens` is length); `other`/`unknown` are shown only when non-zero |
 | **goodput** | share of *measured* requests that both succeeded and met every configured `--slo-*` threshold; `n/a (no SLOs set)` without any `--slo-*` flag (`null` in `summary.json`) |
 | **error rate** | share of measured requests that errored, broken down by kind: `connect_refused` and `connect_reset` (see [Connecting and reconnecting](#connecting-and-reconnecting)), `connect_failed` (other connect errors: DNS, unreachable, TLS), `connect_timeout`, `connection_wait_timeout` (never sent: a deadline passed while it was still queueing for a connection or connecting; the other timeouts are only for requests that were sent), `first_byte_timeout` (no response byte within `--first-byte-timeout`), `ttft_timeout` (no first content token within `--ttft-timeout`), `request_timeout` (tokstress gave up: response not complete within `--request-timeout`, measured over the whole request), `http_error` (with counts per status code), `no_response` (closed before any response byte), `mid_stream_disconnect` (the *server* closed after at least one byte), `incomplete_stream` (ended without `[DONE]` or `finish_reason`), `malformed_response`, `missing_usage`, `cancelled`. Failed requests contribute no TTFT/TPOT/ITL/E2E samples; a latency row with no samples prints `n/a` (`null` in `summary.json`) |
-| **retries** | requests resent once because a reused keep-alive connection turned out to be closed by the server; the delay is included in their latency. Shown only when non-zero |
+| **retries** | requests resent because a reused keep-alive connection failed before any response byte arrived (usually closed by the server while idle). At most once per request; never after a response byte, a timeout, or on a fresh connection. TTFT and E2E run from the original planned send, not from the retry, so the delay is included. Shown only when non-zero |
 
 All percentiles are mean/p50/p90/p99/max, backed by an HdrHistogram-style histogram (3
 significant figures, 1ns-5min range; see [docs/design.md](docs/design.md) section 4), so reported

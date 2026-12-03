@@ -88,6 +88,8 @@ TEST(JsonSummaryReporter, WritesParseableSummaryJson) {
     EXPECT_TRUE(doc["connection_wait"]["p50_ms"].is_null());
     EXPECT_EQ(doc["client_saturated"], false);
     EXPECT_TRUE(doc["abort_reason"].is_null());
+    EXPECT_TRUE(doc.contains("successful_requests_per_s"));
+    EXPECT_FALSE(doc.contains("requests_per_s")) << "it once counted failures, too";
     EXPECT_DOUBLE_EQ(doc["attempted_requests_per_s"].get<double>(), 2.5);
     EXPECT_TRUE(doc["ttft"]["p50_ms"].is_null()) << "no samples";
     EXPECT_EQ(doc["ttft"]["count"], 0);
