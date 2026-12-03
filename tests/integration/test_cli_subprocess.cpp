@@ -74,21 +74,21 @@ TEST(CliSubprocess, ConnectionRefusedExitsOneWithAClearError) {
     std::filesystem::remove(log);
 }
 
-TEST(CliSubprocess, MaxConsecutiveErrorsExitsOneWithAClearErrorAndPartialResults) {
+TEST(CliSubprocess, AbortAfterExitsOneWithAClearErrorAndPartialResults) {
     const std::string out_dir = (std::filesystem::temp_directory_path() /
                                  ("tokstress_cli_abort_" + std::to_string(::getpid())))
                                     .string();
     const std::string log = temp_log_path();
     const int status = run_cli(
-        "--url http://127.0.0.1:1 --model m --concurrency 2 --duration 30s --no-prewarm "
-        "--max-consecutive-errors 3 --no-progress --output-dir " +
+        "--url http://127.0.0.1:1 --model m --concurrency 8 --duration 30s --no-prewarm "
+        "--abort-after 1s --no-progress --output-dir " +
             out_dir,
         log);
     EXPECT_EQ(status, 1);
     std::ifstream file(log);
     const std::string contents((std::istreambuf_iterator<char>(file)),
                                std::istreambuf_iterator<char>());
-    EXPECT_NE(contents.find("error: run aborted: 3 consecutive errors (last: connect_failed"),
+    EXPECT_NE(contents.find("error: run aborted: no token and no successful request for 1 s, and "),
               std::string::npos)
         << contents;
     EXPECT_TRUE(std::filesystem::exists(out_dir + "/summary.json"));

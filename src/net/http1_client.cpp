@@ -102,9 +102,22 @@ using namespace asio::experimental::awaitable_operators;
 
 }  // namespace
 
+ErrorKind classify_connect_error(const asio::error_code& ec) noexcept {
+    if (ec == asio::error::connection_refused) {
+        return ErrorKind::ConnectRefused;
+    }
+    if (ec == asio::error::connection_reset) {
+        return ErrorKind::ConnectReset;
+    }
+    return ErrorKind::ConnectFailed;
+}
+
 Http1Client::Http1Client(asio::any_io_executor executor, Endpoint endpoint,
-                         asio::ssl::context* ssl_ctx)
-    : executor_(std::move(executor)), endpoint_(std::move(endpoint)), ssl_ctx_(ssl_ctx) {}
+                         asio::ssl::context* ssl_ctx, std::shared_ptr<AddressBook> addresses)
+    : executor_(std::move(executor)),
+      endpoint_(std::move(endpoint)),
+      ssl_ctx_(ssl_ctx),
+      addresses_(addresses ? std::move(addresses) : std::make_shared<AddressBook>(endpoint_)) {}
 
 void Http1Client::close() {
     if (stream_) {
@@ -118,18 +131,26 @@ asio::awaitable<std::optional<ErrorKind>> Http1Client::ensure_connected(Duration
         co_return std::nullopt;
     }
 
-    asio::ip::tcp::resolver resolver(executor_);
-    auto [resolve_ec, results] = co_await resolver.async_resolve(
-        endpoint_.host, endpoint_.port, asio::as_tuple(asio::use_awaitable));
-    if (resolve_ec || results.empty()) {
+    const auto err = co_await connect(connect_timeout);
+    if (err) {
+        addresses_->on_connect_failed();
+    } else {
+        addresses_->on_connected();
+    }
+    co_return err;
+}
+
+asio::awaitable<std::optional<ErrorKind>> Http1Client::connect(Duration timeout) {
+    const AddressBook::Addresses targets = addresses_->addresses();
+    if (targets.empty()) {
         co_return ErrorKind::ConnectFailed;
     }
 
     asio::ip::tcp::socket socket(executor_);
     asio::steady_timer timer(executor_);
-    timer.expires_after(connect_timeout);
+    timer.expires_after(timeout);
     auto connect_result =
-        co_await (asio::async_connect(socket, results, asio::as_tuple(asio::use_awaitable)) ||
+        co_await (asio::async_connect(socket, targets, asio::as_tuple(asio::use_awaitable)) ||
                   timer.async_wait(asio::as_tuple(asio::use_awaitable)));
     if (connect_result.index() == 1) {
         co_return ErrorKind::ConnectTimeout;
@@ -137,7 +158,7 @@ asio::awaitable<std::optional<ErrorKind>> Http1Client::ensure_connected(Duration
     const auto& [connect_ec, used_endpoint] = std::get<0>(connect_result);
     (void)used_endpoint;
     if (connect_ec) {
-        co_return ErrorKind::ConnectFailed;
+        co_return classify_connect_error(connect_ec);
     }
     // Nagle's algorithm batches small writes, which otherwise adds a few ms of jitter to every
     // token - unacceptable against the sub-millisecond TTFT/TPOT accuracy target (docs/design.md,
@@ -152,8 +173,15 @@ asio::awaitable<std::optional<ErrorKind>> Http1Client::ensure_connected(Duration
     } else {
         stream_ = std::make_unique<TcpStream>(std::move(socket));
     }
-    const auto handshake_ec = co_await stream_->async_handshake(endpoint_.host);
-    if (handshake_ec) {
+    // Same deadline as the connect: a server that accepts and then stays silent must not hold up
+    // the connects waiting behind this one.
+    auto handshake = co_await (stream_->async_handshake(endpoint_.host) ||
+                               timer.async_wait(asio::as_tuple(asio::use_awaitable)));
+    if (handshake.index() == 1) {
+        close();
+        co_return ErrorKind::ConnectTimeout;
+    }
+    if (std::get<0>(handshake)) {
         stream_.reset();
         co_return ErrorKind::ConnectFailed;
     }

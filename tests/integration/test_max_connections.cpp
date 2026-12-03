@@ -102,6 +102,7 @@ TEST(ConnectionPoolLimit, TimesOutAndLeavesTheQueue) {
 TEST(ConnectionPoolLimit, UnlimitedNeverWaitsAndPrewarmRespectsTheCap) {
     mock::MockServer server(slow_mock());
     server.start();
+    std::atomic<std::size_t> opened{0};
     asio::io_context io;
     net::ConnectionPool unlimited(io.get_executor(), local_endpoint(server.port()), nullptr, 0);
     net::ConnectionPool capped(io.get_executor(), local_endpoint(server.port()), nullptr, 2);
@@ -113,7 +114,7 @@ TEST(ConnectionPoolLimit, UnlimitedNeverWaitsAndPrewarmRespectsTheCap) {
                 EXPECT_NE(lease.client, nullptr);
                 EXPECT_EQ(lease.waited, Duration::zero());
             }
-            co_await capped.prewarm(10, 1s);
+            co_await capped.prewarm(10, 1s, opened);
         },
         asio::detached);
     io.run();
@@ -133,6 +134,8 @@ TEST(MaxConnections, WaitIsPartOfTtftAndReportedSeparately) {
     EXPECT_EQ(summary.total_requests, 40U) << "the schedule does not slow down";
     EXPECT_EQ(summary.error_count(), 0U);
     EXPECT_GT(summary.connection_waits, 30U);
+    EXPECT_FALSE(summary.waits_to_connect()) << "the wait is what --max-connections asked for";
+    EXPECT_TRUE(summary.waits_for_free_connection());
     EXPECT_GT(to_millis(summary.connection_wait.p50), 100.0);
     EXPECT_LT(to_millis(summary.schedule_delay.p50), 20.0)
         << "a configured limit must not look like a slow client";
@@ -171,7 +174,7 @@ TEST(MaxConnections, WaitTimeoutIsNotBlamedOnTheServer) {
     server.start();
     RunConfig cfg = overloaded(server);
     cfg.ttft_timeout = 200ms;
-    cfg.max_consecutive_errors = 0;
+    cfg.abort_after = 0s;
     report::Reporter reporter;
     const auto summary = engine::Engine(cfg).run(reporter);
     const auto never_sent = summary.errors_of(ErrorKind::ConnectionWaitTimeout);
@@ -187,8 +190,8 @@ TEST(MaxConnections, NeverSentIsConnectionWaitTimeoutWhicheverLimitFires) {
         const char* name;
         Duration first_byte, ttft, request;
     };
-    for (const auto& limits : {Limits{"first byte", 0ms, 10s, 10s}, Limits{"ttft", 10s, 0ms, 10s},
-                               Limits{"request", 10s, 10s, 0ms}}) {
+    for (const auto& limits : {Limits{"first byte", 1ns, 10s, 10s}, Limits{"ttft", 10s, 1ns, 10s},
+                               Limits{"request", 10s, 10s, 1ns}}) {
         for (const unsigned cap : {0U, 1U}) {
             SCOPED_TRACE(testing::Message() << limits.name << ", max_connections " << cap);
             mock::MockServer server(slow_mock());
@@ -199,7 +202,7 @@ TEST(MaxConnections, NeverSentIsConnectionWaitTimeoutWhicheverLimitFires) {
             cfg.first_byte_timeout = limits.first_byte;
             cfg.ttft_timeout = limits.ttft;
             cfg.request_timeout = limits.request;
-            cfg.max_consecutive_errors = 0;
+            cfg.abort_after = 0s;
             report::Reporter reporter;
             const auto summary = engine::Engine(cfg).run(reporter);
             EXPECT_GT(summary.total_requests, 0U);
@@ -218,7 +221,7 @@ TEST(MaxConnections, TtftTimeoutOnlyForRequestsThatWereSent) {
     server.start();
     RunConfig cfg = overloaded(server);
     cfg.ttft_timeout = 100ms;
-    cfg.max_consecutive_errors = 0;
+    cfg.abort_after = 0s;
     report::Reporter reporter;
     const auto summary = engine::Engine(cfg).run(reporter);
     const auto never_sent = summary.errors_of(ErrorKind::ConnectionWaitTimeout);

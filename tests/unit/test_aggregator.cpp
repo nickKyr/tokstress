@@ -291,10 +291,13 @@ TEST(Aggregator, ConnectionWaitIsReportedAndExcludedFromScheduleDelay) {
         rec.sent = kT0 + std::chrono::milliseconds(33);
     }
     records[0].connection_wait = std::chrono::milliseconds(30);
+    records[0].connect_turn_wait = std::chrono::milliseconds(10);
     EXPECT_EQ(records[0].schedule_delay(), std::chrono::milliseconds(2));
     EXPECT_EQ(records[1].schedule_delay(), std::chrono::milliseconds(32));
     const auto summary =
         Aggregator::aggregate(records, Histogram{}, Histogram{}, Slo{}, std::chrono::seconds(1));
+    EXPECT_NEAR(tokstress::to_millis(summary.connect_turn_wait.max), 10.0, 0.1);
+    EXPECT_NEAR(tokstress::to_millis(summary.pool_wait.max), 20.0, 0.1);
     EXPECT_EQ(summary.connection_waits, 1U);
     EXPECT_EQ(summary.connection_wait.count, 2) << "requests that did not wait count as zero";
     EXPECT_NEAR(tokstress::to_millis(summary.connection_wait.max), 30.0, 0.1);

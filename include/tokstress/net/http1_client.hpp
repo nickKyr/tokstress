@@ -5,11 +5,15 @@
 #include <memory>
 #include <string>
 
+#include "tokstress/net/address_book.hpp"
 #include "tokstress/net/http_client.hpp"
 #include "tokstress/net/http_request.hpp"
 #include "tokstress/net/stream.hpp"
 
 namespace tokstress::net {
+
+/// What a failed TCP connect is reported as (docs/design.md 2.5).
+[[nodiscard]] ErrorKind classify_connect_error(const asio::error_code& ec) noexcept;
 
 /// The only `HttpClient` implementation today (decision 3, docs/design.md section 7): one
 /// HTTP/1.1 connection, at most one in-flight request (HTTP/1.1 cannot multiplex streams), reused
@@ -17,7 +21,9 @@ namespace tokstress::net {
 /// steady-state reads do not allocate.
 class Http1Client final : public HttpClient {
 public:
-    Http1Client(asio::any_io_executor executor, Endpoint endpoint, asio::ssl::context* ssl_ctx);
+    /// `addresses` is where to connect; without one, the endpoint's host must be an IP literal.
+    Http1Client(asio::any_io_executor executor, Endpoint endpoint, asio::ssl::context* ssl_ctx,
+                std::shared_ptr<AddressBook> addresses = nullptr);
 
     asio::awaitable<std::optional<ErrorKind>> ensure_connected(Duration connect_timeout) override;
     asio::awaitable<HttpOutcome> send(const HttpRequest& request, const BodySink& on_body,
@@ -26,9 +32,12 @@ public:
     void close() override;
 
 private:
+    asio::awaitable<std::optional<ErrorKind>> connect(Duration timeout);
+
     asio::any_io_executor executor_;
     Endpoint endpoint_;
     asio::ssl::context* ssl_ctx_;
+    std::shared_ptr<AddressBook> addresses_;
     std::unique_ptr<IStream> stream_;
     std::array<char, 1 << 16> read_array_{};
 };

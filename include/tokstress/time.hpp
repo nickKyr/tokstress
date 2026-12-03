@@ -14,6 +14,15 @@ using Duration = std::chrono::nanoseconds;
     return Clock::now();
 }
 
+/// "No limit" as a duration: far enough away to never pass, near enough that arithmetic with it
+/// cannot overflow.
+inline constexpr Duration kNoLimit = std::chrono::hours(24 * 365 * 100);
+
+/// When a timeout started at `start` expires. 0 means no limit, for every timeout.
+[[nodiscard]] constexpr TimePoint deadline_after(TimePoint start, Duration timeout) noexcept {
+    return start + (timeout <= Duration::zero() || timeout > kNoLimit ? kNoLimit : timeout);
+}
+
 /// Converts a Duration to whole milliseconds for display/serialization; never used on the
 /// recording hot path (which stores raw nanosecond counts).
 [[nodiscard]] inline double to_millis(Duration d) noexcept {

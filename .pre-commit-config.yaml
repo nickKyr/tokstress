@@ -44,7 +44,7 @@ repos:
   - repo: local
     hooks:
       - id: build-and-test
-        name: cmake build + ctest (dev preset)
+        name: cmake build + fast tests (dev preset)
         entry: scripts/pre_push.sh
         language: system
         pass_filenames: false

@@ -12,7 +12,7 @@ inline RunConfig config_for(const mock::MockServer& server) {
     cfg.model = "test-model";
     cfg.mode = LoadMode::ClosedLoop;
     cfg.concurrency = 8;
-    cfg.duration = std::chrono::seconds(1);
+    cfg.duration = std::chrono::milliseconds(500);
     cfg.warmup = std::chrono::milliseconds(0);
     cfg.workers = 2;
     cfg.progress = false;

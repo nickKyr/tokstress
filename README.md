@@ -18,7 +18,7 @@ See [docs/problem_statement.md](docs/problem_statement.md) for the full brief an
 ./scripts/bootstrap.sh          # local toolchain + git hooks, no sudo needed
 source .venv/bin/activate       # cmake, ninja, clang-format, gcovr, pre-commit
 cmake --preset dev && cmake --build --preset dev
-ctest --preset dev
+ctest --preset dev                # -LE slow skips the slow tests, as the pre-push hook does
 ```
 
 Try it against the bundled mock server (no GPU, no API key needed):
@@ -71,13 +71,13 @@ Plus, in `--output-dir` (default `results/`):
 | **TPOT** | mean time per output token after the first: `(completion - first_token) / (output_tokens - 1)` |
 | **ITL** | inter-token latency: every individual gap between consecutive content tokens, as defined for TTFT (more samples than TTFT/TPOT/E2E - one per token, not one per request) |
 | **E2E** | total time from scheduled/sent to the final `[DONE]` |
-| **connection_wait** | time a request queued for a free connection under `--max-connections`; part of its TTFT and E2E, since both run from the planned send time. Percentiles are over all measured requests; the row appears only if any request waited. Because the TTFT limits run from the planned time too, an overloaded queue fails requests as `connection_wait_timeout`, or as `ttft_timeout` if a connection came free too late: check this row before blaming the server |
-| **schedule_delay** | `sent - scheduled - connection_wait`; always ~0 in closed loop. In open loop, this is the client-health signal: if its p50 is above ~1ms, the client itself is saturated and the run's other numbers are no longer trustworthy - tokstress prints a *client saturated* warning; rerun with more `--workers`, a lower `--rate`, or `--precise-timers` (see [Timer precision](#timer-precision)) |
+| **connection_wait** | time a request queued for a free connection under `--max-connections`, or for its turn to connect; part of its TTFT and E2E, since both run from the planned send time. Percentiles are over all measured requests; the row appears only if any request waited. Because the TTFT limits run from the planned time too, an overloaded queue fails requests as `connection_wait_timeout`, or as `ttft_timeout` if a connection came free too late: check this row before blaming the server |
+| **schedule_delay** | `sent - scheduled - connection_wait`; always ~0 in closed loop. In open loop, this is the client-health signal: if its p50 is above ~1ms, the client itself is saturated and the run's other numbers are no longer trustworthy - tokstress prints a *client saturated* warning (also if the p50 wait for a turn to connect is above 1 ms; waiting for one of the `--max-connections` you set is only a note); rerun with more `--workers`, a lower `--rate`, or `--precise-timers` (see [Timer precision](#timer-precision)) |
 | **req/s, tok/s** | **successful** requests and their tokens over the measurement window (warm-up excluded); `attempted` counts every measured request; `tok/s` is marked "(est.)" if any request fell back to counting SSE delta events because the server never sent `usage` |
 | **tokens/request** | means over succeeded requests: prompt tokens (from `usage`; `n/a` if the server never sent it), output tokens, and the `max_tokens` cap requested. An output mean well below the cap means the model is stopping early, which changes how TPOT and tok/s should be read |
 | **finish** | succeeded requests by why they ended: *hit length limit* (`finish_reason: length`) vs *stopped early* (`stop`: EOS or a stop sequence). When the server sends no `finish_reason`, it is inferred from `usage` counts (`output >= max_tokens` is length); `other`/`unknown` are shown only when non-zero |
 | **goodput** | share of *measured* requests that both succeeded and met every configured `--slo-*` threshold; `n/a (no SLOs set)` without any `--slo-*` flag (`null` in `summary.json`) |
-| **error rate** | share of measured requests that errored, broken down by kind: `connect_failed`, `connect_timeout`, `connection_wait_timeout` (never sent: a deadline passed while it was still queueing for a connection or connecting; the other timeouts are only for requests that were sent), `first_byte_timeout` (no response byte within `--first-byte-timeout`), `ttft_timeout` (no first content token within `--ttft-timeout`), `request_timeout` (tokstress gave up: response not complete within `--request-timeout`, measured over the whole request), `http_error` (with counts per status code), `no_response` (closed before any response byte), `mid_stream_disconnect` (the *server* closed after at least one byte), `incomplete_stream` (ended without `[DONE]` or `finish_reason`), `malformed_response`, `missing_usage`, `cancelled`. Failed requests contribute no TTFT/TPOT/ITL/E2E samples; a latency row with no samples prints `n/a` (`null` in `summary.json`) |
+| **error rate** | share of measured requests that errored, broken down by kind: `connect_refused` and `connect_reset` (see [Connecting and reconnecting](#connecting-and-reconnecting)), `connect_failed` (other connect errors: DNS, unreachable, TLS), `connect_timeout`, `connection_wait_timeout` (never sent: a deadline passed while it was still queueing for a connection or connecting; the other timeouts are only for requests that were sent), `first_byte_timeout` (no response byte within `--first-byte-timeout`), `ttft_timeout` (no first content token within `--ttft-timeout`), `request_timeout` (tokstress gave up: response not complete within `--request-timeout`, measured over the whole request), `http_error` (with counts per status code), `no_response` (closed before any response byte), `mid_stream_disconnect` (the *server* closed after at least one byte), `incomplete_stream` (ended without `[DONE]` or `finish_reason`), `malformed_response`, `missing_usage`, `cancelled`. Failed requests contribute no TTFT/TPOT/ITL/E2E samples; a latency row with no samples prints `n/a` (`null` in `summary.json`) |
 | **retries** | requests resent once because a reused keep-alive connection turned out to be closed by the server; the delay is included in their latency. Shown only when non-zero |
 
 All percentiles are mean/p50/p90/p99/max, backed by an HdrHistogram-style histogram (3
@@ -116,6 +116,51 @@ in the kernel, about 0.2 core per worker). Keep `--workers` below the number of 
 cores when using it, and compare only runs that use the same setting (`precise_timers` in
 `summary.json`). It does not affect closed-loop runs.
 
+### When a run aborts
+
+With the default `--abort-after 10s`, a run stops when no token and no successful request has arrived
+for 10 s **and** at least 3 requests have failed since the last one (or since the start). The rule is
+the same in all modes and is checked whenever a request fails:
+
+- A dead server aborts the run after about 10 s, or at its third failure if that is later: at
+  0.1 req/s, after 20-30 s (a constant-rate run sends its first request at 0 s).
+- An outage shorter than that never aborts, however many requests it hits.
+- Received tokens count as signs of life, so long generations never abort, even if every other
+  request fails. The reverse also holds: a server that streams tokens but never completes a request
+  is not aborted.
+- If the server needs longer than 10 s to produce *any* token, 3 quick failures are enough to abort at
+  the next one; raise `--abort-after` above the expected prefill time.
+- Poisson and constant-rate runs keep their schedule until then, without backing off; closed-loop
+  slots back off after a failed connect or `no_response`. Warm-up requests count; failures while
+  draining, after the planned end, do not.
+
+### Connecting and reconnecting
+
+At most `--connect-concurrency` connects (default 8 or the number of workers, whichever is larger; always at least one
+per worker) run at once, before and
+during the run;
+others wait their turn. The wait is part of TTFT and E2E, shows up as `connection_wait`, and counts
+toward `--connect-timeout`. Connections are reused, so this only matters when many are opened:
+
+- A server that closes the connection after every response can be sent at most about 8 requests per
+  round trip (fewer with TLS): roughly 160/s at 50 ms. `connection_wait` and the *client saturated*
+  warning show it; raise `--connect-concurrency`.
+- When a server drops many connections at once, part of the reconnecting requests may still be rejected: a connect completes before the server accepts it, so its accept queue can fill up
+  (128 entries on macOS) however few connects run at once. Pre-warm retries rejected connects, a run
+  reports them.
+
+The host name is resolved once at startup, and all connections use that result, so DNS is never part
+of a measured request. After 3 connect failures in a row tokstress looks it up again in the
+background, at most once per second. A host that cannot be resolved fails the run at startup.
+
+What a rejected connect means depends on the error:
+
+| Error | Meaning |
+|---|---|
+| `connect_refused` | nothing listens on the port: the server is down, restarting, or the URL is wrong. Some firewalls also answer this way |
+| `connect_reset` | the server's accept queue is full (observed on macOS): connections arrive faster than it accepts them. Raise its listen backlog or lower `--connect-concurrency` |
+| `connect_timeout` | no answer within `--connect-timeout`. **Untested:** on Linux a full accept queue should look like this, or like slow connects, because the kernel by default drops new connections instead of rejecting them |
+
 ## CLI reference
 
 ```
@@ -138,6 +183,8 @@ load:
   --max-connections N              open connections over all workers (0 = unlimited, the default);
                                    requests beyond it queue, still timed from their planned send.
                                    Split evenly: use a multiple of --workers
+  --connect-concurrency N          connects running at once over all workers (default max(8, workers);
+                                   at least 1 per worker)
   --pin-threads                    pin each worker to a CPU (Linux; warning and no effect elsewhere)
   --seed N                         PRNG seed, for reproducible synthetic workloads
 
@@ -158,21 +205,27 @@ SLOs and reporting:
   --no-progress                                  disable the live progress line ([elapsed / warmup+duration],
                                                  plus "drain t / timeout" only while draining)
 
-timeouts and failure handling:
-  --max-consecutive-errors N  abort after N errors in a row across all workers
-                                 (default 100, or 2x concurrency in closed loop if larger;
-                                 0 = never); partial results are kept, exit code 1
+timeouts and failure handling (for all of these durations, 0 = no limit; a run whose requests never
+finish then never ends if --drain-timeout is 0, too):
+  --abort-after DUR           abort if no token and no success arrived for this long and at least
+                                 3 requests failed since then (default 10s); partial
+                                 results are kept, exit code 1
   --no-prewarm                do not open connections up front; also skips the startup check that
                                  fails the run if no connection can be opened
-  --connect-timeout DUR       TCP connect (default 10s)
+  --connect-timeout DUR       DNS lookup at startup; each TCP connect and TLS handshake, with the wait
+                                 for a turn (default 10s)
   --first-byte-timeout DUR    until the first response byte, i.e. the headers (default 30s)
   --ttft-timeout DUR          until the first content token; same definition and clock as the TTFT
                                  metric, so queueing and connecting count (default 30s)
-  --request-timeout DUR       until the response is complete, from sending it (default 120s)
-  --drain-timeout DUR         wait for in-flight requests after the run (default 30s)
+  --request-timeout DUR       until the response is complete, from sending it (default 600s)
+  --drain-timeout DUR         wait for in-flight requests after the planned end, in every mode; the
+                                 rest is reported as truncated (default 30s)
 
   -h, --help      --version
 ```
+
+At startup tokstress warns if the longest output of the workload, at a conservative 10 tokens/s, would
+exceed `--request-timeout`.
 
 The API key is **never** a flag: set `$TOKSTRESS_API_KEY` (preferred) or `$OPENAI_API_KEY`; it is
 redacted in every log line. A `--config run.yaml` file may set any of the above (using the same

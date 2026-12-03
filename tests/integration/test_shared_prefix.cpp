@@ -24,7 +24,7 @@ TEST(SharedPrefixIntegration, SystemPromptHashIsConstantWithinGroupAndDiffersAcr
     cfg.prefix_groups = 4;
     cfg.prefix_tokens = 64;
     cfg.concurrency = 8;
-    cfg.duration = std::chrono::seconds(1);
+    cfg.duration = std::chrono::milliseconds(500);
 
     engine::Engine engine(cfg);
     report::Reporter null_reporter;

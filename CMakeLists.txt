@@ -61,6 +61,8 @@ add_library(
   src/config.cpp
   src/net/http_request.cpp
   src/net/http1_client.cpp
+  src/net/address_book.cpp
+  src/net/connect_limiter.cpp
   src/net/connection_pool.cpp
   src/workload/synthetic_workload.cpp
   src/workload/jsonl_replay_workload.cpp

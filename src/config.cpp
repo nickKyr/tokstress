@@ -103,8 +103,9 @@ const std::set<std::string>& known_top_level_keys() {
                                                "prewarm_connections",
                                                "precise_timers",
                                                "max_connections",
+                                               "connect_concurrency",
                                                "pin_threads",
-                                               "max_consecutive_errors",
+                                               "abort_after",
                                                "workload",
                                                "input_tokens",
                                                "output_tokens",
@@ -159,17 +160,6 @@ std::optional<Duration> parse_duration(std::string_view text) {
         return std::nullopt;
     }
     return std::chrono::duration_cast<Duration>(std::chrono::duration<double, std::milli>(millis));
-}
-
-std::uint64_t effective_max_consecutive_errors(const RunConfig& cfg) {
-    constexpr std::uint64_t kDefault = 100;
-    if (cfg.max_consecutive_errors) {
-        return *cfg.max_consecutive_errors;
-    }
-    if (cfg.mode == LoadMode::ClosedLoop) {
-        return std::max(kDefault, 2 * std::uint64_t{cfg.concurrency});
-    }
-    return kDefault;
 }
 
 std::string read_api_key_from_env() {
@@ -304,14 +294,21 @@ std::optional<std::string> load_yaml_config(const std::string& path, RunConfig& 
         if (const auto v = root["max_connections"]; v) {
             cfg.max_connections = v.as<unsigned>();
         }
+        if (const auto v = root["connect_concurrency"]; v) {
+            cfg.connect_concurrency = v.as<unsigned>();
+        }
         if (const auto v = root["pin_threads"]; v) {
             cfg.pin_threads = v.as<bool>();
         }
         if (const auto v = root["precise_timers"]; v) {
             cfg.precise_timers = v.as<bool>();
         }
-        if (const auto v = root["max_consecutive_errors"]; v) {
-            cfg.max_consecutive_errors = v.as<std::uint64_t>();
+        if (const auto v = root["abort_after"]; v) {
+            const auto d = parse_duration(v.as<std::string>());
+            if (!d) {
+                return "invalid abort_after: " + v.as<std::string>();
+            }
+            cfg.abort_after = *d;
         }
         if (const auto v = root["workload"]; v) {
             const auto s = v.as<std::string>();
@@ -408,6 +405,9 @@ std::vector<std::string> validate(const RunConfig& cfg) {
     if ((cfg.mode == LoadMode::Poisson || cfg.mode == LoadMode::ConstantRate) &&
         cfg.rate_per_s <= 0.0) {
         problems.emplace_back("rate must be > 0 in poisson/constant-rate mode");
+    }
+    if (cfg.connect_concurrency == 0U) {
+        problems.emplace_back("connect_concurrency must be > 0");
     }
     if (cfg.duration <= Duration::zero()) {
         problems.emplace_back("duration must be > 0");

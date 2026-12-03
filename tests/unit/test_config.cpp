@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "tokstress/config.hpp"
+#include "tokstress/engine/engine.hpp"
 
 using namespace tokstress;
 
@@ -227,9 +228,10 @@ TEST(LoadYamlConfig, ParsesEveryRemainingField) {
         "workers: 6\n"
         "seed: 123\n"
         "prewarm_connections: false\n"
-        "max_consecutive_errors: 25\n"
+        "abort_after: 25s\n"
         "precise_timers: true\n"
         "max_connections: 12\n"
+        "connect_concurrency: 24\n"
         "pin_threads: true\n"
         "workload: jsonl\n"
         "dataset: /tmp/does-not-need-to-exist.jsonl\n"
@@ -268,9 +270,11 @@ TEST(LoadYamlConfig, ParsesEveryRemainingField) {
     EXPECT_EQ(cfg.workers, 6U);
     EXPECT_EQ(cfg.seed, 123U);
     EXPECT_FALSE(cfg.prewarm_connections);
-    EXPECT_EQ(cfg.max_consecutive_errors, 25U);
+    EXPECT_EQ(cfg.abort_after, std::chrono::seconds(25));
+    EXPECT_EQ(RunConfig{}.abort_after, std::chrono::seconds(10));
     EXPECT_TRUE(cfg.precise_timers);
     EXPECT_EQ(cfg.max_connections, 12U);
+    EXPECT_EQ(cfg.connect_concurrency, 24U);
     EXPECT_TRUE(cfg.pin_threads);
     EXPECT_FALSE(RunConfig{}.precise_timers) << "opt-in";
     EXPECT_EQ(cfg.workload, WorkloadKind::JsonlReplay);
@@ -308,8 +312,9 @@ TEST(LoadYamlConfig, RejectsUnknownBackendModeWorkloadOrTokensFrom) {
 }
 
 TEST(LoadYamlConfig, RejectsInvalidDurationFields) {
-    for (const std::string& key : {"duration", "warmup", "drain_timeout", "connect_timeout",
-                                   "first_byte_timeout", "ttft_timeout", "request_timeout"}) {
+    for (const std::string& key :
+         {"duration", "warmup", "drain_timeout", "connect_timeout", "abort_after",
+          "first_byte_timeout", "ttft_timeout", "request_timeout"}) {
         const std::string path = write_temp_file(key + ": not-a-duration\n", ".yaml");
         RunConfig cfg;
         const auto err = load_yaml_config(path, cfg);
@@ -352,21 +357,72 @@ TEST(LoadYamlConfig, RejectsMalformedYaml) {
     std::remove(path.c_str());
 }
 
-TEST(EffectiveMaxConsecutiveErrors, DefaultScalesWithClosedLoopConcurrencyOnly) {
-    RunConfig cfg;
-    cfg.concurrency = 8;
-    EXPECT_EQ(effective_max_consecutive_errors(cfg), 100U);
-    cfg.concurrency = 1000;
-    EXPECT_EQ(effective_max_consecutive_errors(cfg), 2000U);
-    cfg.mode = LoadMode::Poisson;
-    EXPECT_EQ(effective_max_consecutive_errors(cfg), 100U);
+TEST(RunConfigDefaults, EveryRequestPhaseHasAFiniteLimit) {
+    const RunConfig cfg;
+    EXPECT_EQ(cfg.request_timeout, std::chrono::seconds(600));
+    EXPECT_EQ(cfg.ttft_timeout, std::chrono::seconds(30));
+    EXPECT_EQ(cfg.first_byte_timeout, std::chrono::seconds(30));
+    EXPECT_EQ(cfg.connect_timeout, std::chrono::seconds(10));
+    EXPECT_EQ(cfg.drain_timeout, std::chrono::seconds(30));
+    EXPECT_FALSE(cfg.connect_concurrency.has_value());
 }
 
-TEST(EffectiveMaxConsecutiveErrors, ExplicitValueIsHonouredExactly) {
+TEST(ValidateConfig, RejectsZeroConnectConcurrency) {
     RunConfig cfg;
-    cfg.concurrency = 1000;
-    cfg.max_consecutive_errors = 5;
-    EXPECT_EQ(effective_max_consecutive_errors(cfg), 5U);
-    cfg.max_consecutive_errors = 0;
-    EXPECT_EQ(effective_max_consecutive_errors(cfg), 0U);
+    cfg.url = "http://localhost/v1";
+    cfg.model = "m";
+    EXPECT_TRUE(validate(cfg).empty());
+    cfg.connect_concurrency = 0U;
+    EXPECT_FALSE(validate(cfg).empty());
+}
+
+TEST(ConnectConcurrency, DefaultsToAtLeastTheWorkersAndWarnsOnlyIfSet) {
+    using engine::connect_concurrency_warning;
+    using engine::resolve_connect_concurrency;
+    EXPECT_EQ(resolve_connect_concurrency(std::nullopt, 4), 8U);
+    EXPECT_EQ(resolve_connect_concurrency(std::nullopt, 16), 16U);
+    EXPECT_EQ(resolve_connect_concurrency(3U, 16), 3U);
+    EXPECT_FALSE(connect_concurrency_warning(std::nullopt, 16).has_value());
+    EXPECT_FALSE(connect_concurrency_warning(16U, 16).has_value());
+    const auto warning = connect_concurrency_warning(8U, 16);
+    ASSERT_TRUE(warning.has_value()) << "also if it is set to the usual default";
+    EXPECT_NE(warning->find("--connect-concurrency 8"), std::string::npos);
+}
+
+TEST(RequestTimeoutWarning, ComparesTheLongestOutputAtTenTokensPerSecond) {
+    using engine::request_timeout_warning;
+    EXPECT_FALSE(request_timeout_warning(6000, std::chrono::seconds(600)).has_value());
+    const auto warning = request_timeout_warning(6001, std::chrono::seconds(600));
+    ASSERT_TRUE(warning.has_value());
+    EXPECT_NE(warning->find("6001 tokens"), std::string::npos) << *warning;
+    EXPECT_FALSE(request_timeout_warning(1'000'000, Duration::zero()).has_value()) << "no limit";
+    EXPECT_FALSE(request_timeout_warning(0, std::chrono::seconds(1)).has_value());
+}
+
+TEST(LongestOutput, DependsOnTheDistributionOrTheDataset) {
+    using engine::longest_output;
+    RunConfig cfg;
+    cfg.output_len.mean = 200;
+    cfg.output_len.spread = 50;
+    cfg.output_len.max_tokens = 8000;
+    EXPECT_EQ(longest_output(cfg, nullptr), 200U) << "fixed";
+    cfg.output_len.kind = LengthDistKind::Uniform;
+    EXPECT_EQ(longest_output(cfg, nullptr), 250U);
+    cfg.output_len.kind = LengthDistKind::Normal;
+    EXPECT_EQ(longest_output(cfg, nullptr), 8000U);
+    cfg.output_len.max_tokens = 100;
+    cfg.output_len.kind = LengthDistKind::Fixed;
+    EXPECT_EQ(longest_output(cfg, nullptr), 100U) << "capped";
+    std::vector<workload::GeneratedRequest> rows(2);
+    rows[0].max_output_tokens = 9000;
+    rows[1].max_output_tokens = 10;
+    EXPECT_EQ(longest_output(cfg, &rows), 9000U);
+}
+
+TEST(DeadlineAfter, ZeroAndHugeTimeoutsNeverPassOrOverflow) {
+    const TimePoint t = now();
+    EXPECT_EQ(deadline_after(t, std::chrono::seconds(5)), t + std::chrono::seconds(5));
+    EXPECT_EQ(deadline_after(t, Duration::zero()), t + kNoLimit);
+    EXPECT_EQ(deadline_after(t, Duration::max()), t + kNoLimit);
+    EXPECT_GT(deadline_after(deadline_after(t, Duration::zero()) - kNoLimit, Duration::zero()), t);
 }

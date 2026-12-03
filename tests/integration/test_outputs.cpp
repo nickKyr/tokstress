@@ -28,7 +28,7 @@ TEST(OutputsIntegration, AllThreeFilesExistParseAndAgreeWithReturnedSummary) {
                                 .string();
 
     RunConfig cfg = test::config_for(server);
-    cfg.duration = std::chrono::seconds(1);
+    cfg.duration = std::chrono::milliseconds(500);
     cfg.output_dir = dir;
 
     report::MultiReporter reporter;

@@ -45,21 +45,24 @@ struct RunConfig {
 
     Duration duration = std::chrono::seconds(30);
     Duration warmup = std::chrono::seconds(0);
+    // 0 means "no limit" for every timeout and for abort_after.
     Duration drain_timeout = std::chrono::seconds(30);
     Duration connect_timeout = std::chrono::seconds(10);
     Duration first_byte_timeout = std::chrono::seconds(30);
     Duration ttft_timeout = std::chrono::seconds(30);
-    Duration request_timeout = std::chrono::seconds(120);
+    Duration request_timeout = std::chrono::seconds(600);
 
     unsigned workers = 0;  ///< 0 == min(hardware_concurrency, 8), resolved by the engine
     std::uint64_t seed = 42;
     bool prewarm_connections = true;
     unsigned max_connections = 0;  ///< over all workers; 0 == unlimited
-    bool pin_threads = false;      ///< pin workers to CPUs (Linux only)
-    bool precise_timers = false;   ///< open loop: poll before each scheduled send (costs CPU)
-    /// Abort the run at this many errors in a row; 0 == never, unset == automatic (see
-    /// `effective_max_consecutive_errors`).
-    std::optional<std::uint64_t> max_consecutive_errors;
+    /// Connects at once, over all workers (at least 1 each); unset == max(8, workers).
+    std::optional<unsigned> connect_concurrency;
+    bool pin_threads = false;     ///< pin workers to CPUs (Linux only)
+    bool precise_timers = false;  ///< open loop: poll before each scheduled send (costs CPU)
+    /// Abort when no token and no success arrived for this long and 3 requests failed since; 0 ==
+    /// never.
+    Duration abort_after = std::chrono::seconds(10);
 
     WorkloadKind workload = WorkloadKind::Synthetic;
     LengthDistribution input_len;
@@ -85,10 +88,6 @@ struct RunConfig {
 /// Reads the API key from $TOKSTRESS_API_KEY, falling back to $OPENAI_API_KEY. Empty if neither
 /// is set - that is not itself a validation error (some mock/local servers need no key).
 [[nodiscard]] std::string read_api_key_from_env();
-
-/// The configured limit or, if unset, 100 - raised to twice the concurrency in closed loop, so that
-/// a single burst of refused connections at high concurrency cannot abort a healthy run.
-[[nodiscard]] std::uint64_t effective_max_consecutive_errors(const RunConfig& cfg);
 
 /// Returns every problem found with `cfg` (empty == valid). Collects all problems instead of
 /// stopping at the first, so the CLI can report everything in one pass.

@@ -45,6 +45,10 @@ struct MockConfig {
     /// Put running `usage` in every content chunk, like vLLM's continuous_usage_stats.
     bool continuous_usage = false;
 
+    /// Length of the listen queue; the kernel caps it (Linux: net.core.somaxconn, usually 4096;
+    /// macOS: kern.ipc.somaxconn, 128).
+    int listen_backlog = 4096;
+
     // --- connection faults (server-wide only) ---
     /// Close a keep-alive connection that has been idle this long, like llama.cpp's 5 s
     /// (zero == never).
@@ -106,6 +110,13 @@ public:
 
     [[nodiscard]] std::vector<ReceivedRequest> received_requests() const;
     [[nodiscard]] SendDelay send_delay() const;
+    /// Closes every open connection (with a reset) but keeps listening.
+    void drop_connections();
+
+    /// Connections accepted so far.
+    [[nodiscard]] std::size_t accepted_connections() const noexcept {
+        return accepted_connections_.load();
+    }
     /// Most connections open at the same time so far.
     [[nodiscard]] std::size_t peak_connections() const noexcept { return peak_connections_.load(); }
     [[nodiscard]] std::size_t request_count() const noexcept { return request_count_.load(); }
@@ -122,13 +133,14 @@ private:
     /// Pending token deadlines; event-loop thread only. Declared before `io_context_`, whose
     /// destructor destroys suspended coroutines that still unregister themselves here.
     std::multiset<TimePoint> deadlines_;
+    std::set<asio::ip::tcp::socket*> open_sockets_;  ///< likewise
     asio::io_context io_context_;
     std::unique_ptr<asio::ip::tcp::acceptor> acceptor_;
     std::thread thread_;
     unsigned short port_ = 0;
     TimePoint start_time_{};
     std::atomic<std::size_t> request_count_{0};
-    std::size_t open_connections_ = 0;  ///< event-loop thread only
+    std::atomic<std::size_t> accepted_connections_{0};
     std::atomic<std::size_t> peak_connections_{0};
 
     mutable std::mutex received_mutex_;

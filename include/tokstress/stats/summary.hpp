@@ -13,7 +13,7 @@ namespace tokstress::stats {
 
 /// The fully-aggregated result of a run: everything the reporters write to stdout/JSON/CSV.
 struct RunSummary {
-    std::uint64_t total_requests = 0;  ///< measured requests: warm-up and truncated excluded
+    std::uint64_t total_requests = 0;  ///< measured requests: warm-up excluded
     std::uint64_t succeeded = 0;
     std::uint64_t truncated = 0;  ///< still in flight at the drain deadline; counted, not timed
     std::map<ErrorKind, std::uint64_t> errors_by_kind;
@@ -28,9 +28,11 @@ struct RunSummary {
     Percentiles e2e;
     Percentiles schedule_delay;  ///< client-health signal; see docs/design.md 3.2
 
-    /// Time queued for a connection under --max-connections, over all measured requests (zero for
-    /// those that did not wait). Part of TTFT and E2E.
+    /// Time queued for a connection (--max-connections) or to connect (--connect-concurrency), over
+    /// all measured requests (zero for those that did not wait). Part of TTFT and E2E.
     Percentiles connection_wait;
+    Percentiles pool_wait;               ///< the --max-connections part of it
+    Percentiles connect_turn_wait;       ///< the --connect-concurrency part of it
     std::uint64_t connection_waits = 0;  ///< requests that had to wait
 
     double requests_per_s = 0.0;   ///< succeeded requests only
@@ -59,8 +61,22 @@ struct RunSummary {
     bool tokens_estimated = false;  ///< true if any measured record fell back to counting deltas
 
     /// The client sends late enough (p50 > 1 ms) that it is measuring itself (docs/design.md 3.2).
-    [[nodiscard]] bool client_saturated() const noexcept {
+    [[nodiscard]] bool sends_late() const noexcept {
         return schedule_delay.count > 0 && schedule_delay.p50 > std::chrono::milliseconds(1);
+    }
+    /// The same for waiting for a turn to connect. Not if nothing succeeded: requests queueing to
+    /// connect to an unreachable server are not the client's fault.
+    [[nodiscard]] bool waits_to_connect() const noexcept {
+        return succeeded > 0 && connect_turn_wait.count > 0 &&
+               connect_turn_wait.p50 > std::chrono::milliseconds(1);
+    }
+    /// Waiting for one of the `--max-connections` is what the user asked for: worth a note, but not
+    /// a saturated client.
+    [[nodiscard]] bool waits_for_free_connection() const noexcept {
+        return pool_wait.count > 0 && pool_wait.p50 > std::chrono::milliseconds(1);
+    }
+    [[nodiscard]] bool client_saturated() const noexcept {
+        return sends_late() || waits_to_connect();
     }
 
     [[nodiscard]] std::uint64_t error_count() const noexcept {

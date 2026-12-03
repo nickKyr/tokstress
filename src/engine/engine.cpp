@@ -66,20 +66,31 @@ namespace {
 
 /// Pre-warms every worker in parallel; throws if not one connection could be opened.
 void prewarm(const std::vector<std::unique_ptr<Worker>>& workers, const std::string& url) {
+    std::atomic<std::size_t> opened_so_far{0};
     std::vector<std::thread> threads;
     threads.reserve(workers.size());
     for (const auto& worker : workers) {
-        threads.emplace_back([&worker] { worker->prewarm(); });
+        threads.emplace_back([&worker, &opened_so_far] { worker->prewarm(opened_so_far); });
     }
     for (auto& t : threads) {
         t.join();
     }
     ErrorKind last_error = ErrorKind::ConnectFailed;
+    std::size_t opened = 0;
+    std::size_t wanted = 0;
     for (const auto& worker : workers) {
-        if (worker->open_connections() > 0) {
-            return;
-        }
+        opened += worker->open_connections();
+        wanted += worker->prewarm_target();
         last_error = worker->prewarm_error().value_or(last_error);
+    }
+    if (opened == wanted) {
+        return;
+    }
+    if (opened > 0) {
+        std::fprintf(
+            stderr, "tokstress: warning: pre-warm opened %zu of %zu connections (last error: %s)\n",
+            opened, wanted, std::string(to_string(last_error)).c_str());
+        return;
     }
     throw StartupError("cannot connect to " + url + " (" + std::string(to_string(last_error)) +
                        "): no pre-warm connection could be opened; is the server running? "
@@ -114,6 +125,52 @@ std::optional<std::string> connection_split_warning(unsigned max_connections, un
     return std::nullopt;
 }
 
+unsigned resolve_connect_concurrency(std::optional<unsigned> configured, unsigned workers) {
+    return configured.value_or(std::max(8U, workers));
+}
+
+std::optional<std::string> connect_concurrency_warning(std::optional<unsigned> configured,
+                                                       unsigned workers) {
+    if (!configured || *configured >= workers) {
+        return std::nullopt;
+    }
+    return "--connect-concurrency " + std::to_string(*configured) +
+           " is smaller than the number of workers: one connect per worker (" +
+           std::to_string(workers) + ") can run at once";
+}
+
+std::uint32_t longest_output(const RunConfig& config,
+                             const std::vector<workload::GeneratedRequest>* rows) {
+    if (rows != nullptr) {
+        std::uint32_t longest = 0;
+        for (const auto& row : *rows) {
+            longest = std::max(longest, row.max_output_tokens);
+        }
+        return longest;
+    }
+    const LengthDistribution& dist = config.output_len;
+    double longest = dist.mean;
+    if (dist.kind == LengthDistKind::Uniform) {
+        longest += dist.spread;
+    } else if (dist.kind == LengthDistKind::Normal && dist.spread > 0.0) {
+        longest = dist.max_tokens;
+    }
+    return static_cast<std::uint32_t>(
+        std::clamp<double>(longest, dist.min_tokens, dist.max_tokens));
+}
+
+std::optional<std::string> request_timeout_warning(std::uint32_t max_tokens,
+                                                   Duration request_timeout) {
+    constexpr std::uint32_t kSlowTokensPerSecond = 10;
+    const Duration needed = Duration(std::chrono::seconds(max_tokens)) / kSlowTokensPerSecond;
+    if (request_timeout <= Duration::zero() || needed <= request_timeout) {
+        return std::nullopt;
+    }
+    return "outputs of up to " + std::to_string(max_tokens) + " tokens need about " +
+           std::to_string(std::chrono::duration_cast<std::chrono::seconds>(needed).count()) +
+           " s at 10 tokens/s, longer than --request-timeout; such requests would fail";
+}
+
 unsigned Engine::requested_workers() const {
     if (config_.workers != 0) {
         return config_.workers;
@@ -135,19 +192,36 @@ stats::RunSummary Engine::run(report::Reporter& reporter) {
         std::fprintf(stderr, "tokstress: warning: %s\n", w->c_str());
     }
 
+    if (const auto w = connect_concurrency_warning(config_.connect_concurrency, num_workers)) {
+        std::fprintf(stderr, "tokstress: warning: %s\n", w->c_str());
+    }
+
     std::shared_ptr<const std::vector<workload::GeneratedRequest>> jsonl_rows;
     if (config_.workload == WorkloadKind::JsonlReplay) {
         jsonl_rows = workload::JsonlReplayWorkload::load(config_.dataset_path).rows;
     }
 
+    if (const auto w = request_timeout_warning(longest_output(config_, jsonl_rows.get()),
+                                               config_.request_timeout)) {
+        std::fprintf(stderr, "tokstress: warning: %s\n", w->c_str());
+    }
+
+    const auto addresses = std::make_shared<net::AddressBook>(endpoint);
+    if (!addresses->resolve(config_.connect_timeout)) {
+        throw StartupError("cannot resolve host '" + endpoint.host +
+                           "' (failed, or took longer than --connect-timeout)");
+    }
+
     std::atomic<std::uint64_t> next_seq{0};
-    RunControl control(effective_max_consecutive_errors(config_));
+    RunControl control(config_.abort_after);
     const WorkerSharedState shared{&config_, backend_.get(), &next_seq, &control};
 
     const auto share = [num_workers](unsigned total, unsigned worker) {
         return total / num_workers + (worker < total % num_workers ? 1 : 0);
     };
 
+    const unsigned connect_concurrency =
+        resolve_connect_concurrency(config_.connect_concurrency, num_workers);
     std::vector<stats::LiveCounters> live_counters(num_workers);
     std::vector<std::unique_ptr<Worker>> workers;
     workers.reserve(num_workers);
@@ -155,7 +229,8 @@ stats::RunSummary Engine::run(report::Reporter& reporter) {
         workers.push_back(std::make_unique<Worker>(
             static_cast<std::uint16_t>(i), shared, make_workload(config_, jsonl_rows, i),
             make_arrival(config_, i, num_workers), endpoint, 256, live_counters[i],
-            share(config_.concurrency, i), share(config_.max_connections, i)));
+            share(config_.concurrency, i), share(config_.max_connections, i),
+            net::ConnectLimiter::share(connect_concurrency, i, num_workers), addresses));
     }
 
     if (config_.prewarm_connections) {
@@ -168,6 +243,7 @@ stats::RunSummary Engine::run(report::Reporter& reporter) {
     }
     const bool pin = config_.pin_threads && thread_pinning_supported();
     const TimePoint t0 = tokstress::now();
+    control.start(t0, t0 + config_.warmup + config_.duration);
 
     std::atomic<unsigned> remaining{num_workers};
     std::vector<std::thread> threads;

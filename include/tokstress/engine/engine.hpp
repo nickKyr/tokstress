@@ -9,10 +9,12 @@
 #include "tokstress/config.hpp"
 #include "tokstress/report/reporter.hpp"
 #include "tokstress/stats/summary.hpp"
+#include "tokstress/workload/workload_source.hpp"
 
 namespace tokstress::engine {
 
-/// The run never started: pre-warm was on and could not open a single connection.
+/// The run never started: the host could not be resolved, or pre-warm could not open a single
+/// connection.
 class StartupError : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
@@ -23,6 +25,22 @@ public:
 [[nodiscard]] std::optional<std::string> connection_split_warning(unsigned max_connections,
                                                                   unsigned workers);
 
+/// `--connect-concurrency`, or its default: 8, but at least one per worker.
+[[nodiscard]] unsigned resolve_connect_concurrency(std::optional<unsigned> configured,
+                                                   unsigned workers);
+
+/// A warning if the user set `configured` below the worker count, nullopt otherwise.
+[[nodiscard]] std::optional<std::string> connect_concurrency_warning(
+    std::optional<unsigned> configured, unsigned workers);
+
+/// The longest output `config` can ask for; `rows` are the JSONL rows, if any.
+[[nodiscard]] std::uint32_t longest_output(const RunConfig& config,
+                                           const std::vector<workload::GeneratedRequest>* rows);
+
+/// A warning if `max_tokens` at 10 tokens/s would exceed `request_timeout` (0 == no limit).
+[[nodiscard]] std::optional<std::string> request_timeout_warning(std::uint32_t max_tokens,
+                                                                 Duration request_timeout);
+
 /// Orchestrates one run: resolves the worker count, builds each worker's `WorkloadSource` and
 /// `ArrivalProcess`, runs them on their own threads, ticks the progress reporter, then merges
 /// results and reports them (docs/design.md 2.9). Assumes `config` has already passed
@@ -31,9 +49,9 @@ class Engine {
 public:
     explicit Engine(RunConfig config);
 
-    /// Throws `StartupError` if pre-warm is enabled and opens no connection on any worker. A run
-    /// cut short by `max_consecutive_errors` still returns (and reports) its partial results,
-    /// with `RunSummary::abort_reason` set.
+    /// Throws `StartupError` if the host cannot be resolved, or if pre-warm is enabled and opens no
+    /// connection on any worker. A run cut short by `abort_after` still returns (and reports) its
+    /// partial results, with `RunSummary::abort_reason` set.
     [[nodiscard]] stats::RunSummary run(report::Reporter& reporter);
 
 private:

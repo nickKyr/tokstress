@@ -130,16 +130,25 @@ int main(int argc, char** argv) {
 
     add_duration_option(app, "--duration", cfg.duration, "measurement duration, e.g. 30s");
     add_duration_option(app, "--warmup", cfg.warmup, "warm-up duration, excluded from stats");
-    add_duration_option(app, "--drain-timeout", cfg.drain_timeout,
-                        "max time to wait for in-flight requests after duration elapses");
-    add_duration_option(app, "--connect-timeout", cfg.connect_timeout, "TCP/TLS connect timeout");
-    add_duration_option(app, "--first-byte-timeout", cfg.first_byte_timeout,
-                        "max time until the first response byte (headers), default 30s");
-    add_duration_option(app, "--ttft-timeout", cfg.ttft_timeout,
-                        "max time until the first content token, measured exactly like the TTFT "
-                        "metric (reasoning counts, role-only deltas do not), default 30s");
-    add_duration_option(app, "--request-timeout", cfg.request_timeout,
-                        "max time to wait for a full response");
+    add_duration_option(
+        app, "--drain-timeout", cfg.drain_timeout,
+        "max time to wait for in-flight requests after duration elapses (default 30s, 0 = no "
+        "limit)");
+    add_duration_option(
+        app, "--connect-timeout", cfg.connect_timeout,
+        "DNS lookup at startup, and each TCP connect with TLS handshake (default 10s, 0 = no "
+        "limit)");
+    add_duration_option(
+        app, "--first-byte-timeout", cfg.first_byte_timeout,
+        "max time until the first response byte, i.e. the headers (default 30s, 0 = no "
+        "limit)");
+    add_duration_option(
+        app, "--ttft-timeout", cfg.ttft_timeout,
+        "max time until the first content token, measured exactly like the TTFT "
+        "metric: reasoning counts, role-only deltas do not (default 30s, 0 = no limit)");
+    add_duration_option(
+        app, "--request-timeout", cfg.request_timeout,
+        "max time for the whole response, from sending the request (default 600s, 0 = no limit)");
 
     app.add_option("--workers", cfg.workers, "worker threads (0 = min(hardware_concurrency, 8))");
     app.add_option("--seed", cfg.seed, "PRNG seed, for reproducible synthetic workloads");
@@ -152,11 +161,15 @@ int main(int argc, char** argv) {
     app.add_option("--max-connections", cfg.max_connections,
                    "open connections over all workers; further requests queue, still timed from "
                    "their planned send (0 = unlimited, the default)");
+    app.add_option("--connect-concurrency", cfg.connect_concurrency,
+                   "connects running at once over all workers, at least 1 per worker (default "
+                   "max(8, workers))");
     app.add_flag("--pin-threads", cfg.pin_threads,
                  "pin each worker thread to a CPU (Linux; a warning and no effect elsewhere)");
-    app.add_option("--max-consecutive-errors", cfg.max_consecutive_errors,
-                   "abort after this many errors in a row across all workers (0 = never, "
-                   "default: 100, or twice the concurrency in closed loop if that is larger)");
+    add_duration_option(
+        app, "--abort-after", cfg.abort_after,
+        "abort when no token and no success arrived for this long and at least 3 requests failed "
+        "since then (default 10s, 0 = no limit: never abort)");
 
     app.add_option_function<std::string>(
         "--workload",

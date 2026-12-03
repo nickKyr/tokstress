@@ -22,7 +22,7 @@ TEST(SloGoodputIntegration, AllRequestsMeetGenerousSlo) {
     RunConfig cfg = test::config_for(server);
     cfg.slo.ttft = std::chrono::milliseconds(500);
     cfg.slo.tpot = std::chrono::milliseconds(50);
-    cfg.duration = std::chrono::seconds(1);
+    cfg.duration = std::chrono::milliseconds(500);
 
     engine::Engine engine(cfg);
     report::Reporter null_reporter;
@@ -42,7 +42,7 @@ TEST(SloGoodputIntegration, NoRequestsMeetAnUnreachableSlo) {
 
     RunConfig cfg = test::config_for(server);
     cfg.slo.ttft = std::chrono::milliseconds(5);  // the mock's TTFT alone already exceeds this
-    cfg.duration = std::chrono::seconds(1);
+    cfg.duration = std::chrono::milliseconds(500);
 
     engine::Engine engine(cfg);
     report::Reporter null_reporter;

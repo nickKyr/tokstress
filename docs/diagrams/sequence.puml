@@ -19,8 +19,9 @@ participant "Server / mock" as srv
 
 User -> cli : --url ... --rate 20 --mode poisson --duration 60s
 cli -> engine : run(RunConfig)
+engine -> engine : resolve host (once, <= --connect-timeout)
 engine -> worker : prewarm()
-worker -> conn : open connections
+worker -> conn : open connections (limited, refused ones retried)
 alt no connection opened on any worker
   engine --> cli : throw StartupError (exit 1)
 end
@@ -43,8 +44,9 @@ workload --> worker : GeneratedRequest
 worker -> backend : build_request(req, http)
 worker -> conn : acquire from pool, write(http)
 note left of conn
-  reuse, open, or (--max-connections)
-  wait in FIFO order => connection_wait
+  reuse, open (--connect-concurrency at once), or
+  (--max-connections) wait in FIFO order;
+  both waits => connection_wait
 end note
 conn --> worker : t_sent
 opt reused connection closed before any response byte
@@ -78,7 +80,7 @@ srv --> conn : "data: [DONE]"
 conn -> rec : t_completed, usage => TPOT, E2E, output_tokens
 conn -> worker : release connection to pool
 
-== end of run (or --max-consecutive-errors reached: skip drain, mark truncated) ==
+== end of run (or --abort-after tripped: skip drain, mark truncated) ==
 engine -> worker : stop at t0+warmup+duration, then drain
 engine -> agg : merge(worker recorders)
 agg --> engine : RunSummary (percentiles, req/s, tok/s, errors, goodput)

@@ -159,6 +159,46 @@ TEST(FormatSummary, ClientSaturatedWarningSuggestsPreciseTimersUnlessOn) {
     EXPECT_FALSE(summary.client_saturated()) << "no samples";
 }
 
+TEST(FormatSummary, ClientSaturatedWarningCoversWaitingToConnect) {
+    RunSummary summary;
+    summary.succeeded = 10;
+    summary.connect_turn_wait.count = 10;
+    summary.connect_turn_wait.p50 = std::chrono::milliseconds(1);
+    EXPECT_FALSE(summary.client_saturated()) << "1 ms exactly is still fine";
+    summary.connect_turn_wait.p50 = std::chrono::microseconds(2500);
+    EXPECT_TRUE(summary.client_saturated());
+    const std::string out = format_summary(summary);
+    EXPECT_NE(out.find("WARNING: client saturated: requests waited 2.50 ms for their turn"),
+              std::string::npos)
+        << out;
+    EXPECT_EQ(out.find("were sent"), std::string::npos) << "not the schedule_delay warning";
+    summary.succeeded = 0;
+    EXPECT_FALSE(summary.client_saturated()) << "nothing succeeded: blame the server";
+}
+
+TEST(FormatSummary, WaitingForMaxConnectionsIsOnlyANote) {
+    RunSummary summary;
+    summary.succeeded = 10;
+    summary.pool_wait.count = 10;
+    summary.pool_wait.p50 = std::chrono::microseconds(2500);
+    EXPECT_FALSE(summary.client_saturated());
+    const std::string out = format_summary(summary);
+    EXPECT_EQ(out.find("WARNING"), std::string::npos) << out;
+    EXPECT_NE(out.find("note: requests waited 2.50 ms (p50) for one of the --max-connections"),
+              std::string::npos)
+        << out;
+}
+
+TEST(FormatProgress, UnlimitedDrainShowsNoLimit) {
+    ProgressSnapshot snap;
+    snap.draining = true;
+    snap.drain_elapsed_s = 3.0;
+    snap.drain_timeout_s = 0.0;
+    const std::string line = format_progress_line(snap);
+    EXPECT_NE(line.find("drain"), std::string::npos);
+    EXPECT_EQ(line.find("/ 0.0s"), std::string::npos) << line;
+}
+
 TEST(FormatSummary, ConnectionWaitRowOnlyIfAnyRequestWaited) {
     RunSummary summary;
     summary.connection_wait.count = 10;

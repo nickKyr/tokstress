@@ -9,7 +9,9 @@ namespace tokstress {
 /// network problem - it counts it (constraint: "errors are classified and counted, not crashes").
 enum class ErrorKind {
     None,                   ///< request succeeded
-    ConnectFailed,          ///< TCP connect / TLS handshake failed (e.g. connection refused)
+    ConnectRefused,         ///< connect refused (ECONNREFUSED): nothing listens on the port
+    ConnectReset,           ///< connect reset (ECONNRESET): the accept queue is full (macOS)
+    ConnectFailed,          ///< any other connect failure: DNS, unreachable, TLS handshake
     ConnectTimeout,         ///< connect did not complete within --connect-timeout
     ConnectionWaitTimeout,  ///< never sent: deadline passed while queueing or connecting
     FirstByteTimeout,       ///< no response byte within --first-byte-timeout
@@ -28,6 +30,10 @@ enum class ErrorKind {
     switch (kind) {
         case ErrorKind::None:
             return "none";
+        case ErrorKind::ConnectRefused:
+            return "connect_refused";
+        case ErrorKind::ConnectReset:
+            return "connect_reset";
         case ErrorKind::ConnectFailed:
             return "connect_failed";
         case ErrorKind::ConnectTimeout:
@@ -56,6 +62,12 @@ enum class ErrorKind {
             return "cancelled";
     }
     return "unknown";
+}
+
+/// No connection could be established.
+[[nodiscard]] constexpr bool is_connect_error(ErrorKind kind) noexcept {
+    return kind == ErrorKind::ConnectRefused || kind == ErrorKind::ConnectReset ||
+           kind == ErrorKind::ConnectFailed || kind == ErrorKind::ConnectTimeout;
 }
 
 }  // namespace tokstress

@@ -26,6 +26,8 @@ add_executable(
   integration/test_max_connections.cpp
   integration/test_errors.cpp
   integration/test_connection_faults.cpp
+  integration/test_abort.cpp
+  integration/test_address_book.cpp
   integration/test_request_timeout.cpp
   integration/test_ttft_timeout.cpp
   integration/test_warmup_exclusion.cpp
@@ -41,4 +43,36 @@ target_link_libraries(
 target_compile_definitions(
   tokstress_tests PRIVATE TOKSTRESS_CLI_PATH="$<TARGET_FILE:tokstress_cli>")
 add_dependencies(tokstress_tests tokstress_cli)
-gtest_discover_tests(tokstress_tests)
+
+# Tests that take about 1.4 s or more. The pre-push hook skips them (ctest -LE
+# slow); CI runs everything.
+set(slow_tests
+    AbortAfter.ClosedLoopServerDyingMidRun
+    AbortAfter.DeadServerAtOneRequestPerTenSeconds
+    AbortAfter.HalfSecondOutageAt1000PerSecondDoesNotAbort
+    AbortAfter.LongGenerationsDoNotAbort
+    AbortAfter.OutageLongerThanTheWindowAborts
+    AbortAfter.TokensAreSignsOfLife
+    AccuracyIntegration.*
+    ArrivalSpacing.*
+    CliSubprocess.AbortAfterExitsOneWithAClearErrorAndPartialResults
+    ClosedLoopIntegration.ProducesAllDocumentedMetrics
+    DeadServer.AbortAfterKeepsPartialResults
+    DeadServer.ClosedLoopSlotsBackOffAfterConnectFailures
+    Drain.StuckRequestsAreTruncatedInEveryMode
+    MaxConnections.NeverSentIsConnectionWaitTimeoutWhicheverLimitFires
+    MaxConnections.WaitIsPartOfTtftAndReportedSeparately
+    PoissonRateIntegration.*
+    PreciseTimers.*
+    PrewarmRamp.ThousandsOfStreamsStartWithoutErrors
+    Reconnect.DroppedConnectionsRecoverWithoutAbort
+    Reconnect.ServerThatHangsUpDoesNotCauseAHotLoop
+    RequestTimeout.StallInEveryResponsePhase
+    StaleConnection.IdleCloseIsRetriedOnAFreshConnection
+    WarmupExclusionIntegration.SlowWarmupDoesNotAffectMeasuredStatistics)
+list(JOIN slow_tests ":" slow_filter)
+gtest_discover_tests(
+  tokstress_tests TEST_FILTER "${slow_filter}"
+  TEST_LIST tokstress_slow_tests
+  PROPERTIES LABELS slow)
+gtest_discover_tests(tokstress_tests TEST_FILTER "-${slow_filter}")

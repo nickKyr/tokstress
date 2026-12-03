@@ -22,7 +22,8 @@ Worker::Worker(std::uint16_t worker_id, WorkerSharedState shared,
                std::unique_ptr<workload::WorkloadSource> workload,
                std::unique_ptr<arrival::ArrivalProcess> arrival, net::Endpoint endpoint,
                std::size_t expected_requests, stats::LiveCounters& live_counters,
-               unsigned per_worker_concurrency, unsigned per_worker_max_connections)
+               unsigned per_worker_concurrency, unsigned per_worker_max_connections,
+               std::size_t per_worker_connect_limit, std::shared_ptr<net::AddressBook> addresses)
     : worker_id_(worker_id),
       shared_(shared),
       workload_(std::move(workload)),
@@ -30,7 +31,8 @@ Worker::Worker(std::uint16_t worker_id, WorkerSharedState shared,
       ssl_ctx_(endpoint.use_tls
                    ? std::make_unique<asio::ssl::context>(asio::ssl::context::tls_client)
                    : nullptr),
-      pool_(io_context_.get_executor(), endpoint, ssl_ctx_.get(), per_worker_max_connections),
+      pool_(io_context_.get_executor(), endpoint, ssl_ctx_.get(), per_worker_max_connections,
+            per_worker_connect_limit, std::move(addresses)),
       recorder_(expected_requests),
       live_(live_counters),
       concurrency_(per_worker_concurrency) {
@@ -40,12 +42,12 @@ Worker::Worker(std::uint16_t worker_id, WorkerSharedState shared,
     }
 }
 
-void Worker::prewarm() {
+void Worker::prewarm(std::atomic<std::size_t>& opened) {
     asio::co_spawn(
         io_context_,
-        [this]() -> asio::awaitable<void> {
-            const std::size_t n = std::max<std::size_t>(1, concurrency_);
-            prewarm_error_ = co_await pool_.prewarm(n, shared_.config->connect_timeout);
+        [this, &opened]() -> asio::awaitable<void> {
+            prewarm_error_ =
+                co_await pool_.prewarm(prewarm_target(), shared_.config->connect_timeout, opened);
         },
         asio::detached);
     try {
@@ -63,6 +65,9 @@ void Worker::truncate_in_flight_and_stop() {
         rec->truncated = true;
         if (rec->sent == TimePoint{}) {  // still queueing for a connection
             rec->connection_wait = std::max(tokstress::now() - rec->scheduled, Duration::zero());
+            if (shared_.config->max_connections == 0) {  // the only other queue
+                rec->connect_turn_wait = rec->connection_wait;
+            }
         }
     }
     io_context_.stop();
@@ -89,7 +94,8 @@ void Worker::run(TimePoint t0) {
                 co_await drive_open_loop();
             }
 
-            const auto deadline = tokstress::now() + shared_.config->drain_timeout;
+            // Both modes drain from the planned end, whenever the last request was sent.
+            const auto deadline = deadline_after(stop_time(), shared_.config->drain_timeout);
             while (!in_flight_.empty() && tokstress::now() < deadline) {
                 asio::steady_timer t(io_context_);
                 t.expires_after(kPollInterval);
@@ -114,34 +120,30 @@ asio::awaitable<void> Worker::drive_closed_loop() {
     if (concurrency_ == 0) {
         co_return;
     }
-    auto active = std::make_shared<unsigned>(concurrency_);
-    auto loop = [this, active]() -> asio::awaitable<void> {
-        asio::steady_timer backoff(io_context_);
-        Duration backoff_delay = kMinBackoff;
-        while (tokstress::now() < stop_time() && !shared_.control->aborted()) {
-            const auto seq = shared_.next_seq->fetch_add(1, std::memory_order_relaxed);
-            const auto scheduled = tokstress::now();
-            const ErrorKind result =
-                co_await execute_one_request(seq, scheduled, is_warmup(scheduled));
-            if (result == ErrorKind::ConnectFailed || result == ErrorKind::ConnectTimeout) {
-                // Without this a refused port turns the slot into a hot loop of failures.
-                backoff.expires_at(std::min(tokstress::now() + backoff_delay, stop_time()));
-                co_await backoff.async_wait(asio::as_tuple(asio::use_awaitable));
-                backoff_delay = std::min(backoff_delay * 2, kMaxBackoff);
-            } else {
-                backoff_delay = kMinBackoff;
-            }
-        }
-        --(*active);
-    };
-    for (unsigned i = 0; i + 1 < concurrency_; ++i) {
-        asio::co_spawn(io_context_, loop(), asio::detached);
+    // Not waiting for the slots: what is in flight at the end is drained like in open loop.
+    for (unsigned i = 0; i < concurrency_; ++i) {
+        asio::co_spawn(io_context_, closed_loop_slot(), asio::detached);
     }
-    co_await loop();
-    while (*active > 0) {
-        asio::steady_timer t(io_context_);
-        t.expires_after(kPollInterval);
-        co_await t.async_wait(asio::as_tuple(asio::use_awaitable));
+    asio::steady_timer end(io_context_, stop_time());
+    co_await end.async_wait(asio::as_tuple(asio::use_awaitable));
+}
+
+asio::awaitable<void> Worker::closed_loop_slot() {
+    asio::steady_timer backoff(io_context_);
+    Duration backoff_delay = kMinBackoff;
+    while (tokstress::now() < stop_time() && !shared_.control->aborted()) {
+        const auto seq = shared_.next_seq->fetch_add(1, std::memory_order_relaxed);
+        const auto scheduled = tokstress::now();
+        const ErrorKind result = co_await execute_one_request(seq, scheduled, is_warmup(scheduled));
+        if (is_connect_error(result) || result == ErrorKind::NoResponse) {
+            // Without this a refused port (or one that accepts and hangs up) turns the slot
+            // into a hot loop of failures.
+            backoff.expires_at(std::min(tokstress::now() + backoff_delay, stop_time()));
+            co_await backoff.async_wait(asio::as_tuple(asio::use_awaitable));
+            backoff_delay = std::min(backoff_delay * 2, kMaxBackoff);
+        } else {
+            backoff_delay = kMinBackoff;
+        }
     }
 }
 
@@ -207,12 +209,25 @@ asio::awaitable<void> Worker::execute_one_request_impl(std::uint64_t seq, TimePo
                                    request_usage, http_req);
 
     // Same epoch as RequestRecord::ttft(), so the limit and the metric cannot disagree.
-    const TimePoint ttft_deadline = scheduled + shared_.config->ttft_timeout;
-    const TimePoint first_byte_deadline = scheduled + shared_.config->first_byte_timeout;
+    const TimePoint ttft_deadline = deadline_after(scheduled, shared_.config->ttft_timeout);
+    const TimePoint first_byte_deadline =
+        deadline_after(scheduled, shared_.config->first_byte_timeout);
 
     auto lease = co_await pool_.acquire(std::min(first_byte_deadline, ttft_deadline));
     const auto client = std::move(lease.client);
     rec.connection_wait = lease.waited;
+    // A connection that was already open (pre-warmed or used before) may have been closed by the
+    // server while idle, which only shows when it is used.
+    const bool reused = client && client->is_open();
+    // `connect_timeout` covers waiting for a turn to connect, too.
+    TimePoint connect_deadline = deadline_after(tokstress::now(), shared_.config->connect_timeout);
+    bool may_connect = true;
+    if (client && !reused) {
+        const auto turn = co_await pool_.wait_to_connect(connect_deadline);
+        may_connect = turn.granted;
+        rec.connection_wait += turn.waited;
+        rec.connect_turn_wait = turn.waited;
+    }
     rec.sent = tokstress::now();
     if (!warmup) {
         recorder_.record_schedule_delay(rec.schedule_delay());
@@ -225,10 +240,12 @@ asio::awaitable<void> Worker::execute_one_request_impl(std::uint64_t seq, TimePo
         co_return;
     }
 
-    // A connection that was already open (pre-warmed or used before) may have been closed by the
-    // server while idle, which only shows when it is used.
-    const bool reused = client->is_open();
-    auto connect_err = co_await client->ensure_connected(shared_.config->connect_timeout);
+    std::optional<ErrorKind> connect_err;
+    if (!may_connect) {
+        connect_err = ErrorKind::ConnectTimeout;
+    } else if (!reused) {
+        connect_err = co_await pool_.connect(client, connect_deadline);
+    }
     if (connect_err) {
         rec.error = *connect_err;
         rec.completed = tokstress::now();
@@ -269,6 +286,7 @@ asio::awaitable<void> Worker::execute_one_request_impl(std::uint64_t seq, TimePo
                         itl_gaps.push_back(t - last_token_time);
                     }
                     last_token_time = t;
+                    shared_.control->on_token(t);
                     if (!usage_received) {
                         // Fallback counting; overwritten by the authoritative count if/when a
                         // `usage` event arrives (decision 1, docs/design.md).
@@ -300,8 +318,9 @@ asio::awaitable<void> Worker::execute_one_request_impl(std::uint64_t seq, TimePo
         return terminator_seen || (first_token_seen && !first_token_late());
     };
     const auto deadlines = [&] {
-        return net::SendDeadlines{first_byte_deadline, ttft_deadline,
-                                  tokstress::now() + shared_.config->request_timeout};
+        return net::SendDeadlines{
+            first_byte_deadline, ttft_deadline,
+            deadline_after(tokstress::now(), shared_.config->request_timeout)};
     };
 
     net::HttpOutcome outcome;
@@ -311,7 +330,12 @@ asio::awaitable<void> Worker::execute_one_request_impl(std::uint64_t seq, TimePo
             // Stale keep-alive connection: reconnect (send() closed it) and resend, once. No body
             // byte has been delivered, so `on_body`'s state is still pristine.
             rec.retries = 1;
-            connect_err = co_await client->ensure_connected(shared_.config->connect_timeout);
+            connect_deadline = deadline_after(tokstress::now(), shared_.config->connect_timeout);
+            may_connect = (co_await pool_.wait_to_connect(connect_deadline)).granted;
+            connect_err = std::optional(ErrorKind::ConnectTimeout);
+            if (may_connect) {
+                connect_err = co_await pool_.connect(client, connect_deadline);
+            }
             if (connect_err) {
                 outcome = net::HttpOutcome{};
                 outcome.error = *connect_err;
@@ -360,7 +384,7 @@ asio::awaitable<void> Worker::execute_one_request_impl(std::uint64_t seq, TimePo
 
 void Worker::finish_request(stats::RequestRecord& rec) {
     std::erase(in_flight_, &rec);
-    shared_.control->on_result(rec.error);
+    shared_.control->on_result(rec.error, tokstress::now());
     live_.completed.fetch_add(1, std::memory_order_relaxed);
     if (rec.error != ErrorKind::None) {
         live_.errors.fetch_add(1, std::memory_order_relaxed);

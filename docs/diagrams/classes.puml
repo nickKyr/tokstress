@@ -76,7 +76,9 @@ package engine {
     + run() : RunSummary
   }
   class RunControl <<atomics>> {
-    + on_result(kind : ErrorKind)
+    + start(t0, end)
+    + on_token(now)
+    + on_result(kind : ErrorKind, now)
     + aborted() : bool
   }
   class Worker {
@@ -101,6 +103,8 @@ package net {
   class ConnectionPool {
     + acquire(deadline) : Lease
     + release(client, keep_alive)
+    + wait_to_connect(deadline) : Turn
+    + connect(client, deadline)
     - waiters : FIFO
   }
   interface HttpClient {
@@ -115,6 +119,18 @@ package net {
     + feed(bytes, on_field, on_dispatch)
     + reset()
   }
+  class AddressBook <<shared, mutex>> {
+    + resolve(timeout) : bool
+    + addresses()
+    + on_connected()
+    + on_connect_failed()
+  }
+  Http1Client --> AddressBook
+  class ConnectLimiter {
+    + acquire(deadline) : Turn
+    + release()
+  }
+  ConnectionPool *--> ConnectLimiter
   ConnectionPool o--> "*" HttpClient
   Worker --> SseParser
 }

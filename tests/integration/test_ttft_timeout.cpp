@@ -45,7 +45,7 @@ Outcome run(const mock::MockConfig& mock_cfg, void (*customize)(RunConfig&)) {
     server.start();
     RunConfig cfg = test::config_for(server);
     cfg.concurrency = 4;
-    cfg.max_consecutive_errors = 0;
+    cfg.abort_after = 0s;
     customize(cfg);
     SlowestRequest reporter;
     auto summary = engine::Engine(cfg).run(reporter);

@@ -93,7 +93,7 @@ std::string format_summary(const stats::RunSummary& summary) {
         fmt::format_to(it, "  ({} requests waited for a connection; included in ttft and e2e)\n",
                        summary.connection_waits);
     }
-    if (summary.client_saturated()) {
+    if (summary.sends_late()) {
         fmt::format_to(
             it,
             "WARNING: client saturated: requests were sent {:.2f} ms late (schedule_delay "
@@ -105,6 +105,19 @@ std::string format_summary(const stats::RunSummary& summary) {
                            ? "."
                            : ", or --precise-timers if the client is mostly idle (OS timers can be "
                              "~1 ms late, notably on macOS).");
+    }
+    if (summary.waits_to_connect()) {
+        fmt::format_to(it,
+                       "WARNING: client saturated: requests waited {:.2f} ms for their turn to "
+                       "connect (p50), which is included in the latencies above. Raise "
+                       "--connect-concurrency or lower the load.\n",
+                       tokstress::to_millis(summary.connect_turn_wait.p50));
+    }
+    if (summary.waits_for_free_connection()) {
+        fmt::format_to(it,
+                       "note: requests waited {:.2f} ms (p50) for one of the --max-connections "
+                       "connections, which is included in the latencies above.\n",
+                       tokstress::to_millis(summary.pool_wait.p50));
     }
     return out;
 }

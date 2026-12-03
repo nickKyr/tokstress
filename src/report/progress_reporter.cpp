@@ -14,8 +14,10 @@ std::string format_progress_line(const ProgressSnapshot& snapshot) {
         snapshot.draining ? std::min(snapshot.elapsed_s, snapshot.total_s) : snapshot.elapsed_s;
     std::string line = fmt::format("[{:6.1f}s / {:6.1f}s]", shown_elapsed, snapshot.total_s);
     if (snapshot.draining) {
-        line += fmt::format(" drain {:4.1f}s / {:.1f}s", snapshot.drain_elapsed_s,
-                            snapshot.drain_timeout_s);
+        line += fmt::format(" drain {:4.1f}s", snapshot.drain_elapsed_s);
+        if (snapshot.drain_timeout_s > 0.0) {  // 0 == no limit
+            line += fmt::format(" / {:.1f}s", snapshot.drain_timeout_s);
+        }
     }
     line +=
         fmt::format(" started={:<6} completed={:<6} errors={:<4} tokens={:<8}", snapshot.started,

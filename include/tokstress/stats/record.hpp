@@ -27,8 +27,9 @@ struct RequestRecord {
     TimePoint sent{};         ///< when the request was actually written to the socket
     TimePoint first_byte{};   ///< first byte of the HTTP response (any kind)
     TimePoint first_token{};  ///< first *content* token (reasoning included)
-    Duration connection_wait{};  ///< queued for a free connection (--max-connections)
-    TimePoint completed{};       ///< stream end ([DONE] or connection close after a full response)
+    Duration connection_wait{};    ///< queued for a connection, or for a turn to connect
+    Duration connect_turn_wait{};  ///< the second part of it (--connect-concurrency)
+    TimePoint completed{};  ///< stream end ([DONE] or connection close after a full response)
 
     std::uint32_t prompt_tokens = 0;
     std::uint32_t output_tokens = 0;

@@ -184,8 +184,32 @@ implementation; `ConnectionPool` hands out `HttpClient`s and only its constructi
 
 - `ConnectionPool` - per worker, for the one endpoint, keeps `HttpClient`s alive across requests.
   Pre-warming (on unless `--no-prewarm`; `concurrency/workers` connections per worker) opens and TLS-handshakes
-  connections before `t0` so handshake cost never lands inside a measured TTFT. Each worker stops
-  pre-warming once failed attempts have used up one connect timeout.
+  connections before `t0` so handshake cost never lands inside a measured TTFT. A refused connect is retried with
+  a backoff (5 ms doubling to 100 ms). A worker stops once failures and backoff have used up one
+  connect timeout, or after 3 attempts if no worker has connected at all. Anything short of the
+  target is a warning.
+- `ConnectLimiter` - part of each pool. **Every** connect takes a turn: pre-warm, first use, reconnect
+  and the resend after a stale keep-alive. `--connect-concurrency` turns (default max(8, workers)) over all workers, split evenly and at least 1 each (a
+  warning says so if the user set fewer than workers); per worker, because a shared limiter would need locks and let a
+  stopped worker block the others. FIFO. `--connect-timeout` covers the wait, the connect and the TLS
+  handshake, so an unreachable server is `connect_timeout` also for requests still waiting, and a hung
+  handshake cannot hold a turn for longer. The wait is added to `connection_wait` (except for the
+  resend, which happens after `sent`), so it is not mistaken for schedule delay. Price: at most 8 new
+  connections per round trip by default. Limits: a connect completes before the server accepts it, so the
+  limiter slows the accept queue's growth but cannot bound it. Refused connects are retried during
+  pre-warm only; in a run they are results.
+- Connect errors (`classify_connect_error()`): ECONNREFUSED is `connect_refused` (nothing listens),
+  ECONNRESET is `connect_reset`, anything else `connect_failed`. A full accept queue is ECONNRESET on
+  macOS (measured: every one of 2,356 failures after dropping 500 and 2,000 connections); Linux by
+  default drops the SYN instead, so there it shows as slow connects or `connect_timeout` (not tested).
+- `AddressBook` - the resolved addresses, one per run, shared by all workers. Resolved once before the
+  run, within `--connect-timeout`; connections used to resolve individually, so DNS time counted into
+  TTFT and had no limit. After 3 connect failures in a row it looks the host up again on a background
+  thread, at most once per second; connects never wait for it, and a failed lookup keeps the old
+  addresses. A mutex is enough: it is touched once per connect, never per request on an open
+  connection. System lookups cannot be cancelled, so an overdue one is abandoned (detached thread).
+- For every timeout, and `--abort-after`, 0 means no limit (`deadline_after()`). With
+  `--connect-timeout 0` pre-warm still stops retrying refused connects after 10 s.
 - `--max-connections N` (0 = unlimited, the default) caps open connections over all workers: each
   gets `N/W` (the remainder spread), with fewer workers than `--workers` if N is smaller. A request
   that finds no free connection in its worker's pool waits in FIFO order; a released connection goes
@@ -258,7 +282,7 @@ struct RequestRecord {               // trivially copyable, no heap members
     ErrorKind error;
     std::uint16_t http_status;
     TimePoint scheduled, sent, first_byte, first_token, completed;
-    Duration connection_wait;          // queued for a connection (--max-connections)
+    Duration connection_wait;          // queued for a connection, or to connect
     std::uint8_t retries;
     std::uint32_t prompt_tokens, output_tokens, content_events;
     std::uint32_t prefix_group;
@@ -325,13 +349,21 @@ Dead or failing servers:
 
 - If pre-warm is on and opens no connection on any worker, `run()` throws `StartupError` before the
   run starts; the CLI prints it and exits 1.
-- A closed-loop slot whose request failed to connect backs off 50 ms, doubling to 500 ms, reset by
-  the next request that connects. Open loop never backs off: that would alter the arrival schedule.
-- `RunControl` (shared, atomic) counts consecutive errors across workers. At
-  `--max-consecutive-errors` (0 disables; default 100, or twice the concurrency in closed loop if
-  larger, because one startup burst of refused connects can exceed 100 on a healthy server) it aborts: workers stop issuing, in-flight
-  requests are marked truncated, results so far are reported with `RunSummary::abort_reason`,
-  rates use the time actually measured, and the CLI exits 1.
+- A closed-loop slot whose request failed to connect, or got `no_response`, backs off 50 ms, doubling to 500 ms, reset by
+  the next request that gets further. Open loop never backs off: that would alter the arrival schedule.
+- `RunControl` (shared, atomic) aborts a run whose server is down, in every mode: when no sign of life
+  (a received token or a successful request) has arrived for `--abort-after` (default 10 s, 0
+  disables) and at least 3 requests have failed since the last one, or since the run start (warm-up
+  included). It is checked whenever a request fails, until the planned end: failures while draining
+  cannot abort a run that is already complete. Counting since the last sign of life, not per window,
+  makes it work at any rate (0.1 req/s: 20-30 s); a purely count-based limit cannot, as at 1000 req/s a
+  0.1 s hiccup is 100 failures. Checking on failures only means that a few early failures cannot abort
+  a run that is just waiting for slow first tokens; a dead server keeps failing anyway. Tokens are
+  recorded with relaxed atomics: per token two loads, and at most one write per ms. The clock is
+  therefore exact to 1 ms; the failure count is reset exactly. A server that streams tokens but never
+  completes a request is not aborted.
+- On abort, workers stop issuing, in-flight requests are marked truncated, results so far are
+  reported with `RunSummary::abort_reason`, rates use the time actually measured, and the CLI exits 1.
 
 ### 2.10 `tools/mock_server` - OpenAI-compatible SSE mock
 
@@ -386,7 +418,7 @@ CLI flags + YAML ──> RunConfig ──> Engine
 `t0` (start) -> warm-up `[t0, t0+W)` -> measurement `[t0+W, t0+W+D)` -> drain (at most
 `--drain-timeout`, default 30 s). A record is included in the statistics iff
 `t_start >= t0+W`, `t_start < t0+W+D`, and it completed before the drain deadline. Requests still
-streaming when drain expires are marked `truncated`, excluded from latency statistics and reported
+streaming when the drain deadline (planned end + `--drain-timeout`, in every mode) passes are marked `truncated`, excluded from latency statistics and reported
 as a separate count, so they can never silently improve the percentiles.
 
 ### 3.2 How open-loop timing avoids coordinated omission
@@ -405,7 +437,8 @@ measured. The fix has three parts, and all three are needed:
 3. **Latency measured from the scheduled time.** `t_start = t_scheduled` in open loop, so TTFT and
    E2E include any client-side queueing. `schedule_delay = sent - scheduled - connection_wait` is
    reported separately (p50/p99/max): if its p50 exceeds 1 ms, tokstress prints a *client saturated*
-   warning, because at that point it is measuring itself and the run should be rejected or spread
+   warning (likewise for the p50 wait to connect, unless no request succeeded: queueing for an
+   unreachable server is not the client's doing; waiting under `--max-connections` is only a note), because at that point it is measuring itself and the run should be rejected or spread
    over more workers. Honest self-measurement is the point. A late OS timer looks the same: macOS
    wakes sleeping threads about 1 ms late. `--precise-timers` (off by default) polls for the last
    2 ms before each scheduled send (`run_precise()` in `event_loop.hpp`, shared with the mock),
@@ -495,6 +528,9 @@ Unit tests (`tests/`, GoogleTest, `gtest_discover_tests`), target >= 80 % line c
 - **`HdrHistogram` wrapper** - merge correctness and the documented error bound.
 - **Reporters** - `summary.json` schema, `raw.jsonl` round-trip, CSV header and quoting.
 
+Tests that take about 1.4 s or more carry the ctest label `slow`: the pre-push hook skips them
+(`-LE slow`), CI runs everything.
+
 Integration tests against the in-process mock (`tests/integration/`):
 
 - closed loop, 32 streams, 5 s: prints/returns all percentiles, req/s, tok/s, error rate.
@@ -511,7 +547,10 @@ Integration tests against the in-process mock (`tests/integration/`):
 - connection faults (`test_connection_faults.cpp`): idle-close is retried transparently, a server
   that never answers is retried once and only on reused connections, streams without a terminator
   are `incomplete_stream` (and slow or stalled ones `request_timeout`) and leave no latency samples, a refused port fails at startup, backs off
-  without pre-warm, and trips `--max-consecutive-errors`.
+  without pre-warm.
+- abort (`test_abort.cpp`): a dead server aborts at 0.1/s, 2/s and 1000/s; a 0.5 s outage, long generations,
+  streams that never complete and dropped connections do not. Draining stuck requests in every mode,
+  the connect limiter.
 - open-loop spacing (`test_arrival_spacing.cpp`): constant-rate gaps are 1/rate across workers, never
   two sends close together; Poisson has no start burst.
 - `--max-connections` (`test_max_connections.cpp`): the cap holds, waits count from the planned send

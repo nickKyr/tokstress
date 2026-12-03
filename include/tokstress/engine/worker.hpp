@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <asio.hpp>
 #include <asio/ssl.hpp>
 #include <atomic>
@@ -23,7 +24,7 @@ struct WorkerSharedState {
     const RunConfig* config = nullptr;
     const backend::BackendAdapter* backend = nullptr;
     std::atomic<std::uint64_t>* next_seq = nullptr;
-    RunControl* control = nullptr;  ///< consecutive-error limit
+    RunControl* control = nullptr;  ///< abort switch
 };
 
 /// One shared-nothing worker: one `io_context`, one thread, its own connection pool, workload
@@ -35,14 +36,22 @@ public:
            std::unique_ptr<workload::WorkloadSource> workload,
            std::unique_ptr<arrival::ArrivalProcess> arrival, net::Endpoint endpoint,
            std::size_t expected_requests, stats::LiveCounters& live_counters,
-           unsigned per_worker_concurrency, unsigned per_worker_max_connections);
+           unsigned per_worker_concurrency, unsigned per_worker_max_connections,
+           std::size_t per_worker_connect_limit, std::shared_ptr<net::AddressBook> addresses);
 
     /// Opens this worker's connections; blocks until done. Must return before `run()` is called.
-    void prewarm();
+    /// `opened` counts the connections opened by all workers.
+    void prewarm(std::atomic<std::size_t>& opened);
     /// Runs the worker's io_context to completion; call from a dedicated thread. `t0` is the run
     /// start, common across all workers.
     void run(TimePoint t0);
 
+    /// Connections `prewarm()` aims for.
+    [[nodiscard]] std::size_t prewarm_target() const noexcept {
+        const std::size_t n = std::max(1U, concurrency_);
+        const std::size_t cap = pool_.max_connections();
+        return cap == 0 ? n : std::min(n, cap);
+    }
     [[nodiscard]] std::size_t open_connections() const noexcept { return pool_.open_connections(); }
     [[nodiscard]] std::optional<ErrorKind> prewarm_error() const noexcept { return prewarm_error_; }
 
@@ -50,6 +59,7 @@ public:
 
 private:
     asio::awaitable<void> drive_closed_loop();
+    asio::awaitable<void> closed_loop_slot();
     asio::awaitable<void> drive_open_loop();
     asio::awaitable<void> watch_for_abort();
     void truncate_in_flight_and_stop();

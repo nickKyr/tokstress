@@ -24,9 +24,9 @@ Results go to `results/`; do not commit them.
 | 2 | Open loop, healthy rate | no errors; `retries` may be non-zero, because the server closes idle connections after about 5 s |
 | 3 | Open loop, overload | completes; latency grows, or `ttft_timeout` / `first_byte_timeout`; never `mid_stream_disconnect` |
 | 4 | Goodput | a goodput percentage instead of `n/a` |
-| 5 | Wrong port | with pre-warm: exits 1 at once with `cannot connect`; without: aborts after 100 consecutive `connect_failed` |
-| 6 | Timeouts | all `ttft_timeout`, then mostly `request_timeout` (short answers may finish in time); aborts after 100 in a row are fine |
-| 7 | Server killed mid-run | `incomplete_stream`, `mid_stream_disconnect` or `no_response`, possibly `http_error` 503, then `connect_failed` and an abort; partial results written |
+| 5 | Wrong port | with pre-warm: exits 1 at once with `cannot connect`; without: aborts after about 10 s of `connect_refused` |
+| 6 | Timeouts | all `ttft_timeout`, then mostly `request_timeout` (short answers may finish in time); an abort after 10 s is fine |
+| 7 | Server killed mid-run | `incomplete_stream`, `mid_stream_disconnect` or `no_response`, possibly `http_error` 503, then `connect_refused` and an abort; partial results written |
 | 8 | Server restarted mid-run | errors during the outage, successes before and after; no abort |
 
 ### 1. Smoke and concurrency
@@ -67,7 +67,7 @@ run --url http://localhost:9999/v1 --concurrency 2 --duration 60s --no-prewarm \
     --output-dir results/err-port2
 ```
 
-The second run needs about 25 s to reach 100 errors, because slots back off after each failure.
+The second run aborts after the default `--abort-after` of 10 s.
 
 ### 6. Timeouts
 
@@ -87,9 +87,9 @@ run --url "$URL" --concurrency 4 --duration 60s --output-dir results/err-kill
 ### 8. Server restarted mid-run
 
 Start this, stop `llama-server` after about 20 s and restart it about 10 s later.
-`--max-consecutive-errors 0` disables the abort, so the run survives the outage:
+`--abort-after 0` disables the abort, so the run survives an outage longer than 10 s:
 
 ```bash
-run --url "$URL" --concurrency 4 --duration 90s --max-consecutive-errors 0 \
+run --url "$URL" --concurrency 4 --duration 90s --abort-after 0 \
     --output-dir results/err-restart
 ```

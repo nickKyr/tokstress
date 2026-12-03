@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include "tokstress/net/http1_client.hpp"
 #include "tokstress/net/http_request.hpp"
 
 using namespace tokstress::net;
@@ -51,4 +52,26 @@ TEST(HttpRequest, ClearResetsTargetHeadersAndBody) {
     EXPECT_TRUE(req.target.empty());
     EXPECT_TRUE(req.headers.empty());
     EXPECT_TRUE(req.body.empty());
+}
+
+TEST(ClassifyConnectError, SeparatesRefusedAndReset) {
+    using tokstress::ErrorKind;
+    using tokstress::net::classify_connect_error;
+    EXPECT_EQ(classify_connect_error(asio::error::connection_refused), ErrorKind::ConnectRefused);
+    EXPECT_EQ(classify_connect_error(asio::error::connection_reset), ErrorKind::ConnectReset);
+    EXPECT_EQ(classify_connect_error(asio::error::host_unreachable), ErrorKind::ConnectFailed);
+    EXPECT_EQ(classify_connect_error(asio::error::no_descriptors), ErrorKind::ConnectFailed);
+    EXPECT_EQ(to_string(ErrorKind::ConnectRefused), "connect_refused");
+    EXPECT_EQ(to_string(ErrorKind::ConnectReset), "connect_reset");
+}
+
+TEST(ClassifyConnectError, IsConnectError) {
+    using tokstress::ErrorKind;
+    for (const auto kind : {ErrorKind::ConnectRefused, ErrorKind::ConnectReset,
+                            ErrorKind::ConnectFailed, ErrorKind::ConnectTimeout}) {
+        EXPECT_TRUE(is_connect_error(kind));
+    }
+    EXPECT_FALSE(is_connect_error(ErrorKind::None));
+    EXPECT_FALSE(is_connect_error(ErrorKind::NoResponse));
+    EXPECT_FALSE(is_connect_error(ErrorKind::ConnectionWaitTimeout));
 }

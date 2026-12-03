@@ -94,8 +94,11 @@ MockServer::~MockServer() {
 
 void MockServer::start(unsigned short port) {
     start_time_ = tokstress::now();
-    acceptor_ = std::make_unique<asio::ip::tcp::acceptor>(
-        io_context_, asio::ip::tcp::endpoint(asio::ip::address_v4::loopback(), port));
+    const asio::ip::tcp::endpoint endpoint(asio::ip::address_v4::loopback(), port);
+    acceptor_ = std::make_unique<asio::ip::tcp::acceptor>(io_context_, endpoint.protocol());
+    acceptor_->set_option(asio::ip::tcp::acceptor::reuse_address(true));
+    acceptor_->bind(endpoint);
+    acceptor_->listen(default_config_.listen_backlog);
     port_ = acceptor_->local_endpoint().port();
     asio::co_spawn(io_context_, accept_loop(), asio::detached);
     thread_ = std::thread([this] {
@@ -113,6 +116,16 @@ void MockServer::stop() {
     }
     io_context_.stop();
     thread_.join();
+}
+
+void MockServer::drop_connections() {
+    asio::post(io_context_, [this] {
+        for (auto* socket : open_sockets_) {
+            asio::error_code ec;
+            socket->set_option(asio::socket_base::linger(true, 0), ec);  // reset, not FIN
+            socket->close(ec);
+        }
+    });
 }
 
 std::string MockServer::base_url() const {
@@ -182,7 +195,16 @@ asio::awaitable<void> MockServer::accept_loop() {
             auto [ec, socket] =
                 co_await acceptor_->async_accept(asio::as_tuple(asio::use_awaitable));
             if (ec) {
-                co_return;  // acceptor closed (server stopping)
+                if (ec == asio::error::operation_aborted || !acceptor_->is_open()) {
+                    co_return;  // server stopping
+                }
+                // Transient, so never stop accepting over it. A connection that died in the queue
+                // (EINVAL on macOS) is consumed by the failed accept; running out of descriptors is
+                // not, and must not spin.
+                if (ec == asio::error::no_descriptors) {
+                    co_await delay(io_context_.get_executor(), std::chrono::milliseconds(1));
+                }
+                continue;
             }
             asio::error_code nodelay_ec;
             socket.set_option(asio::ip::tcp::no_delay(true), nodelay_ec);
@@ -194,13 +216,26 @@ asio::awaitable<void> MockServer::accept_loop() {
 }
 
 asio::awaitable<void> MockServer::serve_connection(asio::ip::tcp::socket socket) {
-    peak_connections_ = std::max(peak_connections_.load(), ++open_connections_);
+    // Unregisters even if the coroutine is destroyed while suspended (server shutdown).
+    struct Registration {
+        std::set<asio::ip::tcp::socket*>& set;
+        asio::ip::tcp::socket* socket;
+        Registration(std::set<asio::ip::tcp::socket*>& s, asio::ip::tcp::socket* p)
+            : set(s), socket(p) {
+            set.insert(socket);
+        }
+        ~Registration() { set.erase(socket); }
+        Registration(const Registration&) = delete;
+        Registration& operator=(const Registration&) = delete;
+    };
+    const Registration registration(open_sockets_, &socket);
+    accepted_connections_.fetch_add(1);
+    peak_connections_ = std::max(peak_connections_.load(), open_sockets_.size());
     try {
         co_await serve_connection_impl(socket);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "tokstress mock: serve_connection exception: %s\n", e.what());
     }
-    --open_connections_;
 }
 
 asio::awaitable<void> MockServer::serve_connection_impl(asio::ip::tcp::socket& socket) {
