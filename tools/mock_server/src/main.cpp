@@ -27,10 +27,15 @@ int main(int argc, char** argv) {
     std::int64_t idle_timeout_ms = 0;
     std::uint32_t end_stream_after_tokens = 0;
     bool no_usage = false;
+    std::int64_t ttft_jitter_ms = 0;
+    std::int64_t spin_us = 2000;
 
     app.add_option("--port", port, "TCP port to listen on (0 = pick an ephemeral port)");
     app.add_option("--ttft-ms", ttft_ms, "delay before the first content token");
     app.add_option("--itl-ms", itl_ms, "delay between subsequent content tokens");
+    app.add_option("--ttft-jitter-ms", ttft_jitter_ms, "uniform +/- jitter on --ttft-ms");
+    app.add_option("--spin-us", spin_us,
+                   "poll this long before each token deadline for precision (0 = sleep only)");
     app.add_option("--output-tokens", output_tokens, "content tokens to stream per response");
     app.add_option("--error-status", error_status, "inject this HTTP status (0 = never)");
     app.add_option("--error-probability", error_probability,
@@ -54,6 +59,8 @@ int main(int argc, char** argv) {
     cfg.error_probability = error_probability;
     cfg.disconnect_after_tokens = disconnect_after_tokens;
     cfg.stall = stall;
+    cfg.ttft_jitter = std::chrono::milliseconds(ttft_jitter_ms);
+    cfg.spin = std::chrono::microseconds(spin_us);
     cfg.idle_timeout = std::chrono::milliseconds(idle_timeout_ms);
     cfg.end_stream_after_tokens = end_stream_after_tokens;
     cfg.include_usage = !no_usage;
@@ -63,6 +70,7 @@ int main(int argc, char** argv) {
     std::cout << "tokstress-mock-server listening on " << server.base_url() << std::endl;
     std::cout << "  POST " << server.base_url() << "/v1/chat/completions" << std::endl;
     std::cout << "  GET  " << server.base_url() << "/__stats" << std::endl;
+    std::cout << "  GET  " << server.base_url() << "/__send_delay" << std::endl;
     std::cout << "Press Ctrl+C to stop." << std::endl;
 
     // The server's own io_context runs on its internal thread (MockServer::start); block the

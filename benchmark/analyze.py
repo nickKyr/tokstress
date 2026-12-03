@@ -1,163 +1,195 @@
 #!/usr/bin/env python3
-"""Turn raw benchmark results into speedup / efficiency tables and a plot.
+"""Turn raw Google Benchmark JSON into benchmark/results/overhead.md.
 
-Reads either
-  * Google Benchmark JSON (C++): each benchmark sets counters "n" and "threads", or
-  * a JSON list of {"name", "n", "workers", "seconds"} records (Python harness).
-
-For every (benchmark, n) group:
-  speedup     S(p) = T(1) / T(p)
-  efficiency  E(p) = S(p) / p
-Writes <out>/speedup.md and, if matplotlib is installed, <out>/speedup.png.
+End-to-end rows (those with the counter "ttft_overhead_ms_p50") are judged against the accuracy
+criterion; all other rows with counters "n" and "threads" are listed as micro-benchmark times.
+With repetitions, values are medians and the spread is min-max (or +/- standard deviation if only
+aggregates were recorded).
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import statistics
 from collections import defaultdict
 from pathlib import Path
 
-UNIT_TO_SECONDS = {"ns": 1e-9, "us": 1e-6, "ms": 1e-3, "s": 1.0}
+UNIT_TO_MS = {"ns": 1e-6, "us": 1e-3, "ms": 1.0, "s": 1e3}
+MAX_OVERHEAD_MS = 1.0
+MAX_MOCK_DELAY_MS = 0.2
+# The acceptance loads (docs/problem_statement.md) and their req/s limit; others are trends.
+CRITERION = {("BM_E2eOverhead", 100): None, ("BM_E2eOverheadPaced", 2000): 3000.0}
+
+Key = tuple[str, int, int]
 
 
-def load(path: Path) -> list[dict[str, float | str]]:
-    data = json.loads(path.read_text())
-    if isinstance(data, list):  # Python harness
-        return [
-            {
-                "name": r["name"],
-                "n": int(r["n"]),
-                "workers": int(r["workers"]),
-                "seconds": float(r["seconds"]),
-            }
-            for r in data
-        ]
+class Group:
+    """All repetitions of one (benchmark, n, threads) combination."""
 
-    # Google Benchmark: use the median aggregate when repetitions were run
-    rows = data["benchmarks"]
-    has_aggregates = any(r.get("run_type") == "aggregate" for r in rows)
-    out = []
-    for r in rows:
-        if has_aggregates and r.get("aggregate_name") != "median":
+    def __init__(self) -> None:
+        self.runs: list[dict] = []
+        self.aggregates: dict[str, dict] = {}
+        self.failed = 0
+
+    def value(self, field: str) -> float:
+        if self.runs:
+            return statistics.median(r[field] for r in self.runs)
+        return self.aggregates["median"][field]
+
+    def spread(self, field: str) -> str:
+        if len(self.runs) > 1:
+            values = [r[field] for r in self.runs]
+            return f" [{min(values):.3f}, {max(values):.3f}]"
+        if not self.runs and "stddev" in self.aggregates:
+            return f" +/- {self.aggregates['stddev'][field]:.3f}"
+        return ""
+
+    def total_errors(self) -> float:
+        # A single failing repetition makes the result invalid, so never hide it in a median.
+        if self.runs:
+            return max(r["errors"] for r in self.runs)
+        mean = self.aggregates.get("mean", self.aggregates["median"])
+        return max(mean["errors"], self.aggregates["median"]["errors"])
+
+    @property
+    def is_e2e(self) -> bool:
+        row = self.runs[0] if self.runs else self.aggregates["median"]
+        return "ttft_overhead_ms_p50" in row
+
+
+def load(path: Path) -> dict[Key, Group]:
+    groups: dict[Key, Group] = defaultdict(Group)
+    keys: dict[
+        str, Key
+    ] = {}  # stddev rows carry stddev(n) == 0, so key by run_name instead
+    rows = json.loads(path.read_text())["benchmarks"]
+    for row in rows:
+        if "threads" not in row or "n" not in row:
             continue
-        if "threads" not in r or "n" not in r:
-            continue  # benchmark does not follow the n/threads convention
-        out.append(
-            {
-                "name": r.get("run_name", r["name"]).split("/")[0],
-                "n": int(r["n"]),
-                "workers": int(r["threads"]),
-                "seconds": float(r["real_time"])
-                * UNIT_TO_SECONDS[r.get("time_unit", "ns")],
-            }
-        )
-    return out
+        if row.get("aggregate_name") in (None, "median"):
+            name = row.get("run_name", row["name"])
+            keys[name] = (name.split("/")[0], int(row["n"]), int(row["threads"]))
+    for row in rows:
+        name = row.get("run_name", row["name"])
+        if row.get("error_occurred"):
+            parts = name.split("/")
+            groups[keys.get(name, (parts[0], int(parts[1]), int(parts[2])))].failed += 1
+            continue
+        key = keys.get(name)
+        if key is None:
+            continue
+        row = {
+            **row,
+            "time_ms": row["real_time"] * UNIT_TO_MS[row.get("time_unit", "ns")],
+        }
+        if row.get("run_type") == "aggregate":
+            groups[key].aggregates[row["aggregate_name"]] = row
+        else:
+            groups[key].runs.append(row)
+    return dict(groups)
 
 
-def analyze(
-    records: list[dict[str, float | str]],
-) -> dict[tuple[str, int], list[dict[str, float]]]:
-    groups: dict[tuple[str, int], list[dict[str, float | str]]] = defaultdict(list)
-    for r in records:
-        groups[(str(r["name"]), int(r["n"]))].append(r)
-
-    result = {}
-    for key, rows in sorted(groups.items()):
-        rows = sorted(rows, key=lambda r: int(r["workers"]))
-        base = next((r for r in rows if int(r["workers"]) == 1), rows[0])
-        t1 = float(base["seconds"]) * int(
-            base["workers"]
-        )  # if no p=1 run, assume linear
-        result[key] = [
-            {
-                "workers": int(r["workers"]),
-                "seconds": float(r["seconds"]),
-                "speedup": t1 / float(r["seconds"]),
-                "efficiency": t1 / float(r["seconds"]) / int(r["workers"]),
-            }
-            for r in rows
-        ]
-    return result
+def verdict(key: Key, group: Group) -> str:
+    name, n, _ = key
+    if (name, n) not in CRITERION:
+        return "trend"
+    if group.failed:
+        return "invalid (failed runs)"
+    limit = CRITERION[(name, n)]
+    if group.value("mock_send_delay_ms_p50") > MAX_MOCK_DELAY_MS:
+        return "invalid (mock late)"
+    if group.total_errors() > 0:
+        return "invalid (errors)"
+    if limit is not None and group.value("req_per_s") > limit:
+        return "invalid (rate above limit)"
+    overheads = (
+        group.value("ttft_overhead_ms_p50"),
+        group.value("tpot_overhead_ms_p50"),
+    )
+    return "met" if max(map(abs, overheads)) <= MAX_OVERHEAD_MS else "missed"
 
 
-def write_markdown(
-    result: dict[tuple[str, int], list[dict[str, float]]], path: Path
-) -> None:
-    lines = [
-        "# Benchmark results",
-        "",
-        "Speedup S(p) = T(1)/T(p); efficiency E(p) = S(p)/p.",
-        "",
-    ]
-    for (name, n), rows in result.items():
+def render(groups: dict[Key, Group]) -> str:
+    lines = ["# Benchmark results", ""]
+    measured = {
+        k: g for k, g in sorted(groups.items()) if g.runs or "median" in g.aggregates
+    }
+    e2e = {k: g for k, g in measured.items() if g.is_e2e}
+    micro = {k: g for k, g in measured.items() if not g.is_e2e}
+    if e2e:
+        reps = max(len(g.runs) for g in e2e.values())
         lines += [
-            f"## {name} (n = {n:,})",
+            "## End-to-end overhead",
             "",
-            "| workers | time [ms] | speedup | efficiency |",
-            "|--------:|----------:|--------:|-----------:|",
+            "Measured minus configured TTFT/TPOT (p50, ms) against the in-process mock. *Mock delay* "
+            "is how late the mock itself sent first tokens (p50, ms).",
+            f"Criterion: both overheads within {MAX_OVERHEAD_MS:g} ms; a run is valid only with a mock "
+            f"delay of at most {MAX_MOCK_DELAY_MS:g} ms and no errors.",
+            "",
         ]
-        for r in rows:
+        if reps > 1:
+            lines += [
+                f"Median [min, max] of {reps} repetitions; errors are the worst one.",
+                "",
+            ]
+        lines += [
+            "| load | streams | workers | TTFT overhead | TPOT overhead | mock delay | req/s "
+            "| errors | criterion |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---|",
+        ]
+        for key, g in e2e.items():
+            name, n, threads = key
+            cells = [
+                f"{g.value(f):.3f}{g.spread(f)}"
+                for f in (
+                    "ttft_overhead_ms_p50",
+                    "tpot_overhead_ms_p50",
+                    "mock_send_delay_ms_p50",
+                )
+            ]
             lines.append(
-                f"| {r['workers']:d} | {r['seconds'] * 1e3:.3f} | "
-                f"{r['speedup']:.2f}x | {r['efficiency']:.0%} |"
+                f"| {name} | {n:,} | {threads} | {' | '.join(cells)} | {g.value('req_per_s'):,.0f} "
+                f"| {g.total_errors():.0f} | {verdict(key, g)} |"
             )
         lines.append("")
-    path.write_text("\n".join(lines))
-
-
-def write_plot(
-    result: dict[tuple[str, int], list[dict[str, float]]], path: Path
-) -> bool:
-    try:
-        import matplotlib
-
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
-    except ImportError:
-        return False
-
-    fig, (ax_s, ax_e) = plt.subplots(1, 2, figsize=(11, 4))
-    max_p = 1
-    for (name, n), rows in result.items():
-        p = [r["workers"] for r in rows]
-        max_p = max(max_p, *p)
-        label = f"{name} (n={n:,})"
-        ax_s.plot(p, [r["speedup"] for r in rows], marker="o", label=label)
-        ax_e.plot(p, [r["efficiency"] for r in rows], marker="o", label=label)
-    ax_s.plot([1, max_p], [1, max_p], "k:", lw=1, label="ideal")
-    ax_e.axhline(1.0, color="k", ls=":", lw=1)
-    ax_s.set(xlabel="workers p", ylabel="speedup S(p)", title="Speedup")
-    ax_e.set(
-        xlabel="workers p", ylabel="efficiency E(p)", title="Efficiency", ylim=(0, 1.1)
-    )
-    for ax in (ax_s, ax_e):
-        ax.set_xscale("log", base=2)
-        ax.grid(alpha=0.3)
-    ax_s.legend(fontsize=8)
-    fig.tight_layout()
-    fig.savefig(path, dpi=150)
-    return True
+    failed = {k: g for k, g in sorted(groups.items()) if g.failed}
+    if failed:
+        lines += ["**Failed runs** (not in the tables):", ""]
+        lines += [
+            f"- {n} (n = {size:,}, {t} threads): {g.failed}"
+            for (n, size, t), g in failed.items()
+        ]
+        lines.append("")
+    if micro:
+        lines += [
+            "## Micro-benchmarks",
+            "",
+            "Every thread processes the full n: equal times across threads mean perfect scaling.",
+            "",
+            "| benchmark | n | threads | time [ms] |",
+            "|---|---:|---:|---:|",
+        ]
+        for (name, n, threads), g in micro.items():
+            lines.append(f"| {name} | {n:,} | {threads} | {g.value('time_ms'):.3f} |")
+        lines.append("")
+    return "\n".join(lines)
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    ap.add_argument("raw", type=Path, help="raw benchmark JSON")
+    ap.add_argument("raw", type=Path, help="raw Google Benchmark JSON")
     ap.add_argument("--out", type=Path, default=Path("benchmark/results"))
     a = ap.parse_args()
 
-    result = analyze(load(a.raw))
-    if not result:
-        raise SystemExit("No benchmark rows with n/workers information found.")
+    groups = load(a.raw)
+    if not groups:
+        raise SystemExit("No benchmark rows with n/threads counters found.")
     a.out.mkdir(parents=True, exist_ok=True)
-    write_markdown(result, a.out / "speedup.md")
-    plotted = write_plot(result, a.out / "speedup.png")
-    print(
-        f"wrote {a.out / 'speedup.md'}"
-        + (f" and {a.out / 'speedup.png'}" if plotted else "")
-    )
+    (a.out / "overhead.md").write_text(render(groups))
+    print(f"wrote {a.out / 'overhead.md'}")
 
 
 if __name__ == "__main__":

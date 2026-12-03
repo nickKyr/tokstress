@@ -9,6 +9,9 @@ namespace tokstress::report {
 
 namespace {
 
+/// Bump whenever a field is added, renamed, removed or changes meaning. Files without it are 1.
+constexpr int kSchemaVersion = 2;
+
 nlohmann::json percentiles_json(const stats::Percentiles& p) {
     if (p.count == 0) {
         return {{"mean_ms", nullptr}, {"p50_ms", nullptr}, {"p90_ms", nullptr},
@@ -39,6 +42,7 @@ void JsonSummaryReporter::on_finish(const stats::RunSummary& summary,
     };
 
     const nlohmann::json doc = {
+        {"schema_version", kSchemaVersion},
         {"total_requests", summary.total_requests},
         {"succeeded", summary.succeeded},
         {"truncated", summary.truncated},
@@ -46,6 +50,8 @@ void JsonSummaryReporter::on_finish(const stats::RunSummary& summary,
         {"error_rate", summary.error_rate()},
         {"errors_by_kind", errors},
         {"http_errors_by_status", http_errors},
+        {"precise_timers", summary.precise_timers},
+        {"client_saturated", summary.client_saturated()},
         {"retries", summary.retries},
         {"abort_reason",
          summary.abort_reason ? nlohmann::json(*summary.abort_reason) : nlohmann::json(nullptr)},
@@ -69,6 +75,8 @@ void JsonSummaryReporter::on_finish(const stats::RunSummary& summary,
         {"itl", percentiles_json(summary.itl)},
         {"e2e", percentiles_json(summary.e2e)},
         {"schedule_delay", percentiles_json(summary.schedule_delay)},
+        {"connection_wait", percentiles_json(summary.connection_wait)},
+        {"connection_waits", summary.connection_waits},
     };
 
     std::filesystem::create_directories(output_dir_);

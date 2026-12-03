@@ -41,6 +41,7 @@ RunSummary Aggregator::aggregate(std::span<const RequestRecord> records, const H
     Histogram ttft_hist;
     Histogram tpot_hist;
     Histogram e2e_hist;
+    Histogram wait_hist;
     std::uint64_t meeting_slo = 0;
     std::uint64_t prompt_reported = 0;  ///< succeeded requests whose `usage` gave a prompt size
     std::uint64_t max_known = 0;        ///< succeeded requests with a known `max_tokens` cap
@@ -55,6 +56,10 @@ RunSummary Aggregator::aggregate(std::span<const RequestRecord> records, const H
         }
         summary.total_requests++;
         summary.retries += rec.retries;
+        wait_hist.record(rec.connection_wait.count());
+        if (rec.connection_wait > Duration::zero()) {
+            summary.connection_waits++;
+        }
         if (rec.truncated) {
             summary.truncated++;
         }
@@ -109,6 +114,7 @@ RunSummary Aggregator::aggregate(std::span<const RequestRecord> records, const H
     summary.tpot = percentiles_from(tpot_hist);
     summary.e2e = percentiles_from(e2e_hist);
     summary.itl = percentiles_from(itl);
+    summary.connection_wait = percentiles_from(wait_hist);
     summary.schedule_delay = percentiles_from(schedule_delay);
 
     const double window_s = std::chrono::duration<double>(measurement_window).count();

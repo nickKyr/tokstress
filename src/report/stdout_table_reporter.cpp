@@ -11,11 +11,11 @@ namespace {
 
 void append_metric_row(std::string& out, std::string_view name, const stats::Percentiles& p) {
     if (p.count == 0) {
-        fmt::format_to(std::back_inserter(out), "  {:<14} n/a  (n=0)\n", name);
+        fmt::format_to(std::back_inserter(out), "  {:<15} n/a  (n=0)\n", name);
         return;
     }
     fmt::format_to(std::back_inserter(out),
-                   "  {:<14} mean={:>8.2f}ms  p50={:>8.2f}ms  p90={:>8.2f}ms  p99={:>8.2f}ms  "
+                   "  {:<15} mean={:>8.2f}ms  p50={:>8.2f}ms  p90={:>8.2f}ms  p99={:>8.2f}ms  "
                    "max={:>8.2f}ms  (n={})\n",
                    name, tokstress::to_millis(p.mean), tokstress::to_millis(p.p50),
                    tokstress::to_millis(p.p90), tokstress::to_millis(p.p99),
@@ -88,6 +88,24 @@ std::string format_summary(const stats::RunSummary& summary) {
     append_metric_row(out, "itl", summary.itl);
     append_metric_row(out, "e2e", summary.e2e);
     append_metric_row(out, "schedule_delay", summary.schedule_delay);
+    if (summary.connection_waits > 0) {
+        append_metric_row(out, "connection_wait", summary.connection_wait);
+        fmt::format_to(it, "  ({} requests waited for a connection; included in ttft and e2e)\n",
+                       summary.connection_waits);
+    }
+    if (summary.client_saturated()) {
+        fmt::format_to(
+            it,
+            "WARNING: client saturated: requests were sent {:.2f} ms late (schedule_delay "
+            "p50), which is included in the latencies above. Use more --workers or a lower "
+            "--rate",
+            tokstress::to_millis(summary.schedule_delay.p50));
+        fmt::format_to(it, "{}\n",
+                       summary.precise_timers
+                           ? "."
+                           : ", or --precise-timers if the client is mostly idle (OS timers can be "
+                             "~1 ms late, notably on macOS).");
+    }
     return out;
 }
 

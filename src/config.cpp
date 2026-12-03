@@ -101,6 +101,9 @@ const std::set<std::string>& known_top_level_keys() {
                                                "workers",
                                                "seed",
                                                "prewarm_connections",
+                                               "precise_timers",
+                                               "max_connections",
+                                               "pin_threads",
                                                "max_consecutive_errors",
                                                "workload",
                                                "input_tokens",
@@ -297,6 +300,15 @@ std::optional<std::string> load_yaml_config(const std::string& path, RunConfig& 
         }
         if (const auto v = root["prewarm_connections"]; v) {
             cfg.prewarm_connections = v.as<bool>();
+        }
+        if (const auto v = root["max_connections"]; v) {
+            cfg.max_connections = v.as<unsigned>();
+        }
+        if (const auto v = root["pin_threads"]; v) {
+            cfg.pin_threads = v.as<bool>();
+        }
+        if (const auto v = root["precise_timers"]; v) {
+            cfg.precise_timers = v.as<bool>();
         }
         if (const auto v = root["max_consecutive_errors"]; v) {
             cfg.max_consecutive_errors = v.as<std::uint64_t>();

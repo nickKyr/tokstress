@@ -59,7 +59,7 @@ Plus, in `--output-dir` (default `results/`):
 
 | file | contents |
 |---|---|
-| `summary.json` | the same numbers as the stdout table, as JSON |
+| `summary.json` | the same numbers as the stdout table, as JSON; `schema_version` (currently 2) changes whenever the layout does |
 | `raw.jsonl` | one JSON object per request (including warm-up/truncated ones, flagged - not omitted), with `max_output_tokens`, `finish_reason` and `retries` |
 | `report.csv` | the same per-request data as `raw.jsonl`, for spreadsheets |
 
@@ -71,12 +71,13 @@ Plus, in `--output-dir` (default `results/`):
 | **TPOT** | mean time per output token after the first: `(completion - first_token) / (output_tokens - 1)` |
 | **ITL** | inter-token latency: every individual gap between consecutive content tokens, as defined for TTFT (more samples than TTFT/TPOT/E2E - one per token, not one per request) |
 | **E2E** | total time from scheduled/sent to the final `[DONE]` |
-| **schedule_delay** | `sent - scheduled`; always ~0 in closed loop. In open loop, this is the client-health signal: if its p50 is above ~1ms, the client itself is saturated and the run's other numbers are no longer trustworthy - rerun with more `--workers` or lower `--rate` |
+| **connection_wait** | time a request queued for a free connection under `--max-connections`; part of its TTFT and E2E, since both run from the planned send time. Percentiles are over all measured requests; the row appears only if any request waited. Because the TTFT limits run from the planned time too, an overloaded queue fails requests as `connection_wait_timeout`, or as `ttft_timeout` if a connection came free too late: check this row before blaming the server |
+| **schedule_delay** | `sent - scheduled - connection_wait`; always ~0 in closed loop. In open loop, this is the client-health signal: if its p50 is above ~1ms, the client itself is saturated and the run's other numbers are no longer trustworthy - tokstress prints a *client saturated* warning; rerun with more `--workers`, a lower `--rate`, or `--precise-timers` (see [Timer precision](#timer-precision)) |
 | **req/s, tok/s** | **successful** requests and their tokens over the measurement window (warm-up excluded); `attempted` counts every measured request; `tok/s` is marked "(est.)" if any request fell back to counting SSE delta events because the server never sent `usage` |
 | **tokens/request** | means over succeeded requests: prompt tokens (from `usage`; `n/a` if the server never sent it), output tokens, and the `max_tokens` cap requested. An output mean well below the cap means the model is stopping early, which changes how TPOT and tok/s should be read |
 | **finish** | succeeded requests by why they ended: *hit length limit* (`finish_reason: length`) vs *stopped early* (`stop`: EOS or a stop sequence). When the server sends no `finish_reason`, it is inferred from `usage` counts (`output >= max_tokens` is length); `other`/`unknown` are shown only when non-zero |
 | **goodput** | share of *measured* requests that both succeeded and met every configured `--slo-*` threshold; `n/a (no SLOs set)` without any `--slo-*` flag (`null` in `summary.json`) |
-| **error rate** | share of measured requests that errored, broken down by kind: `connect_failed`, `connect_timeout`, `first_byte_timeout` (no response byte within `--first-byte-timeout`), `ttft_timeout` (no first content token within `--ttft-timeout`), `request_timeout` (tokstress gave up: response not complete within `--request-timeout`, measured over the whole request), `http_error` (with counts per status code), `no_response` (closed before any response byte), `mid_stream_disconnect` (the *server* closed after at least one byte), `incomplete_stream` (ended without `[DONE]` or `finish_reason`), `malformed_response`, `missing_usage`, `cancelled`. Failed requests contribute no TTFT/TPOT/ITL/E2E samples; a latency row with no samples prints `n/a` (`null` in `summary.json`) |
+| **error rate** | share of measured requests that errored, broken down by kind: `connect_failed`, `connect_timeout`, `connection_wait_timeout` (never sent: a deadline passed while it was still queueing for a connection or connecting; the other timeouts are only for requests that were sent), `first_byte_timeout` (no response byte within `--first-byte-timeout`), `ttft_timeout` (no first content token within `--ttft-timeout`), `request_timeout` (tokstress gave up: response not complete within `--request-timeout`, measured over the whole request), `http_error` (with counts per status code), `no_response` (closed before any response byte), `mid_stream_disconnect` (the *server* closed after at least one byte), `incomplete_stream` (ended without `[DONE]` or `finish_reason`), `malformed_response`, `missing_usage`, `cancelled`. Failed requests contribute no TTFT/TPOT/ITL/E2E samples; a latency row with no samples prints `n/a` (`null` in `summary.json`) |
 | **retries** | requests resent once because a reused keep-alive connection turned out to be closed by the server; the delay is included in their latency. Shown only when non-zero |
 
 All percentiles are mean/p50/p90/p99/max, backed by an HdrHistogram-style histogram (3
@@ -96,12 +97,24 @@ back to counting content-delta events (flagged `tokens_estimated` per request an
 |---|---|---|---|
 | **Closed loop** | `--mode closed_loop` (default) + `--concurrency N` | keeps N requests in flight; sends a replacement the instant one finishes | simple capacity testing; matches how most load tools default to working |
 | **Poisson** | `--mode poisson` + `--rate R` | schedules arrivals as an open-loop Poisson process at rate R, sent regardless of how the server is doing | realistic multi-user traffic; the only mode that avoids coordinated omission - a stalled server shows up as latency, not as "fewer requests sent" |
-| **Constant rate** | `--mode constant_rate` + `--rate R` | open-loop, exactly `1/R` apart, deterministic | reproducible load for regression tests |
+| **Constant rate** | `--mode constant_rate` + `--rate R` | open-loop, request `i` at `start + i/R` across all workers, deterministic | reproducible load for regression tests |
 
 Closed-loop testers (the common case for "benchmark" tools) hide queueing delay: if the server
 falls behind, a closed-loop client simply slows down and never notices. The two open-loop modes
 send on a fixed schedule no matter what the server does, so a degrading server shows up as rising
 latency and dropping goodput - which is the whole point of the `schedule_delay` metric above.
+
+### Timer precision
+
+Open-loop latency is measured from the **planned** send time, so a late send counts toward TTFT and
+E2E and shows up in `schedule_delay`. Operating-system timers are not exact: on macOS a sleeping
+thread wakes about 1 ms late, which alone puts `schedule_delay` p50 at ~1 ms and adds as much to
+TTFT, with no load at all. `--precise-timers` polls for the last 2 ms before each planned send
+instead. It is off by default because polling costs CPU: little at low rates, up to one core per
+worker when a worker's sends are less than ~2 ms apart (on macOS, where an empty poll mostly waits
+in the kernel, about 0.2 core per worker). Keep `--workers` below the number of free
+cores when using it, and compare only runs that use the same setting (`precise_timers` in
+`summary.json`). It does not affect closed-loop runs.
 
 ## CLI reference
 
@@ -120,7 +133,12 @@ load:
   --rate R                     poisson/constant-rate: target requests/second
   --duration DUR                measurement duration, e.g. 30s (default 30s)
   --warmup DUR                   warm-up duration, excluded from stats (default 0s)
+  --precise-timers               open loop: poll for the last 2 ms before each send (more CPU; default off)
   --workers N                     worker threads (default: min(hardware_concurrency, 8))
+  --max-connections N              open connections over all workers (0 = unlimited, the default);
+                                   requests beyond it queue, still timed from their planned send.
+                                   Split evenly: use a multiple of --workers
+  --pin-threads                    pin each worker to a CPU (Linux; warning and no effect elsewhere)
   --seed N                         PRNG seed, for reproducible synthetic workloads
 
 workload:
@@ -182,19 +200,22 @@ cmake --preset bench && cmake --build --preset bench
 python benchmark/analyze.py benchmark/results/raw.json --out benchmark/results
 ```
 
-This writes `speedup.md` (speedup S(p) = T(1)/T(p), efficiency E(p) = S(p)/p) and `speedup.png`.
+This writes `overhead.md`: end-to-end TTFT/TPOT overhead next to the mock's own send delay, req/s and
+errors, plus micro-benchmark times.
 Four benchmark families, all following the n/threads convention below:
 
 - `BM_SseParser` - SSE parser throughput, one independent parser per thread (shared-nothing).
 - `BM_ChunkDecodeSimdjson` / `BM_ChunkDecodeNlohmann` - simdjson On Demand vs. an nlohmann
   baseline on a real OpenAI delta chunk.
 - `BM_HistogramRecord` - per-token histogram record cost.
-- `BM_E2eOverhead` - the number the accuracy criteria depend on: client-added TTFT vs. the
-  in-process mock's configured TTFT, at increasing concurrency. Slow (runs a real `Engine::run()`
-  per data point); see [benchmark/results/speedup.md](benchmark/results/speedup.md) for the
-  latest numbers and their caveats on shared/virtualized hardware.
+- `BM_E2eOverhead` / `BM_E2eOverheadPaced` - the number the accuracy criteria depend on: client-added TTFT vs. the
+  in-process mock's configured TTFT, at increasing concurrency, next to the mock's own send delay
+  (if that exceeds 0.2 ms p50, the run says nothing about the client). Slow (runs a real `Engine::run()`
+  per data point); see [benchmark/results/overhead.md](benchmark/results/overhead.md) for the
+  latest numbers.
 
-CI runs the same steps on `main` and keeps the results as job artifacts.
+CI runs the same steps on `main` and keeps the results as job artifacts. The `accuracy` job (manual,
+or nightly from a pipeline schedule) checks the accuracy criterion in a Release build.
 
 ## Manual check against a real server
 
@@ -208,7 +229,9 @@ The acceptance criteria require a documented manual run against a real vLLM or l
 
 tokstress speaks plain OpenAI Chat Completions streaming (SSE, `stream_options.include_usage`,
 `data: [DONE]`) with no server-specific code path, so this should work unmodified against any
-compliant server. _Record the command and output here once run._
+compliant server. [docs/load_llamacpp_server.md](docs/load_llamacpp_server.md) shows how to start a
+small local llama.cpp server, and [docs/real_llamacpp_tests.md](docs/real_llamacpp_tests.md) is the
+manual test plan with expected results.
 
 ## Docker
 

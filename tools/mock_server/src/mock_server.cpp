@@ -100,7 +100,7 @@ void MockServer::start(unsigned short port) {
     asio::co_spawn(io_context_, accept_loop(), asio::detached);
     thread_ = std::thread([this] {
         try {
-            io_context_.run();
+            run_event_loop();
         } catch (const std::exception& e) {
             std::fprintf(stderr, "tokstress mock: uncaught exception: %s\n", e.what());
         }
@@ -122,6 +122,53 @@ std::string MockServer::base_url() const {
 std::vector<ReceivedRequest> MockServer::received_requests() const {
     std::lock_guard<std::mutex> lock(received_mutex_);
     return received_;
+}
+
+SendDelay MockServer::send_delay() const {
+    std::vector<Duration> sorted;
+    {
+        std::lock_guard<std::mutex> lock(received_mutex_);
+        sorted = send_delays_;
+    }
+    SendDelay out;
+    if (sorted.empty()) {
+        return out;
+    }
+    std::sort(sorted.begin(), sorted.end());
+    const auto at = [&](std::size_t percent) {
+        return sorted[(sorted.size() - 1) * percent / 100];
+    };
+    out.count = sorted.size();
+    out.p50 = at(50);
+    out.p90 = at(90);
+    out.p99 = at(99);
+    out.max = sorted.back();
+    return out;
+}
+
+void MockServer::run_event_loop() {
+    run_precise(io_context_, default_config_.spin, [this]() -> std::optional<TimePoint> {
+        return deadlines_.empty() ? std::nullopt : std::optional(*deadlines_.begin());
+    });
+}
+
+asio::awaitable<void> MockServer::token_delay(Duration d) {
+    if (d <= Duration::zero()) {
+        co_return;
+    }
+    // Unregisters even if the coroutine is destroyed while suspended (server shutdown).
+    struct Registration {
+        std::multiset<TimePoint>& set;
+        std::multiset<TimePoint>::iterator it;
+        Registration(std::multiset<TimePoint>& s, TimePoint t) : set(s), it(s.insert(t)) {}
+        ~Registration() { set.erase(it); }
+        Registration(const Registration&) = delete;
+        Registration& operator=(const Registration&) = delete;
+    };
+    asio::steady_timer timer(io_context_);
+    timer.expires_after(d);
+    const Registration registration(deadlines_, timer.expiry());
+    co_await timer.async_wait(asio::as_tuple(asio::use_awaitable));
 }
 
 asio::awaitable<void> MockServer::accept_loop() {
@@ -147,11 +194,13 @@ asio::awaitable<void> MockServer::accept_loop() {
 }
 
 asio::awaitable<void> MockServer::serve_connection(asio::ip::tcp::socket socket) {
+    peak_connections_ = std::max(peak_connections_.load(), ++open_connections_);
     try {
         co_await serve_connection_impl(socket);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "tokstress mock: serve_connection exception: %s\n", e.what());
     }
+    --open_connections_;
 }
 
 asio::awaitable<void> MockServer::serve_connection_impl(asio::ip::tcp::socket& socket) {
@@ -235,6 +284,7 @@ asio::awaitable<void> MockServer::serve_connection_impl(asio::ip::tcp::socket& s
                 co_return;
             }
         }
+        const TimePoint received_at = tokstress::now();
         const std::string body = buf.substr(pos, content_length);
 
         if (target == "/__stats") {
@@ -253,6 +303,22 @@ asio::awaitable<void> MockServer::serve_connection_impl(asio::ip::tcp::socket& s
                 std::to_string(response_body.size()) + "\r\nConnection: close\r\n\r\n";
             co_await write_all(socket, headers);
             co_await write_all(socket, response_body);
+            co_return;
+        }
+
+        if (target == "/__send_delay") {
+            const SendDelay d = send_delay();
+            const std::string response_body = nlohmann::json{
+                {"count", d.count},
+                {"p50_ms", to_millis(d.p50)},
+                {"p90_ms", to_millis(d.p90)},
+                {"p99_ms", to_millis(d.p99)},
+                {"max_ms", to_millis(d.max)}}.dump();
+            co_await write_all(socket,
+                               "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                               "Content-Length: " +
+                                   std::to_string(response_body.size()) +
+                                   "\r\nConnection: close\r\n\r\n" + response_body);
             co_return;
         }
 
@@ -385,8 +451,18 @@ asio::awaitable<void> MockServer::serve_connection_impl(asio::ip::tcp::socket& s
             }
         }
 
-        co_await delay(io_context_.get_executor(),
-                       jitter(rng, effective.ttft, effective.ttft_jitter));
+        if (effective.jitter_duration > Duration::zero() &&
+            tokstress::now() - start_time_ >= effective.jitter_duration) {
+            effective.ttft_jitter = Duration::zero();
+            effective.itl_jitter = Duration::zero();
+        }
+        const Duration ttft = jitter(rng, effective.ttft, effective.ttft_jitter);
+        co_await token_delay(ttft);
+        if (effective.output_tokens > 0) {
+            const Duration late = tokstress::now() - (received_at + ttft);
+            std::lock_guard<std::mutex> lock(received_mutex_);
+            send_delays_.push_back(late);
+        }
 
         bool disconnected = false;
         bool ended_early = false;
@@ -400,8 +476,7 @@ asio::awaitable<void> MockServer::serve_connection_impl(asio::ip::tcp::socket& s
                 break;
             }
             if (i > 0) {
-                co_await delay(io_context_.get_executor(),
-                               jitter(rng, effective.itl, effective.itl_jitter));
+                co_await token_delay(jitter(rng, effective.itl, effective.itl_jitter));
             }
             nlohmann::json chunk;
             if (is_chat) {

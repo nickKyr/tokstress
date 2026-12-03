@@ -111,8 +111,8 @@ TEST(FormatSummary, EmptyLatencyRowsPrintNotApplicable) {
     RunSummary summary;
     summary.e2e.count = 1;
     const std::string out = format_summary(summary);
-    EXPECT_NE(out.find("  ttft           n/a  (n=0)\n"), std::string::npos) << out;
-    EXPECT_EQ(out.find("  e2e            n/a"), std::string::npos) << out;
+    EXPECT_NE(out.find("  ttft            n/a  (n=0)\n"), std::string::npos) << out;
+    EXPECT_EQ(out.find("  e2e             n/a"), std::string::npos) << out;
 }
 
 TEST(FormatSummary, HttpErrorsBrokenDownByStatus) {
@@ -137,6 +137,36 @@ TEST(FormatSummary, SuccessfulAndAttemptedThroughputRetriesAndAbort) {
     EXPECT_NE(out.find("(attempted: 172.10 req/s)"), std::string::npos) << out;
     EXPECT_NE(out.find("retries: 40"), std::string::npos) << out;
     EXPECT_NE(out.find("ABORTED: too many errors; results are partial"), std::string::npos) << out;
+}
+
+TEST(FormatSummary, ClientSaturatedWarningSuggestsPreciseTimersUnlessOn) {
+    RunSummary summary;
+    summary.schedule_delay.count = 10;
+    summary.schedule_delay.p50 = std::chrono::milliseconds(1);
+    EXPECT_EQ(format_summary(summary).find("client saturated"), std::string::npos)
+        << "1 ms exactly is still fine";
+    summary.schedule_delay.p50 = std::chrono::microseconds(1500);
+    const std::string off = format_summary(summary);
+    EXPECT_NE(off.find("WARNING: client saturated: requests were sent 1.50 ms late"),
+              std::string::npos)
+        << off;
+    EXPECT_NE(off.find("--precise-timers"), std::string::npos) << off;
+    summary.precise_timers = true;
+    const std::string on = format_summary(summary);
+    EXPECT_NE(on.find("client saturated"), std::string::npos);
+    EXPECT_EQ(on.find("--precise-timers"), std::string::npos) << on;
+    summary.schedule_delay.count = 0;
+    EXPECT_FALSE(summary.client_saturated()) << "no samples";
+}
+
+TEST(FormatSummary, ConnectionWaitRowOnlyIfAnyRequestWaited) {
+    RunSummary summary;
+    summary.connection_wait.count = 10;
+    EXPECT_EQ(format_summary(summary).find("connection_wait"), std::string::npos);
+    summary.connection_waits = 3;
+    const std::string out = format_summary(summary);
+    EXPECT_NE(out.find("  connection_wait mean="), std::string::npos) << out;
+    EXPECT_NE(out.find("3 requests waited for a connection"), std::string::npos) << out;
 }
 
 // --- format_progress_line ---------------------------------------------------------------------

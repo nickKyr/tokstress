@@ -8,19 +8,20 @@ namespace tokstress {
 /// the engine maps to one of these instead of throwing, so a run never crashes on a server or
 /// network problem - it counts it (constraint: "errors are classified and counted, not crashes").
 enum class ErrorKind {
-    None,                 ///< request succeeded
-    ConnectFailed,        ///< TCP connect / TLS handshake failed (e.g. connection refused)
-    ConnectTimeout,       ///< connect did not complete within --connect-timeout
-    FirstByteTimeout,     ///< no response byte within --first-byte-timeout
-    TtftTimeout,          ///< no first content token within --ttft-timeout
-    RequestTimeout,       ///< request did not complete within --request-timeout
-    HttpError,            ///< HTTP status >= 400 on the initial response
-    NoResponse,           ///< connection closed before any response byte arrived
-    MidStreamDisconnect,  ///< connection closed mid-response, after at least one byte
-    IncompleteStream,     ///< response ended cleanly but without [DONE] or a finish_reason
-    MalformedResponse,    ///< SSE/JSON the adapter could not parse
-    MissingUsage,         ///< strict --tokens-from=usage and the server omitted `usage`
-    Cancelled,            ///< run stopped (drain deadline) while the request was in flight
+    None,                   ///< request succeeded
+    ConnectFailed,          ///< TCP connect / TLS handshake failed (e.g. connection refused)
+    ConnectTimeout,         ///< connect did not complete within --connect-timeout
+    ConnectionWaitTimeout,  ///< never sent: deadline passed while queueing or connecting
+    FirstByteTimeout,       ///< no response byte within --first-byte-timeout
+    TtftTimeout,            ///< no first content token within --ttft-timeout
+    RequestTimeout,         ///< request did not complete within --request-timeout
+    HttpError,              ///< HTTP status >= 400 on the initial response
+    NoResponse,             ///< connection closed before any response byte arrived
+    MidStreamDisconnect,    ///< connection closed mid-response, after at least one byte
+    IncompleteStream,       ///< response ended cleanly but without [DONE] or a finish_reason
+    MalformedResponse,      ///< SSE/JSON the adapter could not parse
+    MissingUsage,           ///< strict --tokens-from=usage and the server omitted `usage`
+    Cancelled,              ///< run stopped (drain deadline) while the request was in flight
 };
 
 [[nodiscard]] constexpr std::string_view to_string(ErrorKind kind) noexcept {
@@ -31,6 +32,8 @@ enum class ErrorKind {
             return "connect_failed";
         case ErrorKind::ConnectTimeout:
             return "connect_timeout";
+        case ErrorKind::ConnectionWaitTimeout:
+            return "connection_wait_timeout";
         case ErrorKind::FirstByteTimeout:
             return "first_byte_timeout";
         case ErrorKind::TtftTimeout:

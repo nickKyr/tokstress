@@ -1,7 +1,9 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <stdexcept>
+#include <string>
 
 #include "tokstress/backend/backend_adapter.hpp"
 #include "tokstress/config.hpp"
@@ -15,6 +17,11 @@ class StartupError : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
 };
+
+/// A warning if `max_connections` (0 == unlimited) does not split evenly over `workers`, nullopt
+/// otherwise. Each worker owns its share, so an uneven split means uneven capacity.
+[[nodiscard]] std::optional<std::string> connection_split_warning(unsigned max_connections,
+                                                                  unsigned workers);
 
 /// Orchestrates one run: resolves the worker count, builds each worker's `WorkloadSource` and
 /// `ArrivalProcess`, runs them on their own threads, ticks the progress reporter, then merges
@@ -30,6 +37,9 @@ public:
     [[nodiscard]] stats::RunSummary run(report::Reporter& reporter);
 
 private:
+    /// `--workers`, or its default.
+    [[nodiscard]] unsigned requested_workers() const;
+    /// The number that runs: at most `max_connections`.
     [[nodiscard]] unsigned resolve_workers() const;
 
     RunConfig config_;

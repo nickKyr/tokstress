@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdio>
 
+#include "tokstress/event_loop.hpp"
 #include "tokstress/net/http1_client.hpp"
 #include "tokstress/sse/sse_event_assembler.hpp"
 
@@ -21,7 +22,7 @@ Worker::Worker(std::uint16_t worker_id, WorkerSharedState shared,
                std::unique_ptr<workload::WorkloadSource> workload,
                std::unique_ptr<arrival::ArrivalProcess> arrival, net::Endpoint endpoint,
                std::size_t expected_requests, stats::LiveCounters& live_counters,
-               unsigned per_worker_concurrency)
+               unsigned per_worker_concurrency, unsigned per_worker_max_connections)
     : worker_id_(worker_id),
       shared_(shared),
       workload_(std::move(workload)),
@@ -29,7 +30,7 @@ Worker::Worker(std::uint16_t worker_id, WorkerSharedState shared,
       ssl_ctx_(endpoint.use_tls
                    ? std::make_unique<asio::ssl::context>(asio::ssl::context::tls_client)
                    : nullptr),
-      pool_(io_context_.get_executor(), endpoint, ssl_ctx_.get(), /*max_connections=*/0),
+      pool_(io_context_.get_executor(), endpoint, ssl_ctx_.get(), per_worker_max_connections),
       recorder_(expected_requests),
       live_(live_counters),
       concurrency_(per_worker_concurrency) {
@@ -60,6 +61,9 @@ void Worker::prewarm() {
 void Worker::truncate_in_flight_and_stop() {
     for (auto* rec : in_flight_) {
         rec->truncated = true;
+        if (rec->sent == TimePoint{}) {  // still queueing for a connection
+            rec->connection_wait = std::max(tokstress::now() - rec->scheduled, Duration::zero());
+        }
     }
     io_context_.stop();
 }
@@ -95,7 +99,11 @@ void Worker::run(TimePoint t0) {
         },
         asio::detached);
     try {
-        io_context_.run();
+        if (shared_.config->precise_timers) {
+            run_precise(io_context_, kDefaultSpin, [this] { return next_send_; });
+        } else {
+            io_context_.run();
+        }
     } catch (const std::exception& e) {
         std::fprintf(stderr, "tokstress: worker %u: uncaught exception: %s\n", worker_id_,
                      e.what());
@@ -146,7 +154,9 @@ asio::awaitable<void> Worker::drive_open_loop() {
         }
         asio::steady_timer timer(io_context_);
         timer.expires_at(t_next);
+        next_send_ = t_next;
         co_await timer.async_wait(asio::as_tuple(asio::use_awaitable));
+        next_send_.reset();
         if (shared_.control->aborted()) {
             break;
         }
@@ -196,10 +206,23 @@ asio::awaitable<void> Worker::execute_one_request_impl(std::uint64_t seq, TimePo
     shared_.backend->build_request(req, shared_.config->model, shared_.config->api_key,
                                    request_usage, http_req);
 
-    auto client = co_await pool_.acquire();
+    // Same epoch as RequestRecord::ttft(), so the limit and the metric cannot disagree.
+    const TimePoint ttft_deadline = scheduled + shared_.config->ttft_timeout;
+    const TimePoint first_byte_deadline = scheduled + shared_.config->first_byte_timeout;
+
+    auto lease = co_await pool_.acquire(std::min(first_byte_deadline, ttft_deadline));
+    const auto client = std::move(lease.client);
+    rec.connection_wait = lease.waited;
     rec.sent = tokstress::now();
     if (!warmup) {
         recorder_.record_schedule_delay(rec.schedule_delay());
+    }
+
+    if (!client) {
+        rec.error = ErrorKind::ConnectionWaitTimeout;  // never sent: not the server's doing
+        rec.completed = rec.sent;
+        finish_request(rec);
+        co_return;
     }
 
     // A connection that was already open (pre-warmed or used before) may have been closed by the
@@ -224,8 +247,6 @@ asio::awaitable<void> Worker::execute_one_request_impl(std::uint64_t seq, TimePo
     bool first_token_seen = false;
     TimePoint last_token_time{};
 
-    // Same epoch as RequestRecord::ttft(), so the limit and the metric cannot disagree.
-    const TimePoint ttft_deadline = scheduled + shared_.config->ttft_timeout;
     const auto first_token_late = [&] {
         return first_token_seen && rec.first_token > ttft_deadline;
     };
@@ -279,28 +300,41 @@ asio::awaitable<void> Worker::execute_one_request_impl(std::uint64_t seq, TimePo
         return terminator_seen || (first_token_seen && !first_token_late());
     };
     const auto deadlines = [&] {
-        return net::SendDeadlines{scheduled + shared_.config->first_byte_timeout, ttft_deadline,
+        return net::SendDeadlines{first_byte_deadline, ttft_deadline,
                                   tokstress::now() + shared_.config->request_timeout};
     };
 
-    auto outcome = co_await client->send(http_req, on_body, deadlines());
-    if (reused && outcome.error == ErrorKind::NoResponse) {
-        // Stale keep-alive connection: reconnect (send() closed it) and resend, once. No body byte
-        // has been delivered, so `on_body`'s state is still pristine.
-        rec.retries = 1;
-        connect_err = co_await client->ensure_connected(shared_.config->connect_timeout);
-        if (connect_err) {
-            outcome = net::HttpOutcome{};
-            outcome.error = *connect_err;
-        } else {
-            outcome = co_await client->send(http_req, on_body, deadlines());
+    net::HttpOutcome outcome;
+    try {
+        outcome = co_await client->send(http_req, on_body, deadlines());
+        if (reused && outcome.error == ErrorKind::NoResponse) {
+            // Stale keep-alive connection: reconnect (send() closed it) and resend, once. No body
+            // byte has been delivered, so `on_body`'s state is still pristine.
+            rec.retries = 1;
+            connect_err = co_await client->ensure_connected(shared_.config->connect_timeout);
+            if (connect_err) {
+                outcome = net::HttpOutcome{};
+                outcome.error = *connect_err;
+            } else {
+                outcome = co_await client->send(http_req, on_body, deadlines());
+            }
         }
+    } catch (...) {
+        pool_.release(client, false);  // or the slot would leak and starve --max-connections
+        throw;
     }
     rec.completed = tokstress::now();
     if (outcome.first_byte_at) {
         rec.first_byte = *outcome.first_byte_at;
     }
     rec.http_status = static_cast<std::uint16_t>(outcome.status);
+    const bool timed_out = outcome.error == ErrorKind::FirstByteTimeout ||
+                           outcome.error == ErrorKind::TtftTimeout ||
+                           outcome.error == ErrorKind::RequestTimeout;
+    if (timed_out && !outcome.request_sent && rec.retries == 0) {
+        // The deadline passed while queueing or connecting (a retry was sent the first time).
+        outcome.error = ErrorKind::ConnectionWaitTimeout;
+    }
 
     if (rec.error == ErrorKind::None && !outcome.ok) {
         rec.error = outcome.error;

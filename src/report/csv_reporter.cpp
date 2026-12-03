@@ -32,7 +32,7 @@ void CsvReporter::on_finish(const stats::RunSummary& /*summary*/,
     std::ofstream file(std::filesystem::path(output_dir_) / "report.csv");
     file << "seq,worker,warmup,truncated,error,http_status,prefix_group,prompt_tokens,"
             "output_tokens,max_output_tokens,finish_reason,tokens_estimated,schedule_delay_ms,"
-            "ttft_ms,tpot_ms,e2e_ms,retries\n";
+            "ttft_ms,tpot_ms,e2e_ms,retries,connection_wait_ms\n";
     for (const auto& rec : records) {
         file << rec.seq << ',' << rec.worker << ',' << (rec.warmup ? 1 : 0) << ','
              << (rec.truncated ? 1 : 0) << ',' << csv_field(to_string(rec.error)) << ','
@@ -51,7 +51,8 @@ void CsvReporter::on_finish(const stats::RunSummary& /*summary*/,
         if (const auto t = rec.e2e()) {
             file << tokstress::to_millis(*t);
         }
-        file << ',' << static_cast<unsigned>(rec.retries) << '\n';
+        file << ',' << static_cast<unsigned>(rec.retries) << ','
+             << tokstress::to_millis(rec.connection_wait) << '\n';
     }
 }
 

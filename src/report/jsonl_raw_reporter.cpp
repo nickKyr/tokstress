@@ -25,6 +25,7 @@ void JsonlRawReporter::on_finish(const stats::RunSummary& /*summary*/,
             {"max_output_tokens", rec.max_output_tokens},
             {"finish_reason", std::string(to_string(rec.effective_finish_reason()))},
             {"tokens_estimated", rec.tokens_estimated},
+            {"connection_wait_ms", tokstress::to_millis(rec.connection_wait)},
             {"schedule_delay_ms", tokstress::to_millis(rec.schedule_delay())},
         };
         if (const auto t = rec.ttft()) {

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <thread>
 #include <vector>
 
@@ -12,6 +13,7 @@
 #include "tokstress/backend/openai_chat_adapter.hpp"
 #include "tokstress/backend/openai_completions_adapter.hpp"
 #include "tokstress/engine/run_control.hpp"
+#include "tokstress/engine/thread_affinity.hpp"
 #include "tokstress/engine/worker.hpp"
 #include "tokstress/net/http_request.hpp"
 #include "tokstress/stats/aggregator.hpp"
@@ -47,16 +49,17 @@ namespace {
 }
 
 [[nodiscard]] std::unique_ptr<arrival::ArrivalProcess> make_arrival(const RunConfig& config,
-                                                                    double rate_per_worker,
-                                                                    unsigned worker_id) {
+                                                                    unsigned worker_id,
+                                                                    unsigned workers) {
     switch (config.mode) {
         case LoadMode::ClosedLoop:
             return std::make_unique<arrival::ClosedLoopArrival>();
         case LoadMode::Poisson:
-            return std::make_unique<arrival::PoissonArrival>(rate_per_worker,
+            return std::make_unique<arrival::PoissonArrival>(config.rate_per_s / workers,
                                                              config.seed + 1000 + worker_id);
         case LoadMode::ConstantRate:
-            return std::make_unique<arrival::ConstantRateArrival>(rate_per_worker);
+            return std::make_unique<arrival::ConstantRateArrival>(config.rate_per_s, worker_id,
+                                                                  workers);
     }
     return std::make_unique<arrival::ClosedLoopArrival>();
 }
@@ -93,7 +96,25 @@ Engine::Engine(RunConfig config) : config_(std::move(config)) {
     }
 }
 
-unsigned Engine::resolve_workers() const {
+std::optional<std::string> connection_split_warning(unsigned max_connections, unsigned workers) {
+    if (max_connections == 0 || workers == 0) {
+        return std::nullopt;
+    }
+    const std::string prefix = "--max-connections " + std::to_string(max_connections);
+    if (max_connections < workers) {
+        return prefix + " is smaller than the number of workers (" + std::to_string(workers) +
+               "): only " + std::to_string(max_connections) + " workers will run";
+    }
+    if (max_connections % workers != 0) {
+        return prefix + " is not divisible by the number of workers (" + std::to_string(workers) +
+               "): some workers get " + std::to_string(max_connections / workers) +
+               " connections and some " + std::to_string(max_connections / workers + 1) +
+               ", so some requests wait longer than others";
+    }
+    return std::nullopt;
+}
+
+unsigned Engine::requested_workers() const {
     if (config_.workers != 0) {
         return config_.workers;
     }
@@ -101,9 +122,18 @@ unsigned Engine::resolve_workers() const {
     return std::max(1U, std::min(hw == 0 ? 8U : hw, 8U));
 }
 
+unsigned Engine::resolve_workers() const {
+    const unsigned workers = requested_workers();
+    // Every worker needs at least one connection of its own (0 would mean "unlimited").
+    return config_.max_connections == 0 ? workers : std::min(workers, config_.max_connections);
+}
+
 stats::RunSummary Engine::run(report::Reporter& reporter) {
     const net::Endpoint endpoint = net::parse_endpoint(config_.url);
     const unsigned num_workers = resolve_workers();
+    if (const auto w = connection_split_warning(config_.max_connections, requested_workers())) {
+        std::fprintf(stderr, "tokstress: warning: %s\n", w->c_str());
+    }
 
     std::shared_ptr<const std::vector<workload::GeneratedRequest>> jsonl_rows;
     if (config_.workload == WorkloadKind::JsonlReplay) {
@@ -114,20 +144,18 @@ stats::RunSummary Engine::run(report::Reporter& reporter) {
     RunControl control(effective_max_consecutive_errors(config_));
     const WorkerSharedState shared{&config_, backend_.get(), &next_seq, &control};
 
-    const double rate_per_worker = config_.rate_per_s / static_cast<double>(num_workers);
-    const unsigned base_concurrency = config_.concurrency / num_workers;
-    const unsigned concurrency_remainder = config_.concurrency % num_workers;
+    const auto share = [num_workers](unsigned total, unsigned worker) {
+        return total / num_workers + (worker < total % num_workers ? 1 : 0);
+    };
 
     std::vector<stats::LiveCounters> live_counters(num_workers);
     std::vector<std::unique_ptr<Worker>> workers;
     workers.reserve(num_workers);
     for (unsigned i = 0; i < num_workers; ++i) {
-        const unsigned per_worker_concurrency =
-            base_concurrency + (i < concurrency_remainder ? 1 : 0);
         workers.push_back(std::make_unique<Worker>(
             static_cast<std::uint16_t>(i), shared, make_workload(config_, jsonl_rows, i),
-            make_arrival(config_, rate_per_worker, i), endpoint, 256, live_counters[i],
-            per_worker_concurrency));
+            make_arrival(config_, i, num_workers), endpoint, 256, live_counters[i],
+            share(config_.concurrency, i), share(config_.max_connections, i)));
     }
 
     if (config_.prewarm_connections) {
@@ -135,13 +163,23 @@ stats::RunSummary Engine::run(report::Reporter& reporter) {
     }
 
     reporter.on_run_start(config_);
+    if (config_.pin_threads && !thread_pinning_supported()) {
+        std::fprintf(stderr, "tokstress: warning: --pin-threads has no effect on this platform\n");
+    }
+    const bool pin = config_.pin_threads && thread_pinning_supported();
     const TimePoint t0 = tokstress::now();
 
     std::atomic<unsigned> remaining{num_workers};
     std::vector<std::thread> threads;
     threads.reserve(num_workers);
     for (unsigned i = 0; i < num_workers; ++i) {
-        threads.emplace_back([&workers, &remaining, t0, i] {
+        threads.emplace_back([&workers, &remaining, t0, pin, i] {
+            if (pin) {
+                if (const auto err = pin_current_thread(i)) {
+                    std::fprintf(stderr, "tokstress: warning: cannot pin worker %u: %s\n", i,
+                                 err->c_str());
+                }
+            }
             workers[i]->run(t0);
             remaining.fetch_sub(1, std::memory_order_release);
         });
@@ -198,6 +236,7 @@ stats::RunSummary Engine::run(report::Reporter& reporter) {
     }
     stats::RunSummary summary = stats::Aggregator::aggregate(
         all_records, merged_itl, merged_schedule_delay, config_.slo, window);
+    summary.precise_timers = config_.precise_timers;
     if (control.aborted()) {
         summary.abort_reason = control.abort_reason();
     }

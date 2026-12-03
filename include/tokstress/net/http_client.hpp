@@ -14,8 +14,9 @@ namespace tokstress::net {
 struct HttpOutcome {
     bool ok = false;
     int status = 0;
-    ErrorKind error = ErrorKind::None;       ///< `NoResponse` iff no response byte was read
-                                             ///< (timeouts excepted)
+    ErrorKind error = ErrorKind::None;  ///< `NoResponse` iff no response byte was read
+                                        ///< (timeouts excepted)
+    bool request_sent = false;  ///< a write was started; false if a deadline had already passed
     std::optional<TimePoint> first_byte_at;  ///< timestamped the instant any byte is read
     bool keep_alive = true;                  ///< false if the server asked to close the socket
 };
@@ -52,7 +53,8 @@ public:
     /// asked to close it (`HttpOutcome::keep_alive == false`) or an error occurred.
     ///
     /// The earliest applicable deadline names the error; ties go to the first one in
-    /// `SendDeadlines`.
+    /// `SendDeadlines`. If one has already passed on entry, nothing is written and the connection
+    /// stays open.
     virtual asio::awaitable<HttpOutcome> send(const HttpRequest& request, const BodySink& on_body,
                                               const SendDeadlines& deadlines) = 0;
 

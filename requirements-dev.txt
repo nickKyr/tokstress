@@ -5,4 +5,3 @@ clang-format==21.1.0
 clang-tidy>=19
 gcovr>=7
 pre-commit>=4
-matplotlib>=3.8

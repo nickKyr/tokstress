@@ -282,3 +282,23 @@ TEST(Aggregator, ThroughputCountsOnlySuccessesAndErrorsAreBrokenDown) {
     EXPECT_FALSE(summary.tokens_estimated) << "only succeeded requests raise the flag";
     EXPECT_EQ(summary.ttft.count, 1U);
 }
+
+TEST(Aggregator, ConnectionWaitIsReportedAndExcludedFromScheduleDelay) {
+    std::vector<RequestRecord> records(
+        2, make_record(std::chrono::milliseconds(80), std::chrono::milliseconds(90), 2));
+    for (auto& rec : records) {
+        rec.scheduled = kT0 + std::chrono::milliseconds(1);
+        rec.sent = kT0 + std::chrono::milliseconds(33);
+    }
+    records[0].connection_wait = std::chrono::milliseconds(30);
+    EXPECT_EQ(records[0].schedule_delay(), std::chrono::milliseconds(2));
+    EXPECT_EQ(records[1].schedule_delay(), std::chrono::milliseconds(32));
+    const auto summary =
+        Aggregator::aggregate(records, Histogram{}, Histogram{}, Slo{}, std::chrono::seconds(1));
+    EXPECT_EQ(summary.connection_waits, 1U);
+    EXPECT_EQ(summary.connection_wait.count, 2) << "requests that did not wait count as zero";
+    EXPECT_NEAR(tokstress::to_millis(summary.connection_wait.max), 30.0, 0.1);
+    RequestRecord never_sent;
+    never_sent.scheduled = kT0 + std::chrono::milliseconds(1);
+    EXPECT_EQ(never_sent.schedule_delay(), Duration::zero());
+}

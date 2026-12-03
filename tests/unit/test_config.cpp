@@ -228,6 +228,9 @@ TEST(LoadYamlConfig, ParsesEveryRemainingField) {
         "seed: 123\n"
         "prewarm_connections: false\n"
         "max_consecutive_errors: 25\n"
+        "precise_timers: true\n"
+        "max_connections: 12\n"
+        "pin_threads: true\n"
         "workload: jsonl\n"
         "dataset: /tmp/does-not-need-to-exist.jsonl\n"
         "input_tokens:\n"
@@ -266,6 +269,10 @@ TEST(LoadYamlConfig, ParsesEveryRemainingField) {
     EXPECT_EQ(cfg.seed, 123U);
     EXPECT_FALSE(cfg.prewarm_connections);
     EXPECT_EQ(cfg.max_consecutive_errors, 25U);
+    EXPECT_TRUE(cfg.precise_timers);
+    EXPECT_EQ(cfg.max_connections, 12U);
+    EXPECT_TRUE(cfg.pin_threads);
+    EXPECT_FALSE(RunConfig{}.precise_timers) << "opt-in";
     EXPECT_EQ(cfg.workload, WorkloadKind::JsonlReplay);
     EXPECT_EQ(cfg.dataset_path, "/tmp/does-not-need-to-exist.jsonl");
     EXPECT_EQ(cfg.input_len.kind, LengthDistKind::Uniform);

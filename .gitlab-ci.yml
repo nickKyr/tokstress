@@ -1,7 +1,7 @@
 # Pipeline: lint -> build -> test -> benchmark -> docs -> package
 # Badges in README.md read the pipeline status and the coverage value reported by the `test` job.
 variables:
-  CI_IMAGE: $CI_REGISTRY_IMAGE/ci:1      # bump to ci:2 when you change ci/Dockerfile
+  CI_IMAGE: $CI_REGISTRY_IMAGE/ci:2      # bump to ci:3 when you change ci/Dockerfile
 
 # ------------------------------------------------------------------ CI image
 ci-image:
@@ -114,10 +114,50 @@ benchmark:
       --benchmark_format=json --benchmark_out=benchmark/results/raw.json
       --benchmark_repetitions=3 --benchmark_report_aggregates_only=true
     - python3 benchmark/analyze.py benchmark/results/raw.json --out benchmark/results
-    - cat benchmark/results/speedup.md
+    - cat benchmark/results/overhead.md
   artifacts:
     paths: [benchmark/results/]
     expire_in: 30 days
+
+# Accuracy criterion (docs/problem_statement.md) in a Release build. Nightly: create a pipeline
+# schedule on the default branch. Needs about 8 free cores; on a smaller runner the mock is late and
+# the job fails as invalid rather than passing by skipping.
+accuracy:
+  stage: benchmark
+  extends: .cpp
+  needs: []
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - when: manual
+      allow_failure: true
+  retry:                               # no script_failure: a retry would hide a missed criterion
+    max: 2
+    when: [runner_system_failure, stuck_or_timeout_failure]
+  variables:
+    TOKSTRESS_HEAVY_TESTS: "1"
+    TOKSTRESS_REQUIRE_VALID: "1"
+  script:
+    - ulimit -n 65536 || ulimit -n "$(ulimit -Hn)"    # 2,000 streams, both ends in one process
+    - cmake --preset dev -B build/accuracy -DCMAKE_BUILD_TYPE=Release
+    - cmake --build build/accuracy --target tokstress_tests tokstress_bench
+    - mkdir -p accuracy
+    # The report comes first, so that it is published even if the criterion is missed. Criterion
+    # loads only: ten rounds of the trend loads would use up the ephemeral ports (TIME_WAIT).
+    - >-
+      ./build/accuracy/benchmark/tokstress_bench
+      --benchmark_filter='E2eOverhead/100/|E2eOverheadPaced' --benchmark_repetitions=10
+      --benchmark_out_format=json --benchmark_out=accuracy/raw.json
+    - python3 benchmark/analyze.py accuracy/raw.json --out accuracy
+    - cat accuracy/overhead.md
+    - >-
+      ./build/accuracy/tests/tokstress_tests --gtest_filter='AccuracyIntegration.*'
+      --gtest_output=xml:accuracy/junit.xml
+  artifacts:
+    when: always
+    paths: [accuracy/]
+    reports:
+      junit: accuracy/junit.xml
+    expire_in: 90 days
 
 # ------------------------------------------------------------------ docs (PlantUML -> SVG)
 docs:

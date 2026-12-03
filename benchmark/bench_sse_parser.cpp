@@ -1,4 +1,4 @@
-// Benchmarks follow one convention so benchmark/analyze.py can compute speedup and efficiency:
+// Benchmarks follow one convention so benchmark/analyze.py can read them:
 //   - range(0) = problem size, range(1) = number of threads
 //   - counters "n" and "threads" are set; UseRealTime() so wall-clock time is measured
 //

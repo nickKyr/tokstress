@@ -27,7 +27,8 @@ struct RequestRecord {
     TimePoint sent{};         ///< when the request was actually written to the socket
     TimePoint first_byte{};   ///< first byte of the HTTP response (any kind)
     TimePoint first_token{};  ///< first *content* token (reasoning included)
-    TimePoint completed{};    ///< stream end ([DONE] or connection close after a full response)
+    Duration connection_wait{};  ///< queued for a free connection (--max-connections)
+    TimePoint completed{};       ///< stream end ([DONE] or connection close after a full response)
 
     std::uint32_t prompt_tokens = 0;
     std::uint32_t output_tokens = 0;
@@ -81,9 +82,12 @@ struct RequestRecord {
         return completed - scheduled;
     }
 
-    /// `sent - scheduled`: zero by construction in closed loop, and the health signal that
-    /// exposes client saturation in open loop (see docs/design.md 3.2).
-    [[nodiscard]] Duration schedule_delay() const noexcept { return sent - scheduled; }
+    /// How late the client itself was: `sent - scheduled` without `connection_wait`, which is a
+    /// configured limit rather than a slow client. ~0 in closed loop, and the health signal that
+    /// exposes client saturation in open loop (see docs/design.md 3.2). Zero if never sent.
+    [[nodiscard]] Duration schedule_delay() const noexcept {
+        return sent == TimePoint{} ? Duration::zero() : sent - scheduled - connection_wait;
+    }
 };
 
 }  // namespace tokstress::stats

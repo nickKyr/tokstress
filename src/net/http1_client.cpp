@@ -195,10 +195,13 @@ asio::awaitable<HttpOutcome> Http1Client::send(const HttpRequest& request, const
         while (written < wire.size()) {
             const auto [when, kind] = limit();
             if (tokstress::now() >= when) {
-                close();
+                if (outcome.request_sent) {
+                    close();  // a partial request is on the wire
+                }
                 outcome.error = kind;
                 co_return outcome;
             }
+            outcome.request_sent = true;
             asio::steady_timer timer(executor_);
             timer.expires_at(when);
             const auto result = co_await (stream_->async_write_some(asio::buffer(

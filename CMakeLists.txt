@@ -68,6 +68,7 @@ add_library(
   src/backend/openai_chat_adapter.cpp
   src/backend/openai_completions_adapter.cpp
   src/stats/aggregator.cpp
+  src/engine/thread_affinity.cpp
   src/engine/worker.cpp
   src/engine/engine.cpp
   src/report/stdout_table_reporter.cpp

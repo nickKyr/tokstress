@@ -145,6 +145,15 @@ int main(int argc, char** argv) {
     app.add_option("--seed", cfg.seed, "PRNG seed, for reproducible synthetic workloads");
     app.add_flag("--no-prewarm{false}", cfg.prewarm_connections,
                  "disable opening connections before the run starts");
+    app.add_flag(
+        "--precise-timers", cfg.precise_timers,
+        "open loop: poll for the last 2 ms before each scheduled send instead of relying on "
+        "OS timers (~1 ms late on macOS); costs up to one core per worker, default off");
+    app.add_option("--max-connections", cfg.max_connections,
+                   "open connections over all workers; further requests queue, still timed from "
+                   "their planned send (0 = unlimited, the default)");
+    app.add_flag("--pin-threads", cfg.pin_threads,
+                 "pin each worker thread to a CPU (Linux; a warning and no effect elsewhere)");
     app.add_option("--max-consecutive-errors", cfg.max_consecutive_errors,
                    "abort after this many errors in a row across all workers (0 = never, "
                    "default: 100, or twice the concurrency in closed loop if that is larger)");

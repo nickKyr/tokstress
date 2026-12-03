@@ -35,7 +35,7 @@ public:
            std::unique_ptr<workload::WorkloadSource> workload,
            std::unique_ptr<arrival::ArrivalProcess> arrival, net::Endpoint endpoint,
            std::size_t expected_requests, stats::LiveCounters& live_counters,
-           unsigned per_worker_concurrency);
+           unsigned per_worker_concurrency, unsigned per_worker_max_connections);
 
     /// Opens this worker's connections; blocks until done. Must return before `run()` is called.
     void prewarm();
@@ -69,6 +69,7 @@ private:
 
     std::uint16_t worker_id_;
     TimePoint t0_{};
+    std::optional<TimePoint> next_send_;  ///< open loop: the scheduled send being waited for
     std::optional<ErrorKind> prewarm_error_;
     WorkerSharedState shared_;
     std::unique_ptr<workload::WorkloadSource> workload_;

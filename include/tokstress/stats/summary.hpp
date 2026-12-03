@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -18,6 +19,7 @@ struct RunSummary {
     std::map<ErrorKind, std::uint64_t> errors_by_kind;
     std::map<std::uint16_t, std::uint64_t> http_errors_by_status;  ///< breakdown of `HttpError`
     std::uint64_t retries = 0;  ///< stale keep-alive connections retried; not errors by themselves
+    bool precise_timers = false;  ///< `--precise-timers` was on; not comparable to runs without
     std::optional<std::string> abort_reason;  ///< set if the run stopped early on errors
 
     Percentiles ttft;
@@ -25,6 +27,11 @@ struct RunSummary {
     Percentiles itl;
     Percentiles e2e;
     Percentiles schedule_delay;  ///< client-health signal; see docs/design.md 3.2
+
+    /// Time queued for a connection under --max-connections, over all measured requests (zero for
+    /// those that did not wait). Part of TTFT and E2E.
+    Percentiles connection_wait;
+    std::uint64_t connection_waits = 0;  ///< requests that had to wait
 
     double requests_per_s = 0.0;   ///< succeeded requests only
     double attempted_per_s = 0.0;  ///< every measured request
@@ -50,6 +57,11 @@ struct RunSummary {
     /// configured, because "100% of requests met no thresholds" says nothing.
     std::optional<double> goodput;
     bool tokens_estimated = false;  ///< true if any measured record fell back to counting deltas
+
+    /// The client sends late enough (p50 > 1 ms) that it is measuring itself (docs/design.md 3.2).
+    [[nodiscard]] bool client_saturated() const noexcept {
+        return schedule_delay.count > 0 && schedule_delay.p50 > std::chrono::milliseconds(1);
+    }
 
     [[nodiscard]] std::uint64_t error_count() const noexcept {
         std::uint64_t total = 0;

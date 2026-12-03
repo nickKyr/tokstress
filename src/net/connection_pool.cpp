@@ -1,34 +1,51 @@
 #include "tokstress/net/connection_pool.hpp"
 
+#include <algorithm>
+
 namespace tokstress::net {
 
-asio::awaitable<std::shared_ptr<HttpClient>> ConnectionPool::acquire() {
-    while (true) {
-        if (!idle_.empty()) {
-            auto client = idle_.back();
-            idle_.pop_back();
-            co_return client;
-        }
-        if (max_connections_ == 0 || active_ < max_connections_) {
-            ++active_;
-            co_return std::make_shared<Http1Client>(executor_, endpoint_, ssl_ctx_);
-        }
-        // At the connection cap: wait briefly for one to free up rather than failing the
-        // request. This is a FIFO-ish backpressure point, not a hard limit violation - the
-        // resulting wait shows up in schedule_delay/TTFT, which is the honest outcome
-        // (docs/design.md 3.2).
-        asio::steady_timer timer(executor_);
-        timer.expires_after(std::chrono::milliseconds(1));
-        co_await timer.async_wait(asio::as_tuple(asio::use_awaitable));
+asio::awaitable<ConnectionPool::Lease> ConnectionPool::acquire(TimePoint deadline) {
+    if (!idle_.empty()) {  // never the case while anyone waits: release() serves waiters first
+        auto client = std::move(idle_.back());
+        idle_.pop_back();
+        co_return Lease{std::move(client), Duration::zero()};
     }
+    if (max_connections_ == 0 || active_ < max_connections_) {
+        ++active_;
+        co_return Lease{std::make_shared<Http1Client>(executor_, endpoint_, ssl_ctx_),
+                        Duration::zero()};
+    }
+    // At the cap. Latency runs from the scheduled time, so this wait is part of it; it is also
+    // reported on its own (docs/design.md 2.5, 3.2).
+    const TimePoint start = tokstress::now();
+    auto waiter =
+        std::make_shared<Waiter>(Waiter{asio::steady_timer(executor_, deadline), nullptr});
+    waiters_.push_back(waiter);
+    co_await waiter->timer.async_wait(asio::as_tuple(asio::use_awaitable));
+    if (!waiter->client) {  // timed out; if release() got in first, the client is ours regardless
+        std::erase(waiters_, waiter);
+    }
+    co_return Lease{std::move(waiter->client), tokstress::now() - start};
 }
 
 void ConnectionPool::release(std::shared_ptr<HttpClient> client, bool keep_alive) {
-    if (keep_alive && client->is_open()) {
-        idle_.push_back(std::move(client));
-    } else {
+    const bool reusable = keep_alive && client->is_open();
+    if (!reusable) {
         client->close();
         --active_;
+    }
+    if (!waiters_.empty()) {
+        const auto waiter = std::move(waiters_.front());
+        waiters_.pop_front();
+        if (reusable) {
+            waiter->client = std::move(client);
+        } else {
+            ++active_;
+            waiter->client = std::make_shared<Http1Client>(executor_, endpoint_, ssl_ctx_);
+        }
+        waiter->timer.cancel();
+    } else if (reusable) {
+        idle_.push_back(std::move(client));
     }
 }
 
@@ -36,6 +53,9 @@ asio::awaitable<std::optional<ErrorKind>> ConnectionPool::prewarm(std::size_t co
                                                                   Duration connect_timeout) {
     std::optional<ErrorKind> last_error;
     Duration wasted = Duration::zero();
+    if (max_connections_ != 0) {
+        count = std::min(count, max_connections_);
+    }
     for (std::size_t i = 0; i < count; ++i) {
         auto client = std::make_shared<Http1Client>(executor_, endpoint_, ssl_ctx_);
         ++active_;

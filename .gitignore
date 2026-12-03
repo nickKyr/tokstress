@@ -16,6 +16,7 @@ CLAUDE.md
 
 # --- benchmark raw output (keep the summaries)
 benchmark/results/raw*.json
+/results/
 
 # --- rendered docs
 public/

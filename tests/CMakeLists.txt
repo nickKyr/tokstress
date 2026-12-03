@@ -14,11 +14,16 @@ add_executable(
   unit/test_stdout_reporters.cpp
   unit/test_net_endpoint.cpp
   unit/test_run_control.cpp
+  unit/test_thread_affinity.cpp
+  unit/test_event_loop.cpp
   integration/test_closed_loop.cpp
   integration/test_poisson_rate.cpp
   integration/test_slo_goodput.cpp
   integration/test_finish_reason.cpp
   integration/test_accuracy.cpp
+  integration/test_precise_timers.cpp
+  integration/test_arrival_spacing.cpp
+  integration/test_max_connections.cpp
   integration/test_errors.cpp
   integration/test_connection_faults.cpp
   integration/test_request_timeout.cpp

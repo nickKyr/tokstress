@@ -5,18 +5,15 @@ skinparam shadowing false
 
 node "main thread" as main {
   component "Engine: timeline, drain,\nAggregator, file reporters" as eng
-}
-
-node "progress thread (10 Hz)" as prog {
-  component "ProgressReporter\nrelaxed atomic reads" as pr
+  component "ProgressReporter (10 Hz tick)\nrelaxed atomic reads" as pr
 }
 
 node "worker thread 0" as w0 {
   component "io_context 0" as io0
   component "ConnectionPool 0" as cp0
   component "WorkloadSource + PRNG(seed+0)" as ws0
-  component "ArrivalProcess (rate/W)" as ap0
-  component "WorkerRecorder 0\nvector<RequestRecord> + 4 HdrHistograms" as wr0
+  component "ArrivalProcess\n(Poisson: rate/W; constant: slots i % W == w)" as ap0
+  component "WorkerRecorder 0\ndeque<RequestRecord> + 2 HdrHistograms" as wr0
   component "LiveCounters 0 (padded)" as lc0
 }
 
@@ -38,17 +35,18 @@ pr <.. lcn : memory_order_relaxed
 note right of w0
   Hot path per token:
     read -> SseParser::feed -> simdjson field
-    -> steady_clock::now() -> histogram record
-  No locks, no allocation, no cross-thread traffic.
+    -> steady_clock::now() -> ITL gap buffer
+  No locks, no cross-thread traffic.
+  Pinned to a CPU with --pin-threads (Linux).
   One memcpy of the event into the worker's
   padded simdjson scratch buffer.
 end note
 
 note bottom of eng
   Shared, immutable, built once:
-  prompt corpus, JSONL rows, shared prefixes
-  (held by shared_ptr<const T>).
-  The only cross-thread writes are the
-  relaxed LiveCounters for the progress line.
+  prompt corpus, JSONL rows.
+  Cross-thread writes: the relaxed LiveCounters,
+  the request sequence number and RunControl
+  (once per request, never per token).
 end note
 @enduml

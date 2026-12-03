@@ -82,6 +82,11 @@ TEST(JsonSummaryReporter, WritesParseableSummaryJson) {
     EXPECT_EQ(doc["finish_reasons"]["unknown"], 0);
     EXPECT_EQ(doc["http_errors_by_status"]["503"], 1);
     EXPECT_EQ(doc["retries"], 4);
+    EXPECT_EQ(doc["schema_version"], 2) << "bump on every layout change";
+    EXPECT_EQ(doc["precise_timers"], false);
+    EXPECT_EQ(doc["connection_waits"], 0);
+    EXPECT_TRUE(doc["connection_wait"]["p50_ms"].is_null());
+    EXPECT_EQ(doc["client_saturated"], false);
     EXPECT_TRUE(doc["abort_reason"].is_null());
     EXPECT_DOUBLE_EQ(doc["attempted_requests_per_s"].get<double>(), 2.5);
     EXPECT_TRUE(doc["ttft"]["p50_ms"].is_null()) << "no samples";

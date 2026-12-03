@@ -5,10 +5,12 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "tokstress/event_loop.hpp"
 #include "tokstress/time.hpp"
 
 namespace tokstress::mock {
@@ -20,6 +22,12 @@ struct MockConfig {
     Duration itl = std::chrono::milliseconds(10);
     Duration ttft_jitter = Duration::zero();
     Duration itl_jitter = Duration::zero();
+    /// Apply jitter only this long after `start()` (zero == always). Staggers streams that would
+    /// otherwise stay in lockstep, while later responses get exact delays.
+    Duration jitter_duration = Duration::zero();
+    /// Poll instead of sleeping this long before each token deadline: kernel timers can be 1 ms
+    /// late (docs/design.md 2.10). Zero == plain timers.
+    Duration spin = kDefaultSpin;
     std::uint32_t output_tokens = 16;
     int error_status = 0;  ///< 0 == never inject an HTTP error
     double error_probability = 0.0;
@@ -67,10 +75,20 @@ struct ReceivedRequest {
     std::size_t message_count = 0;
 };
 
+/// How late the mock started sending first tokens: send time - (request received + configured
+/// TTFT). Anything above this in a client's measured TTFT is client (or network) overhead.
+struct SendDelay {
+    std::size_t count = 0;
+    Duration p50{};
+    Duration p90{};
+    Duration p99{};
+    Duration max{};
+};
+
 /// An OpenAI-compatible SSE mock server, built on the same Asio core as the client, so it can be
 /// embedded in-process by tests (no port races, exact knowledge of its own configured delays -
 /// docs/design.md 2.10). Serves `POST /v1/chat/completions`, `POST /v1/completions`, and
-/// `GET /__stats` for test assertions.
+/// `GET /__stats` / `GET /__send_delay` for test assertions.
 class MockServer {
 public:
     explicit MockServer(MockConfig default_config);
@@ -87,23 +105,35 @@ public:
     [[nodiscard]] std::string base_url() const;
 
     [[nodiscard]] std::vector<ReceivedRequest> received_requests() const;
+    [[nodiscard]] SendDelay send_delay() const;
+    /// Most connections open at the same time so far.
+    [[nodiscard]] std::size_t peak_connections() const noexcept { return peak_connections_.load(); }
     [[nodiscard]] std::size_t request_count() const noexcept { return request_count_.load(); }
 
 private:
+    void run_event_loop();
+    /// Waits for `d`, polling for the last `MockConfig::spin` of it.
+    asio::awaitable<void> token_delay(Duration d);
     asio::awaitable<void> accept_loop();
     asio::awaitable<void> serve_connection(asio::ip::tcp::socket socket);
     asio::awaitable<void> serve_connection_impl(asio::ip::tcp::socket& socket);
 
     MockConfig default_config_;
+    /// Pending token deadlines; event-loop thread only. Declared before `io_context_`, whose
+    /// destructor destroys suspended coroutines that still unregister themselves here.
+    std::multiset<TimePoint> deadlines_;
     asio::io_context io_context_;
     std::unique_ptr<asio::ip::tcp::acceptor> acceptor_;
     std::thread thread_;
     unsigned short port_ = 0;
     TimePoint start_time_{};
     std::atomic<std::size_t> request_count_{0};
+    std::size_t open_connections_ = 0;  ///< event-loop thread only
+    std::atomic<std::size_t> peak_connections_{0};
 
     mutable std::mutex received_mutex_;
     std::vector<ReceivedRequest> received_;
+    std::vector<Duration> send_delays_;  ///< guarded by `received_mutex_`
 };
 
 }  // namespace tokstress::mock

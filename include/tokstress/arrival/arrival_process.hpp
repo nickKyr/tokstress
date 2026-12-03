@@ -11,6 +11,7 @@ class ArrivalProcess {
 public:
     virtual ~ArrivalProcess() = default;
 
+    /// `previous_scheduled` is the previous return value, or the run start (t0) on the first call.
     [[nodiscard]] virtual TimePoint next(TimePoint previous_scheduled) = 0;
 
     /// True for `ClosedLoopArrival`: the worker refills on completion and the returned timeline

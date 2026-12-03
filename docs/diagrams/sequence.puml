@@ -41,14 +41,18 @@ worker -> worker : steady_timer.expires_at(t_k)
 worker -> workload : next(seq)
 workload --> worker : GeneratedRequest
 worker -> backend : build_request(req, http)
-worker -> conn : write(http)   ' lease from pool, or open a new one
+worker -> conn : acquire from pool, write(http)
+note left of conn
+  reuse, open, or (--max-connections)
+  wait in FIFO order => connection_wait
+end note
 conn --> worker : t_sent
 opt reused connection closed before any response byte
   worker -> conn : reconnect, write(http) again (once; retries = 1)
 end
 note right of worker
   t_start = t_k (scheduled)
-  schedule_delay = t_sent - t_k
+  schedule_delay = t_sent - t_k - connection_wait
 end note
 
 == streaming ==

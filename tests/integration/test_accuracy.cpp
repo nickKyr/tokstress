@@ -1,61 +1,87 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdlib>
+#include <iostream>
+#include <string>
+#include <string_view>
 
 #include "test_helpers.hpp"
 #include "tokstress/engine/engine.hpp"
 #include "tokstress/report/reporter.hpp"
 
 using namespace tokstress;
+using namespace std::chrono_literals;
+
+// Acceptance criterion: measured TTFT/TPOT within 1 ms (p50) of the mock's configured delays. The
+// mock's own send delay is measured separately; a run in which the mock itself was late says
+// nothing about the client and is skipped as invalid (docs/design.md, decision 2).
 
 namespace {
 
-/// Runs `streams` concurrent closed-loop requests against a mock with a fixed TTFT/ITL and
-/// asserts the measured p50 is within `tolerance` of the mock's configured value - the
-/// acceptance criterion ("measured TTFT/TPOT match the mock's configured delays within 1ms
-/// (p50)"). docs/design.md decision 2: the 2000-stream case is gated separately and treated as
-/// a trend rather than a hard default-suite gate, since shared CI runners cannot hold 1ms at
-/// that concurrency.
-void expect_accurate_at(unsigned streams, Duration tolerance) {
-    mock::MockConfig mock_cfg;
-    mock_cfg.ttft = std::chrono::milliseconds(50);
-    mock_cfg.itl = std::chrono::milliseconds(10);
-    mock_cfg.output_tokens = 5;
+constexpr Duration kTolerance = 1ms;
+constexpr Duration kMaxMockSendDelay = 200us;
+
+/// TOKSTRESS_REQUIRE_VALID=1 turns an invalid run into a failure: CI must not pass by skipping.
+[[nodiscard]] bool require_valid() {
+    const char* value = std::getenv("TOKSTRESS_REQUIRE_VALID");
+    return value != nullptr && std::string_view(value) == "1";
+}
+
+void expect_accurate(const mock::MockConfig& mock_cfg, unsigned streams, Duration warmup,
+                     double max_requests_per_s) {
     mock::MockServer server(mock_cfg);
     server.start();
 
     RunConfig cfg = test::config_for(server);
     cfg.concurrency = streams;
-    cfg.duration = std::chrono::seconds(3);
-    cfg.warmup = std::chrono::milliseconds(300);
-    cfg.workers = std::min(streams, 8U);
+    cfg.duration = 3s;
+    cfg.warmup = warmup;
+    cfg.workers = 8;
 
-    engine::Engine engine(cfg);
     report::Reporter null_reporter;
-    const auto summary = engine.run(null_reporter);
+    const auto summary = engine::Engine(cfg).run(null_reporter);
+    const auto mock_delay = server.send_delay();
 
-    ASSERT_GT(summary.ttft.count, 0);
-    const auto ttft_error = std::chrono::abs(summary.ttft.p50 - mock_cfg.ttft);
-    EXPECT_LE(ttft_error, tolerance)
-        << "measured TTFT p50=" << tokstress::to_millis(summary.ttft.p50) << "ms vs configured "
-        << tokstress::to_millis(mock_cfg.ttft) << "ms at " << streams << " streams";
+    std::cout << streams << " streams, " << summary.requests_per_s
+              << " req/s: ttft p50=" << to_millis(summary.ttft.p50) << " ms (configured "
+              << to_millis(mock_cfg.ttft) << "), tpot p50=" << to_millis(summary.tpot.p50)
+              << " ms (configured " << to_millis(mock_cfg.itl)
+              << "), mock send delay p50=" << to_millis(mock_delay.p50) << " ms\n";
 
-    ASSERT_GT(summary.tpot.count, 0);
-    const auto tpot_error = std::chrono::abs(summary.tpot.p50 - mock_cfg.itl);
-    EXPECT_LE(tpot_error, tolerance)
-        << "measured TPOT p50=" << tokstress::to_millis(summary.tpot.p50) << "ms vs configured "
-        << tokstress::to_millis(mock_cfg.itl) << "ms at " << streams << " streams";
+    // Ends up in the JUnit/XML report, for CI artifacts.
+    testing::Test::RecordProperty("ttft_overhead_ms",
+                                  std::to_string(to_millis(summary.ttft.p50 - mock_cfg.ttft)));
+    testing::Test::RecordProperty("tpot_overhead_ms",
+                                  std::to_string(to_millis(summary.tpot.p50 - mock_cfg.itl)));
+    testing::Test::RecordProperty("mock_send_delay_ms", std::to_string(to_millis(mock_delay.p50)));
+    testing::Test::RecordProperty("requests_per_s", std::to_string(summary.requests_per_s));
+    testing::Test::RecordProperty("errors", std::to_string(summary.error_count()));
+
+    ASSERT_GT(summary.succeeded, 0U);
+    EXPECT_EQ(summary.error_count(), 0U);
+    ASSERT_GT(mock_delay.count, 0U);
+    if (mock_delay.p50 > kMaxMockSendDelay) {
+        if (require_valid()) {
+            FAIL() << "invalid run (TOKSTRESS_REQUIRE_VALID=1): mock send delay p50 is "
+                   << to_millis(mock_delay.p50) << " ms, limit " << to_millis(kMaxMockSendDelay);
+        }
+        GTEST_SKIP() << "invalid run: the mock itself sent first tokens "
+                     << to_millis(mock_delay.p50) << " ms late (p50)";
+    }
+    EXPECT_LE(summary.requests_per_s, max_requests_per_s);
+    EXPECT_LE(std::chrono::abs(summary.ttft.p50 - mock_cfg.ttft), kTolerance);
+    EXPECT_LE(std::chrono::abs(summary.tpot.p50 - mock_cfg.itl), kTolerance);
 }
 
 }  // namespace
 
 TEST(AccuracyIntegration, WithinOneMillisecondAt100Streams) {
-    // A generous-but-meaningful tolerance for a shared/virtualized CI runner (observed overhead
-    // here is usually 1-2ms, but occasional scheduling contention on a shared sandbox can push
-    // it past 5ms); the design's 1ms target is validated more tightly by bench_e2e_overhead in
-    // benchmark/, which runs on dedicated hardware and reports the number directly rather than
-    // pass/fail.
-    expect_accurate_at(100, std::chrono::milliseconds(10));
+    mock::MockConfig mock_cfg;
+    mock_cfg.ttft = 50ms;
+    mock_cfg.itl = 10ms;
+    mock_cfg.output_tokens = 5;
+    expect_accurate(mock_cfg, 100, 1s, 1200.0);
 }
 
 TEST(AccuracyIntegration, WithinOneMillisecondAt2000StreamsWhenHeavyTestsEnabled) {
@@ -63,5 +89,71 @@ TEST(AccuracyIntegration, WithinOneMillisecondAt2000StreamsWhenHeavyTestsEnabled
         GTEST_SKIP() << "set TOKSTRESS_HEAVY_TESTS=1 to run the 2000-stream accuracy case "
                         "(docs/design.md decision 2)";
     }
-    expect_accurate_at(2000, std::chrono::milliseconds(5));
+    mock::MockConfig mock_cfg;
+    mock_cfg.ttft = 500ms;
+    mock_cfg.itl = 50ms;
+    mock_cfg.output_tokens = 5;
+    mock_cfg.ttft_jitter = 200ms;  // during warm-up only: staggers the streams
+    mock_cfg.jitter_duration = 1500ms;
+    expect_accurate(mock_cfg, 2000, 3s, 3000.0);
+}
+
+// --- the mock's own timing -------------------------------------------------------------------
+
+TEST(MockTiming, SendDelayCoversEveryResponseAndIsNeverEarly) {
+    mock::MockConfig mock_cfg;
+    mock_cfg.ttft = 20ms;
+    mock_cfg.itl = 1ms;
+    mock_cfg.output_tokens = 3;
+    for (const Duration spin : {Duration(2ms), Duration::zero()}) {
+        mock_cfg.spin = spin;
+        mock::MockServer server(mock_cfg);
+        server.start();
+        EXPECT_EQ(server.send_delay().count, 0U);
+        RunConfig cfg = test::config_for(server);
+        cfg.duration = 300ms;
+        report::Reporter reporter;
+        const auto summary = engine::Engine(cfg).run(reporter);
+        const auto delay = server.send_delay();
+        EXPECT_EQ(delay.count, summary.total_requests);
+        EXPECT_GE(delay.p50, Duration::zero());
+        EXPECT_LE(delay.p50, delay.p90);
+        EXPECT_LE(delay.p90, delay.p99);
+        EXPECT_LE(delay.p99, delay.max);
+    }
+}
+
+TEST(MockTiming, JitterStopsAfterJitterDuration) {
+    mock::MockConfig mock_cfg;
+    mock_cfg.ttft = 20ms;
+    mock_cfg.itl = 1ms;
+    mock_cfg.output_tokens = 2;
+    mock_cfg.ttft_jitter = 20ms;
+    mock_cfg.jitter_duration = 300ms;
+    mock::MockServer server(mock_cfg);
+    server.start();
+    RunConfig cfg = test::config_for(server);
+    cfg.warmup = 500ms;  // covers the jittered part
+    report::Reporter reporter;
+    const auto summary = engine::Engine(cfg).run(reporter);
+    ASSERT_GT(summary.ttft.count, 0U);
+    // With +/-20 ms jitter half the responses would come early; without it none can.
+    EXPECT_GE(to_millis(summary.ttft.p50), 19.9);
+    EXPECT_LT(to_millis(summary.ttft.p90), 39.0);
+}
+
+TEST(MockTiming, StopsPromptlyWithResponsesPending) {
+    mock::MockConfig mock_cfg;
+    mock_cfg.ttft = 1h;
+    RunConfig cfg;
+    {
+        mock::MockServer server(mock_cfg);
+        server.start();
+        cfg = test::config_for(server);
+        cfg.duration = 200ms;
+        cfg.ttft_timeout = 100ms;
+        report::Reporter reporter;
+        (void)engine::Engine(cfg).run(reporter);
+    }  // must neither hang nor touch freed state (sanitizer builds)
+    SUCCEED();
 }

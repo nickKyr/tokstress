@@ -54,6 +54,9 @@ struct RunConfig {
     unsigned workers = 0;  ///< 0 == min(hardware_concurrency, 8), resolved by the engine
     std::uint64_t seed = 42;
     bool prewarm_connections = true;
+    unsigned max_connections = 0;  ///< over all workers; 0 == unlimited
+    bool pin_threads = false;      ///< pin workers to CPUs (Linux only)
+    bool precise_timers = false;   ///< open loop: poll before each scheduled send (costs CPU)
     /// Abort the run at this many errors in a row; 0 == never, unset == automatic (see
     /// `effective_max_consecutive_errors`).
     std::optional<std::uint64_t> max_consecutive_errors;

@@ -170,6 +170,45 @@ TEST(RequestTimeout, ServerCloseIsStillADisconnect) {
     EXPECT_TRUE(exchange({kUnframed + "abc", "", true}).outcome.ok) << "EOF ends an unframed body";
 }
 
+TEST(RequestTimeout, PassedDeadlineSendsNothingAndKeepsTheConnection) {
+    mock::MockConfig mock_cfg;
+    mock_cfg.ttft = 1ms;
+    mock::MockServer server(mock_cfg);
+    server.start();
+    asio::io_context io;
+    net::Endpoint endpoint;
+    endpoint.host = "127.0.0.1";
+    endpoint.port = std::to_string(server.port());
+    net::Http1Client client(io.get_executor(), endpoint, nullptr);
+    asio::co_spawn(
+        io,
+        [&]() -> asio::awaitable<void> {
+            co_await client.ensure_connected(1s);
+            const auto past = tokstress::now() - 1ms;
+            const auto future = tokstress::now() + 1h;
+            net::HttpRequest request;
+            request.target = "/v1/chat/completions";
+            request.body = "{}";
+            for (const auto& d : {net::SendDeadlines{past, future, future},
+                                  net::SendDeadlines{future, past, future},
+                                  net::SendDeadlines{future, future, past}}) {
+                const auto outcome =
+                    co_await client.send(request, [](std::string_view) { return true; }, d);
+                EXPECT_FALSE(outcome.request_sent);
+                EXPECT_NE(outcome.error, ErrorKind::None);
+                EXPECT_TRUE(client.is_open());
+            }
+            const auto outcome = co_await client.send(
+                request, [](std::string_view) { return true; },
+                net::SendDeadlines{future, future, future});
+            EXPECT_TRUE(outcome.ok) << "the connection is still usable";
+            EXPECT_TRUE(outcome.request_sent);
+        },
+        asio::detached);
+    io.run();
+    EXPECT_EQ(server.request_count(), 1U);
+}
+
 TEST(RequestTimeout, SlowStreamIsReportedEndToEnd) {
     mock::MockConfig mock_cfg;
     mock_cfg.ttft = 5ms;

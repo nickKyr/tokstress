@@ -36,6 +36,7 @@ package arrival {
   ArrivalProcess <|.. PoissonArrival
   ArrivalProcess <|.. ConstantRateArrival
   note bottom of PoissonArrival : rate/W per worker;\nsuperposition == Poisson(rate)
+  note bottom of ConstantRateArrival : slot i at t0 + i/rate;\nworker w takes i % W == w
 }
 
 package backend {
@@ -83,6 +84,8 @@ package engine {
     - rng : mt19937_64
   }
   Engine o--> "W" Worker
+  class run_precise <<function template>>
+  Worker ..> run_precise : --precise-timers
   Engine --> Reporter
   Engine *--> RunControl
   Worker --> RunControl
@@ -95,18 +98,25 @@ package engine {
 }
 
 package net {
-  class ConnectionPool
-  class Connection {
-    - read_buffer : array<char, 65536>
-    - json : simdjson::ondemand::parser
+  class ConnectionPool {
+    + acquire(deadline) : Lease
+    + release(client, keep_alive)
+    - waiters : FIFO
   }
+  interface HttpClient {
+    + ensure_connected(timeout)
+    + send(request, sink, deadlines) : HttpOutcome
+  }
+  class Http1Client {
+    - read_array : array<char, 65536>
+  }
+  HttpClient <|.. Http1Client
   class SseParser {
     + feed(bytes, on_field, on_dispatch)
     + reset()
   }
-  ConnectionPool o--> "*" Connection
-  Connection --> SseParser
-  Connection ..> BackendAdapter : parse_event
+  ConnectionPool o--> "*" HttpClient
+  Worker --> SseParser
 }
 
 package stats {
@@ -114,6 +124,7 @@ package stats {
     + seq, worker, warmup, truncated
     + error : ErrorKind
     + retries : uint8
+    + connection_wait : Duration
     + scheduled, sent, first_byte, first_token, completed : TimePoint
     + prompt_tokens, output_tokens, content_events : uint32
     + max_output_tokens : uint32
@@ -121,7 +132,7 @@ package stats {
     + effective_finish_reason() : FinishReason
   }
   class WorkerRecorder {
-    + records : vector<RequestRecord>
+    + records : deque<RequestRecord>
     + itl, schedule_delay : HdrHistogram
   }
   class HdrHistogram {
@@ -139,11 +150,14 @@ package stats {
     + errors_by_kind, http_errors_by_status : map
     + retries : uint64
     + abort_reason : optional<string>
+    + precise_timers : bool
+    + client_saturated() : bool
     + goodput : optional<double>
     + mean_prompt_tokens, mean_max_output_tokens : optional<double>
     + mean_output_tokens : double
     + finished_stop, finished_length, finished_other, finished_unknown : uint64
-    + schedule_delay : Percentiles
+    + schedule_delay, connection_wait : Percentiles
+    + connection_waits : uint64
   }
   WorkerRecorder o--> "2" HdrHistogram
   WorkerRecorder o--> "*" RequestRecord
@@ -159,7 +173,7 @@ class GeneratedRequest {
 }
 class StreamEvent {
   + kind : Content | Empty | Usage | Done | Malformed
-  + content : string_view
+  + content : string
   + usage : optional<TokenUsage>
   + finish_reason : optional<FinishReason>
 }
