@@ -4,6 +4,7 @@
 #include <array>
 #include <cctype>
 #include <charconv>
+#include <cstdint>
 
 namespace tokstress::net {
 
@@ -18,8 +19,10 @@ namespace {
     return value;
 }
 
-/// IMF-fixdate, the only HTTP date format servers may generate (RFC 9110, 5.6.7).
-[[nodiscard]] std::optional<std::chrono::sys_seconds> parse_http_date(std::string_view s) {
+/// IMF-fixdate, the only HTTP date format servers may generate (RFC 9110, 5.6.7), as seconds since
+/// the epoch. Never a `system_clock::time_point`: libstdc++ counts those in int64 nanoseconds,
+/// which end in 2262, and a server may send any year up to 9999.
+[[nodiscard]] std::optional<std::int64_t> parse_http_date(std::string_view s) {
     static constexpr std::array<std::string_view, 12> kMonths = {
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
     if (s.size() != 29 || s.substr(3, 2) != ", " || s.substr(25) != " GMT" || s[19] != ':' ||
@@ -43,8 +46,8 @@ namespace {
     if (!date.ok()) {
         return std::nullopt;
     }
-    return std::chrono::sys_days{date} + std::chrono::hours{*hour} + std::chrono::minutes{*minute} +
-           std::chrono::seconds{*second};
+    const std::chrono::seconds days{std::chrono::sys_days{date}.time_since_epoch()};
+    return days.count() + std::int64_t{*hour} * 3600 + std::int64_t{*minute} * 60 + *second;
 }
 
 }  // namespace
@@ -67,17 +70,12 @@ std::optional<Duration> parse_retry_after(std::string_view value,
     if (!date) {
         return std::nullopt;
     }
-    if (*date <= now) {
-        return Duration::zero();
-    }
-    // Compared in seconds: the difference to a date far in the future overflows nanoseconds.
-    const auto wait = std::chrono::ceil<std::chrono::seconds>(
-        *date - std::chrono::floor<std::chrono::seconds>(now));
-    // Also the comparison: in nanoseconds, `wait` would overflow.
-    if (wait >= std::chrono::ceil<std::chrono::seconds>(kMaxRetryAfter)) {
-        return kMaxRetryAfter;
-    }
-    return std::chrono::duration_cast<Duration>(wait);
+    // All in whole seconds until the delay is clamped: a date far ahead overflows nanoseconds.
+    const std::int64_t now_s =
+        std::chrono::floor<std::chrono::seconds>(now.time_since_epoch()).count();
+    const std::int64_t limit_s = std::chrono::ceil<std::chrono::seconds>(kMaxRetryAfter).count();
+    const std::int64_t wait_s = std::clamp<std::int64_t>(*date - now_s, 0, limit_s);
+    return std::chrono::duration_cast<Duration>(std::chrono::seconds{wait_s});
 }
 
 }  // namespace tokstress::net
