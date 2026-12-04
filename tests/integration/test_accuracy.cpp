@@ -3,11 +3,14 @@
 #include <algorithm>
 #include <cstdlib>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "test_helpers.hpp"
 #include "tokstress/engine/engine.hpp"
+#include "tokstress/event_loop.hpp"
 #include "tokstress/report/reporter.hpp"
 
 using namespace tokstress;
@@ -156,4 +159,32 @@ TEST(MockTiming, StopsPromptlyWithResponsesPending) {
         (void)engine::Engine(cfg).run(reporter);
     }  // must neither hang nor touch freed state (sanitizer builds)
     SUCCEED();
+}
+
+// `--precise-timers` promises sends within 0.5 ms of their schedule. Only meaningful in a Release
+// build on a quiet machine, so it runs only where TOKSTRESS_REQUIRE_VALID=1 is set: the accuracy
+// job. Elsewhere the unit test RunPrecise.TimersFireInOrderNeverEarlyAndRoughlyOnTime checks
+// behaviour.
+TEST(AccuracyIntegration, PreciseTimersFireWithinHalfAMillisecond) {
+    if (!require_valid()) {
+        GTEST_SKIP() << "timer precision is checked by the accuracy job (Release build, "
+                        "TOKSTRESS_REQUIRE_VALID=1)";
+    }
+    std::vector<Duration> late;
+    for (int i = 0; i < 21; ++i) {
+        asio::io_context io;
+        asio::steady_timer timer(io, 10ms);
+        const TimePoint due = timer.expiry();
+        std::optional<TimePoint> pending = due;
+        timer.async_wait([&](const asio::error_code&) {
+            late.push_back(tokstress::now() - due);
+            pending.reset();
+        });
+        run_precise(io, kDefaultSpin, [&] { return pending; });
+    }
+    ASSERT_EQ(late.size(), 21U);
+    std::sort(late.begin(), late.end());
+    const double median_ms = to_millis(late[late.size() / 2]);
+    testing::Test::RecordProperty("precise_timer_late_p50_ms", std::to_string(median_ms));
+    EXPECT_LT(median_ms, 0.5);  // plain timers: ~1 ms late on macOS
 }

@@ -55,7 +55,6 @@ set(slow_tests
     AbortAfter.LongGenerationsDoNotAbort
     AbortAfter.OutageLongerThanTheWindowAborts
     AbortAfter.TokensAreSignsOfLife
-    AccuracyIntegration.*
     ArrivalSpacing.*
     CliSubprocess.AbortAfterExitsOneWithAClearErrorAndPartialResults
     ClosedLoopBackoff.BrokenStreams
@@ -80,8 +79,18 @@ set(slow_tests
     StaleConnection.IdleCloseIsRetriedOnAFreshConnection
     WarmupExclusionIntegration.SlowWarmupDoesNotAffectMeasuredStatistics)
 list(JOIN slow_tests ":" slow_filter)
+# The accuracy criterion and timer precision: slow too, and also labelled
+# accuracy (ctest -L accuracy). They only mean something in a Release build on a
+# quiet machine; the accuracy CI job runs them with TOKSTRESS_REQUIRE_VALID=1,
+# elsewhere they skip invalid runs.
+set(accuracy_filter "AccuracyIntegration.*")
 gtest_discover_tests(
   tokstress_tests TEST_FILTER "${slow_filter}"
   TEST_LIST tokstress_slow_tests
   PROPERTIES LABELS slow)
-gtest_discover_tests(tokstress_tests TEST_FILTER "-${slow_filter}")
+gtest_discover_tests(
+  tokstress_tests TEST_FILTER "${accuracy_filter}"
+  TEST_LIST tokstress_accuracy_tests
+  PROPERTIES LABELS "slow;accuracy")
+gtest_discover_tests(tokstress_tests TEST_FILTER
+                     "-${slow_filter}:${accuracy_filter}")

@@ -45,6 +45,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   of CPU.
 - *Client saturated* warning when the p50 of `schedule_delay` or of the wait to connect exceeds 1 ms (documented, but never printed).
 - `TOKSTRESS_REQUIRE_VALID=1` and a manual/nightly `accuracy` CI job.
+- ctest label `accuracy` for the `AccuracyIntegration` tests.
 - Mock server: `--spin-us` (poll before token deadlines, default 2000), `--ttft-jitter-ms`,
   `GET /__send_delay`.
 - `attempted_requests_per_s`, `http_errors_by_status`, `retries` and `abort_reason` in
@@ -83,6 +84,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `Retry-After` dates after 2262 were read as 0 s on Linux (libstdc++ counts `system_clock` in
+  nanoseconds, which overflow); they are now capped at 24 h on every platform.
+- The unit test for `--precise-timers` failed on busy or virtualized runners: it checks behaviour now
+  (in order, never early, p50 under 5 ms); the 0.5 ms precision is checked only in the Release
+  `accuracy` job (`AccuracyIntegration.PreciseTimersFireWithinHalfAMillisecond`).
 - **Results of repeated runs with the default seed were optimistic.** Every run without `--seed` used
   seed 42 and sent the same prompts as the previous one, which llama.cpp then answered from its
   prompt cache. Measured with Poisson 2/s and ~57-token prompts: 97 % of the prompt tokens cached and

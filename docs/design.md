@@ -602,6 +602,13 @@ Integration tests against the in-process mock (`tests/integration/`):
   `TOKSTRESS_HEAVY_TESTS=1`. A run whose mock send delay exceeds 0.2 ms (p50) is skipped as invalid,
   or fails with `TOKSTRESS_REQUIRE_VALID=1` (the manual/nightly `accuracy` CI job sets it); the
   2,000-stream case needs an optimized build, because the Debug mock cannot keep up.
+- timer precision: `--precise-timers` fires within 0.5 ms of the deadline (p50 of 21 timers):
+  `AccuracyIntegration.PreciseTimersFireWithinHalfAMillisecond`, run only with
+  `TOKSTRESS_REQUIRE_VALID=1`, i.e. in the Release accuracy job. The unit test
+  `RunPrecise.TimersFireInOrderNeverEarlyAndRoughlyOnTime` checks behaviour only (in deadline order,
+  never early, p50 under 5 ms), so it cannot fail on a busy shared runner: under Docker Desktop's
+  Linux VM the p50 was 0.6-0.9 ms in Debug and coverage builds alike. `ctest -L accuracy` lists the
+  `AccuracyIntegration` tests.
 - errors: connection refused (closed port), HTTP 429/500 injection, mid-stream disconnect, stall
   past `--first-byte-timeout`, headers but no token past `--ttft-timeout` -> each classified, counted, and the run completes with a non-zero error
   rate instead of crashing.

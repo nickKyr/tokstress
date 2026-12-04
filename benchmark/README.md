@@ -27,4 +27,7 @@ TOKSTRESS_HEAVY_TESTS=1 ./build/accuracy/tests/tokstress_tests --gtest_filter='A
 ```
 
 A run with a late mock is skipped; add `TOKSTRESS_REQUIRE_VALID=1` to make it fail instead, as the
-`accuracy` CI job does.
+`accuracy` CI job does. The same variable enables
+`AccuracyIntegration.PreciseTimersFireWithinHalfAMillisecond` (`--precise-timers` within 0.5 ms, p50),
+which is skipped without it: timer precision says nothing on a shared runner or in an instrumented
+build. `ctest -L accuracy` lists all these tests.

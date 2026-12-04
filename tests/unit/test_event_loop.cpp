@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <functional>
+#include <memory>
 #include <optional>
+#include <set>
 #include <vector>
 
 #include "tokstress/event_loop.hpp"
@@ -59,20 +61,38 @@ TEST(RunPrecise, ServesOtherHandlersWhileSpinning) {
     EXPECT_GT(other, 10);
 }
 
-TEST(RunPrecise, TimersFireOnTime) {
+// Behaviour only, with a wide bound: shared CI runners and instrumented builds are not timing
+// tests. The 0.5 ms precision is checked by
+// AccuracyIntegration.PreciseTimersFireWithinHalfAMillisecond in the Release accuracy job.
+TEST(RunPrecise, TimersFireInOrderNeverEarlyAndRoughlyOnTime) {
+    constexpr int kTimers = 21;
+    asio::io_context io;
+    const TimePoint start = tokstress::now();
+    std::vector<std::unique_ptr<asio::steady_timer>> timers;
+    std::multiset<TimePoint> pending;
+    std::vector<int> order;
     std::vector<Duration> late;
-    for (int i = 0; i < 21; ++i) {
-        asio::io_context io;
-        asio::steady_timer timer(io, 10ms);
-        const TimePoint due = timer.expiry();
-        std::optional<TimePoint> pending = due;
-        timer.async_wait([&](const asio::error_code&) {
-            late.push_back(tokstress::now() - due);
-            pending.reset();
+    // Created out of order (7 and 21 are coprime), due 1 ms apart from 10 ms on.
+    for (int i = 0; i < kTimers; ++i) {
+        const int k = (i * 7) % kTimers;
+        const TimePoint due = start + 10ms + k * 1ms;
+        auto& timer = *timers.emplace_back(std::make_unique<asio::steady_timer>(io, due));
+        pending.insert(due);
+        timer.async_wait([&, k, due](const asio::error_code& ec) {
+            ASSERT_FALSE(ec);
+            const TimePoint fired = tokstress::now();
+            EXPECT_GE(fired, due) << "timer " << k << " fired early";
+            order.push_back(k);
+            late.push_back(fired - due);
+            pending.erase(pending.find(due));
         });
-        run_precise(io, kDefaultSpin, [&] { return pending; });
     }
-    ASSERT_EQ(late.size(), 21U);
+    run_precise(io, kDefaultSpin, [&]() -> std::optional<TimePoint> {
+        return pending.empty() ? std::nullopt : std::optional(*pending.begin());
+    });
+
+    ASSERT_EQ(order.size(), static_cast<std::size_t>(kTimers));
+    EXPECT_TRUE(std::is_sorted(order.begin(), order.end())) << "fired out of deadline order";
     std::sort(late.begin(), late.end());
-    EXPECT_LT(to_millis(late[late.size() / 2]), 0.5);  // plain timers: ~1 ms late on macOS
+    EXPECT_LT(to_millis(late[late.size() / 2]), 5.0);
 }
