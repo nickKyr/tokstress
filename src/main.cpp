@@ -49,7 +49,7 @@ CLI::Option* add_duration_option(CLI::App& app, const std::string& name, tokstre
 }
 
 void add_length_dist_options(CLI::App& app, const std::string& prefix,
-                             tokstress::LengthDistribution& dist) {
+                             tokstress::LengthDistribution& dist, const std::string& note = {}) {
     app.add_option_function<std::string>(
            "--" + prefix + "-dist",
            [&dist, prefix](const std::string& text) {
@@ -66,7 +66,7 @@ void add_length_dist_options(CLI::App& app, const std::string& prefix,
            },
            "length distribution shape for " + prefix + " tokens")
         ->default_val("fixed");
-    app.add_option("--" + prefix + "-mean", dist.mean, prefix + " token length mean");
+    app.add_option("--" + prefix + "-mean", dist.mean, prefix + " token length mean" + note);
     app.add_option("--" + prefix + "-spread", dist.spread,
                    prefix + " token length spread (uniform: half-width, normal: stddev)");
     app.add_option("--" + prefix + "-min", dist.min_tokens, "minimum " + prefix + " tokens");
@@ -151,7 +151,10 @@ int main(int argc, char** argv) {
         "max time for the whole response, from sending the request (default 600s, 0 = no limit)");
 
     app.add_option("--workers", cfg.workers, "worker threads (0 = min(hardware_concurrency, 8))");
-    app.add_option("--seed", cfg.seed, "PRNG seed, for reproducible synthetic workloads");
+    app.add_option(
+        "--seed", cfg.seed,
+        "PRNG seed (default: random per run); the same seed sends the same prompts, which "
+        "the server may still have cached");
     app.add_flag("--no-prewarm{false}", cfg.prewarm_connections,
                  "disable opening connections before the run starts");
     app.add_flag(
@@ -161,6 +164,10 @@ int main(int argc, char** argv) {
     app.add_option("--max-connections", cfg.max_connections,
                    "open connections over all workers; further requests queue, still timed from "
                    "their planned send (0 = unlimited, the default)");
+    add_duration_option(app, "--max-idle", cfg.max_idle,
+                        "close connections idle for longer instead of reusing them, before the "
+                        "server does (default "
+                        "3s, 0 = no limit)");
     app.add_option("--connect-concurrency", cfg.connect_concurrency,
                    "connects running at once over all workers, at least 1 per worker (default "
                    "max(8, workers))");
@@ -184,12 +191,16 @@ int main(int argc, char** argv) {
         },
         "workload source (synthetic|jsonl)");
     app.add_option("--dataset", cfg.dataset_path, "JSONL dataset path (workload=jsonl)");
-    add_length_dist_options(app, "input", cfg.input_len);
+    const std::string approximate =
+        " (approximate: prompts are sized as 4 characters per token, see \"input mean\" in the "
+        "summary)";
+    add_length_dist_options(app, "input", cfg.input_len, approximate);
     add_length_dist_options(app, "output", cfg.output_len);
 
     app.add_option("--prefix-groups", cfg.prefix_groups,
                    "number of shared-prefix groups (0 = disabled)");
-    app.add_option("--prefix-tokens", cfg.prefix_tokens, "shared system-prompt length, in tokens");
+    app.add_option("--prefix-tokens", cfg.prefix_tokens,
+                   "shared system-prompt length, in tokens" + approximate);
 
     // Bound to plain locals (not cfg.slo.* directly, since those are optional<Duration> and
     // must stay nullopt unless the flag - or the YAML config - actually sets one); copied into
@@ -240,8 +251,10 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    std::cerr << "tokstress: " << cfg.url << " model=" << cfg.model
-              << " api_key=" << redact_api_key(cfg.api_key) << '\n';
+    resolve_seed(cfg);
+    std::cerr << "tokstress: " << cfg.url << " model=" << cfg.model << " seed=" << *cfg.seed
+              << (cfg.seed_random ? " (random)" : "") << " api_key=" << redact_api_key(cfg.api_key)
+              << '\n';
 
     try {
         report::MultiReporter reporter;

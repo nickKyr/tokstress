@@ -67,6 +67,21 @@ std::string format_summary(const stats::RunSummary& summary) {
     }
     fmt::format_to(it, "\n");
 
+    fmt::format_to(it, "cached prompt tokens: ");
+    if (summary.mean_cached_prompt_tokens) {
+        fmt::format_to(it, "mean={:.1f}", *summary.mean_cached_prompt_tokens);
+        if (summary.cached_prompt_share) {
+            fmt::format_to(it, ", {:.1f}% of input", *summary.cached_prompt_share * 100.0);
+        }
+        if (summary.cache_reported < summary.succeeded) {
+            fmt::format_to(it, " (reported for {} of {} requests)", summary.cache_reported,
+                           summary.succeeded);
+        }
+        fmt::format_to(it, "\n");
+    } else {
+        fmt::format_to(it, "n/a (not reported by the server)\n");
+    }
+
     fmt::format_to(it, "finish: {} hit length limit, {} stopped early", summary.finished_length,
                    summary.finished_stop);
     if (summary.finished_other > 0) {
@@ -93,6 +108,13 @@ std::string format_summary(const stats::RunSummary& summary) {
         fmt::format_to(it, "  ({} requests waited for a connection; included in ttft and e2e)\n",
                        summary.connection_waits);
     }
+    if (const auto n = summary.timed_out(); n > 0) {
+        fmt::format_to(it,
+                       "note: {} {} ({:.1f}%) timed out and {} excluded from the latencies "
+                       "above\n",
+                       n, n == 1 ? "request" : "requests", summary.timed_out_rate() * 100.0,
+                       n == 1 ? "is" : "are");
+    }
     if (summary.sends_late()) {
         fmt::format_to(
             it,
@@ -118,6 +140,13 @@ std::string format_summary(const stats::RunSummary& summary) {
                        "note: requests waited {:.2f} ms (p50) for one of the --max-connections "
                        "connections, which is included in the latencies above.\n",
                        tokstress::to_millis(summary.pool_wait.p50));
+    }
+    if (summary.prompts_seen_before()) {
+        fmt::format_to(it,
+                       "WARNING: the server had {:.1f}% of the prompt tokens cached: it has likely "
+                       "seen these prompts before (a rerun with the same --seed {}?), so TTFT is "
+                       "optimistic. Use a new seed, or restart the server.\n",
+                       summary.cached_prompt_share.value_or(0.0) * 100.0, summary.seed);
     }
     return out;
 }

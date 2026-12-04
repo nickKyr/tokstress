@@ -24,20 +24,23 @@ class ConnectionPool {
 public:
     ConnectionPool(asio::any_io_executor executor, Endpoint endpoint, asio::ssl::context* ssl_ctx,
                    std::size_t max_connections, std::size_t connect_limit = 8,
-                   std::shared_ptr<AddressBook> addresses = nullptr)
+                   std::shared_ptr<AddressBook> addresses = nullptr,
+                   Duration max_idle = Duration::zero())
         : executor_(std::move(executor)),
           endpoint_(std::move(endpoint)),
           ssl_ctx_(ssl_ctx),
           max_connections_(max_connections),
           limiter_(executor_, connect_limit),
-          addresses_(addresses ? std::move(addresses) : std::make_shared<AddressBook>(endpoint_)) {}
+          addresses_(addresses ? std::move(addresses) : std::make_shared<AddressBook>(endpoint_)),
+          max_idle_(max_idle) {}
 
     struct Lease {
         std::shared_ptr<HttpClient> client;  ///< null if `deadline` passed while waiting
         Duration waited{};                   ///< time spent queueing; zero if there was no queue
     };
 
-    /// Returns an idle connection, or a new one, or - at `max_connections` - the next one released,
+    /// Closes connections idle for longer than `max_idle`, then
+    /// returns an idle connection, or a new one, or - at `max_connections` - the next one released,
     /// in FIFO order. The client may not be connected yet; the caller calls `ensure_connected()`
     /// and must hand it back with `release()`.
     [[nodiscard]] asio::awaitable<Lease> acquire(TimePoint deadline);
@@ -45,6 +48,9 @@ public:
     /// Takes a client back: to the oldest waiter or the idle list if the server allowed keep-alive;
     /// otherwise it is closed and its slot freed (a waiter then gets a new client).
     void release(std::shared_ptr<HttpClient> client, bool keep_alive);
+
+    /// Counts the idle time of all idle (pre-warmed) connections from now on.
+    void restart_idle_clock();
 
     /// Waits for a client's turn to connect. If granted, `connect()` must follow.
     [[nodiscard]] asio::awaitable<ConnectLimiter::Turn> wait_to_connect(TimePoint deadline) {
@@ -78,6 +84,13 @@ private:
         std::shared_ptr<HttpClient> client;  ///< set by `release()` before it cancels `timer`
     };
 
+    struct Idle {
+        std::shared_ptr<HttpClient> client;
+        TimePoint since;
+    };
+
+    void close_idle_too_long();
+
     asio::any_io_executor executor_;
     Endpoint endpoint_;
     asio::ssl::context* ssl_ctx_;
@@ -85,7 +98,8 @@ private:
     ConnectLimiter limiter_;
     std::shared_ptr<AddressBook> addresses_;
     std::size_t active_ = 0;
-    std::vector<std::shared_ptr<HttpClient>> idle_;
+    Duration max_idle_;      ///< zero == no limit
+    std::deque<Idle> idle_;  ///< longest idle first
     std::deque<std::shared_ptr<Waiter>> waiters_;
 };
 

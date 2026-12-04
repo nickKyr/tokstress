@@ -39,12 +39,13 @@ export TOKSTRESS_API_KEY=sk-...            # or OPENAI_API_KEY
 ## Example output
 
 ```
-tokstress: http://localhost:8000/v1 model=demo api_key=(none)
+tokstress: http://localhost:8000/v1 model=demo seed=6046301298213347842 (random) api_key=(none)
 
 === tokstress summary ===
 requests: 416 measured, 416 succeeded, 0 truncated, 0 errors (0.00% error rate)
 throughput: 138.67 req/s, 1386.7 tok/s (attempted: 138.67 req/s)
 tokens/request: input mean=512.0, output mean=10.0 (max_tokens mean=128.0)
+cached prompt tokens: n/a (not reported by the server)
 finish: 0 hit length limit, 416 stopped early
 goodput: n/a (no SLOs set)
 latency:
@@ -59,8 +60,8 @@ Plus, in `--output-dir` (default `results/`):
 
 | file | contents |
 |---|---|
-| `summary.json` | the same numbers as the stdout table, as JSON; `schema_version` (currently 2) changes whenever the layout does. `successful_requests_per_s` counts successful requests, `attempted_requests_per_s` all measured ones |
-| `raw.jsonl` | one JSON object per request (including warm-up/truncated ones, flagged - not omitted), with `max_output_tokens`, `finish_reason` and `retries` |
+| `summary.json` | the same numbers as the stdout table, as JSON; `schema_version` (currently 4) changes whenever the layout does. `successful_requests_per_s` counts successful requests, `attempted_requests_per_s` all measured ones, `timed_out` those that hit a time limit, `seed` the seed the run used (`seed_random` if it was drawn), `prompts_seen_before` whether the cache warning below was printed |
+| `raw.jsonl` | one JSON object per request (including warm-up/truncated ones, flagged - not omitted), with `max_output_tokens`, `finish_reason`, `retries`, `prompt_hash` (16 hex digits, the same for the same messages, in any run) and, if reported, `cached_prompt_tokens` |
 | `report.csv` | the same per-request data as `raw.jsonl`, for spreadsheets |
 
 ## How to read the metrics
@@ -75,9 +76,11 @@ Plus, in `--output-dir` (default `results/`):
 | **schedule_delay** | `sent - scheduled - connection_wait`; always ~0 in closed loop. In open loop, this is the client-health signal: if its p50 is above ~1ms, the client itself is saturated and the run's other numbers are no longer trustworthy - tokstress prints a *client saturated* warning (also if the p50 wait for a turn to connect is above 1 ms; waiting for one of the `--max-connections` you set is only a note); rerun with more `--workers`, a lower `--rate`, or `--precise-timers` (see [Timer precision](#timer-precision)) |
 | **req/s, tok/s** | **successful** requests and their tokens over the measurement window (warm-up excluded); `attempted` counts every measured request; `tok/s` is marked "(est.)" if any request fell back to counting SSE delta events because the server never sent `usage` |
 | **tokens/request** | means over succeeded requests: prompt tokens (from `usage`; `n/a` if the server never sent it), output tokens, and the `max_tokens` cap requested. An output mean well below the cap means the model is stopping early, which changes how TPOT and tok/s should be read |
+| **cached prompt tokens** | mean over succeeded requests, and share of their input, that the server answered from its prompt (prefix) cache: `usage.prompt_tokens_details.cached_tokens`, or llama.cpp's `timings.cache_n`. `n/a` if the server reports neither (vLLM needs `--enable-prompt-tokens-details`). Cached tokens cost almost no prefill, so a high share means a TTFT that uncached prompts would not get (see [Prompts and the prompt cache](#prompts-and-the-prompt-cache)) |
 | **finish** | succeeded requests by why they ended: *hit length limit* (`finish_reason: length`) vs *stopped early* (`stop`: EOS or a stop sequence). When the server sends no `finish_reason`, it is inferred from `usage` counts (`output >= max_tokens` is length); `other`/`unknown` are shown only when non-zero |
 | **goodput** | share of *measured* requests that both succeeded and met every configured `--slo-*` threshold; `n/a (no SLOs set)` without any `--slo-*` flag (`null` in `summary.json`) |
 | **error rate** | share of measured requests that errored, broken down by kind: `connect_refused` and `connect_reset` (see [Connecting and reconnecting](#connecting-and-reconnecting)), `connect_failed` (other connect errors: DNS, unreachable, TLS), `connect_timeout`, `connection_wait_timeout` (never sent: a deadline passed while it was still queueing for a connection or connecting; the other timeouts are only for requests that were sent), `first_byte_timeout` (no response byte within `--first-byte-timeout`), `ttft_timeout` (no first content token within `--ttft-timeout`), `request_timeout` (tokstress gave up: response not complete within `--request-timeout`, measured over the whole request), `http_error` (with counts per status code), `no_response` (closed before any response byte), `mid_stream_disconnect` (the *server* closed after at least one byte), `incomplete_stream` (ended without `[DONE]` or `finish_reason`), `malformed_response`, `missing_usage`, `cancelled`. Failed requests contribute no TTFT/TPOT/ITL/E2E samples; a latency row with no samples prints `n/a` (`null` in `summary.json`) |
+| **timed out** | `N requests (X%) timed out and are excluded from the latencies above` appears when requests hit any time limit (all `*_timeout` kinds). TTFT, TPOT, ITL and E2E only cover requests that succeeded, and timeouts remove precisely the slowest ones (survivorship bias): the percentiles then look better than what users got, and cannot exceed the limit. Judge such a run by its timeout share and goodput, or raise the limits. Truncated requests (still running when the drain ended) are missing in the same way. `schedule_delay` and `connection_wait` do include failed requests |
 | **retries** | requests resent because a reused keep-alive connection failed before any response byte arrived (usually closed by the server while idle). At most once per request; never after a response byte, a timeout, or on a fresh connection. TTFT and E2E run from the original planned send, not from the retry, so the delay is included. Shown only when non-zero |
 
 All percentiles are mean/p50/p90/p99/max, backed by an HdrHistogram-style histogram (3
@@ -131,8 +134,45 @@ the same in all modes and is checked whenever a request fails:
 - If the server needs longer than 10 s to produce *any* token, 3 quick failures are enough to abort at
   the next one; raise `--abort-after` above the expected prefill time.
 - Poisson and constant-rate runs keep their schedule until then, without backing off; closed-loop
-  slots back off after a failed connect or `no_response`. Warm-up requests count; failures while
+  slots back off after every failure (below). Warm-up requests count; failures while
   draining, after the planned end, do not.
+
+### Backoff after failures
+
+In closed loop, a slot whose request failed **for any reason** (timeout, HTTP error, failed connect,
+broken stream) pauses before its next one: 50 ms, doubling to 500 ms, back to 50 ms after a success.
+Otherwise a server that rejects requests instantly would be hit thousands of times per second. A
+`Retry-After` on a 429 or 503 (seconds or HTTP date) makes that slot wait at least that long, at most
+to the end of the run. While slots pause, fewer than `--concurrency` requests are in flight, so
+compare throughput only between runs without errors. The open-loop modes never back off and ignore
+`Retry-After`: that would change the arrival schedule.
+
+### Prompts and the prompt cache
+
+Synthetic prompts are random words from the first word on, so no request can be answered from another
+one's cached prompt; with `--prefix-groups`, each group's shared system prompt is followed by
+such a unique part. Two exceptions, both visible as *cached prompt tokens*:
+
+- The same `--seed` sends the same prompts again, and the server may still have them cached: llama.cpp
+  keeps old prompts well beyond its slots. That is why the seed is random per run unless you give
+  `--seed`; the startup line and `summary.json` show the seed a run used, so you can repeat it.
+- `--workload jsonl` repeats its rows when the run needs more requests than there are.
+
+A few cached tokens remain normal: the chat template's beginning is the same for every request
+(about 40 % of a 57-token prompt, less for longer ones). Without `--prefix-groups`, a run in which the
+server had 80 % or more of the prompt tokens cached ends with a warning: the server had most likely
+seen the prompts before, and TTFT is optimistic. With very short prompts (under ~30 tokens) the chat
+template alone can trigger it.
+
+**A/B comparisons** (two builds, two server settings): use the same `--seed` for both runs, so both
+send the same prompts, and restart the server (or clear its prompt cache) before each run. Otherwise
+the second run is served from the cache the first one filled. `prompt_hash` in `raw.jsonl` shows
+which prompts two runs had in common.
+
+`--input-mean`, `--input-spread`, `--input-min`/`--input-max` and `--prefix-tokens` are approximate. There is no tokenizer, prompts are sized at 4
+characters per token, and the server adds its chat template; `input mean` in the summary is the real size.
+Prompts and request bodies are built ahead of time, off the timed path, so their length does not
+add to `schedule_delay`.
 
 ### Connecting and reconnecting
 
@@ -152,6 +192,13 @@ toward `--connect-timeout`. Connections are reused, so this only matters when ma
 The host name is resolved once at startup, and all connections use that result, so DNS is never part
 of a measured request. After 3 connect failures in a row tokstress looks it up again in the
 background, at most once per second. A host that cannot be resolved fails the run at startup.
+
+Connections idle for more than `--max-idle` (default 3 s) are closed instead of reused. Many servers
+close idle ones themselves (llama.cpp and vLLM: 5 s), which a client notices only when it
+next uses one, and has to resend the request (**retries**). The request opens a new connection
+instead; the connect, and the TLS handshake, are part of its TTFT. If your server keeps idle
+connections longer, raise `--max-idle` (0 = no limit). A connection's idle time counts from its last
+response, for pre-warmed ones from the start of the run.
 
 What a rejected connect means depends on the error:
 
@@ -185,18 +232,21 @@ load:
                                    Split evenly: use a multiple of --workers
   --connect-concurrency N          connects running at once over all workers (default max(8, workers);
                                    at least 1 per worker)
+  --max-idle DUR                   close connections idle for longer instead of reusing them (default
+                                   3s, 0 = no limit)
   --pin-threads                    pin each worker to a CPU (Linux; warning and no effect elsewhere)
-  --seed N                         PRNG seed, for reproducible synthetic workloads
+  --seed N                         PRNG seed (default: random per run, printed at startup); the same
+                                   seed sends the same prompts
 
 workload:
   --workload KIND                   synthetic (default) | jsonl
   --dataset PATH                     JSONL file (ShareGPT-style or {"messages": [...]})
   --input-dist / --output-dist        fixed (default) | uniform | normal
-  --input-mean / --output-mean          token length mean (default 128 / 128)
+  --input-mean / --output-mean          token length mean (default 128 / 128); input is approximate
   --input-spread / --output-spread        uniform: half-width; normal: stddev
   --input-min / --input-max                 bounds (also -output-)
   --prefix-groups N                           shared-prefix groups (0 = disabled)
-  --prefix-tokens N                             shared system-prompt length (default 512)
+  --prefix-tokens N                             shared system-prompt length, approximate (default 512)
 
 SLOs and reporting:
   --slo-ttft / --slo-tpot / --slo-e2e DUR    goodput thresholds, e.g. --slo-ttft 500ms
@@ -267,8 +317,8 @@ Four benchmark families, all following the n/threads convention below:
   per data point); see [benchmark/results/overhead.md](benchmark/results/overhead.md) for the
   latest numbers.
 
-CI runs the same steps on `main` and keeps the results as job artifacts. The `accuracy` job (manual,
-or nightly from a pipeline schedule) checks the accuracy criterion in a Release build.
+CI runs the same steps (see [CI pipeline](#ci-pipeline)) and keeps the results as job artifacts. The
+`accuracy` job checks the accuracy criterion in a Release build.
 
 ## Manual check against a real server
 
@@ -293,9 +343,35 @@ docker build -t tokstress .
 docker run --rm tokstress --help
 ```
 
+## CI pipeline
+
+Defined in [.gitlab-ci.yml](.gitlab-ci.yml); runs for branches, tags and merge requests (a branch with
+an open merge request gets only the merge request pipeline).
+
+| Stage | Job | What it does | When |
+|---|---|---|---|
+| `.pre` | `ci-image` | builds and pushes the image the C++ jobs run in (`ci/Dockerfile`) | default branch, if `ci/Dockerfile` changed |
+| `lint` | `pre-commit` | formatting and lint checks, as in the commit hook | always |
+| `lint` | `hadolint` | checks both Dockerfiles (exceptions in `.hadolint.yaml`) | always |
+| `build` | `build` | Release build with GCC | always |
+| `test` | `test` | Debug build with coverage, all tests including the slow ones; JUnit and coverage reports | always |
+| `benchmark` | `benchmark` | benchmarks, `overhead.md` as an artifact | default branch and tags; manual on merge requests |
+| `benchmark` | `accuracy` | the 1 ms accuracy criterion at 100 and 2,000 streams | scheduled pipelines; otherwise manual |
+| `docs` | `docs` | renders the PlantUML diagrams to SVG | always |
+| `package` | `docker` | builds and pushes the tokstress image (`latest` on the default branch) | default branch and tags; manual on merge requests |
+
+Stages run in order; `test`, `accuracy` and `docs` do not wait for earlier ones. Setup:
+
+- The C++ jobs need the image named by `CI_IMAGE` in the project's registry. Bump its tag when you
+  change `ci/Dockerfile`.
+- `ci-image` and `docker` need a runner that allows docker-in-docker (privileged).
+- For nightly accuracy checks, create a pipeline schedule on the default branch. `accuracy` needs about
+  8 free cores; on a smaller runner it fails as invalid.
+
 ## Contributing
 
-Git hooks run formatting and linting on commit and the test suite on push.
+Git hooks run formatting and linting on commit, and a build and the fast tests on push (CI also runs
+the slow ones).
 Run them manually with `pre-commit run --all-files` (commit hooks) and
 `pre-commit run --all-files --hook-stage pre-push` (push hooks).
 

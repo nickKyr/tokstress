@@ -64,6 +64,13 @@ enum class ErrorKind {
     return "unknown";
 }
 
+/// The client gave up because a time limit passed.
+[[nodiscard]] constexpr bool is_timeout(ErrorKind kind) noexcept {
+    return kind == ErrorKind::ConnectTimeout || kind == ErrorKind::ConnectionWaitTimeout ||
+           kind == ErrorKind::FirstByteTimeout || kind == ErrorKind::TtftTimeout ||
+           kind == ErrorKind::RequestTimeout;
+}
+
 /// No connection could be established.
 [[nodiscard]] constexpr bool is_connect_error(ErrorKind kind) noexcept {
     return kind == ErrorKind::ConnectRefused || kind == ErrorKind::ConnectReset ||

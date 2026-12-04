@@ -305,3 +305,24 @@ TEST(Aggregator, ConnectionWaitIsReportedAndExcludedFromScheduleDelay) {
     never_sent.scheduled = kT0 + std::chrono::milliseconds(1);
     EXPECT_EQ(never_sent.schedule_delay(), Duration::zero());
 }
+
+TEST(Aggregator, CachedPromptTokensOverRequestsThatReportThem) {
+    std::vector<RequestRecord> records(4);
+    for (auto& rec : records) {
+        rec.prompt_tokens = 100;
+    }
+    records[0].cached_prompt_tokens = 0;  // reported, and nothing cached
+    records[1].cached_prompt_tokens = 50;
+    records[3].cached_prompt_tokens = 100;
+    records[3].error = ErrorKind::IncompleteStream;
+    const auto summary =
+        Aggregator::aggregate(records, Histogram{}, Histogram{}, Slo{}, std::chrono::seconds(1));
+    EXPECT_EQ(summary.cache_reported, 2U);
+    EXPECT_DOUBLE_EQ(summary.mean_cached_prompt_tokens.value_or(-1), 25.0);
+    EXPECT_DOUBLE_EQ(summary.cached_prompt_share.value_or(-1), 0.25);
+
+    const auto none = Aggregator::aggregate(std::span(records).subspan(2, 1), Histogram{},
+                                            Histogram{}, Slo{}, std::chrono::seconds(1));
+    EXPECT_FALSE(none.mean_cached_prompt_tokens.has_value());
+    EXPECT_FALSE(none.cached_prompt_share.has_value());
+}

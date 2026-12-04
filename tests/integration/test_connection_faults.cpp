@@ -99,6 +99,25 @@ TEST(StaleConnection, IdleCloseIsRetriedOnAFreshConnection) {
     EXPECT_EQ(server.request_count(), summary.total_requests) << "no request was served twice";
 }
 
+TEST(StaleConnection, MaxIdleAvoidsTheRetries) {
+    mock::MockConfig mock_cfg;
+    mock_cfg.ttft = 5ms;
+    mock_cfg.output_tokens = 2;
+    mock_cfg.idle_timeout = 150ms;
+    mock::MockServer server(mock_cfg);
+    server.start();
+    RunConfig cfg = test::config_for(server);
+    cfg.mode = LoadMode::ConstantRate;
+    cfg.workers = 1;
+    cfg.rate_per_s = 5.0;
+    cfg.duration = 1s;
+    cfg.max_idle = 75ms;
+    report::Reporter reporter;
+    const auto summary = engine::Engine(cfg).run(reporter);
+    EXPECT_EQ(summary.succeeded, 5U);
+    EXPECT_EQ(summary.retries, 0U);
+}
+
 TEST(StaleConnection, HealthyKeepAliveIsNeverRetried) {
     mock::MockServer server(fast_mock());
     server.start();

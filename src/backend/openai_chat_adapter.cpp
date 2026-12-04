@@ -5,6 +5,8 @@
 #include <nlohmann/json.hpp>
 #include <string>
 
+#include "usage_parser.hpp"
+
 namespace tokstress::backend {
 
 void OpenAiChatAdapter::build_request(const workload::GeneratedRequest& req,
@@ -64,8 +66,7 @@ StreamEvent OpenAiChatAdapter::parse_event(std::string_view data) const {
     // fastest On Demand access pattern (docs/design.md 5).
     std::string content;
     bool has_content = false;
-    TokenUsage usage;
-    bool has_usage = false;
+    UsageFields usage;
 
     simdjson::ondemand::object top;
     if (doc.get_object().get(top) != simdjson::SUCCESS) {
@@ -134,39 +135,16 @@ StreamEvent OpenAiChatAdapter::parse_event(std::string_view data) const {
                 }
             }
         } else if (field.key() == "usage") {
-            simdjson::ondemand::object usage_obj;
-            if (field.value().get(usage_obj) != simdjson::SUCCESS) {
-                continue;
-            }
-            // `usage` is `null` on every chunk except the final one; a null value fails the
-            // object conversion above and is treated the same as "no usage field here" below.
-            for (auto usage_field_result : usage_obj) {
-                simdjson::ondemand::field usage_field;
-                if (std::move(usage_field_result).get(usage_field) != simdjson::SUCCESS) {
-                    continue;
-                }
-                const bool is_prompt = (usage_field.key() == "prompt_tokens");
-                const bool is_completion = (usage_field.key() == "completion_tokens");
-                if (!is_prompt && !is_completion) {
-                    continue;
-                }
-                std::int64_t count = 0;
-                if (usage_field.value().get(count) != simdjson::SUCCESS) {
-                    continue;
-                }
-                if (is_prompt) {
-                    usage.prompt_tokens = static_cast<std::uint32_t>(count);
-                } else {
-                    usage.completion_tokens = static_cast<std::uint32_t>(count);
-                }
-            }
-            has_usage = true;
+            // `null` on every chunk except the final one, which counts as "no usage here".
+            parse_usage(field.value(), usage);
+        } else if (field.key() == "timings") {
+            parse_timings(field.value(), usage);
         }
     }
 
-    if (has_usage) {
+    usage.apply(ev);
+    if (ev.usage) {
         ev.kind = StreamEvent::Kind::Usage;
-        ev.usage = usage;
     }
     if (has_content) {  // wins over Usage: servers with per-chunk usage send both in every event
         ev.kind = StreamEvent::Kind::Content;

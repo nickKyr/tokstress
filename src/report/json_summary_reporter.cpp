@@ -10,7 +10,7 @@ namespace tokstress::report {
 namespace {
 
 /// Bump whenever a field is added, renamed, removed or changes meaning. Files without it are 1.
-constexpr int kSchemaVersion = 2;
+constexpr int kSchemaVersion = 4;
 
 nlohmann::json percentiles_json(const stats::Percentiles& p) {
     if (p.count == 0) {
@@ -48,8 +48,11 @@ void JsonSummaryReporter::on_finish(const stats::RunSummary& summary,
         {"truncated", summary.truncated},
         {"error_count", summary.error_count()},
         {"error_rate", summary.error_rate()},
+        {"timed_out", summary.timed_out()},
         {"errors_by_kind", errors},
         {"http_errors_by_status", http_errors},
+        {"seed", summary.seed},
+        {"seed_random", summary.seed_random},
         {"precise_timers", summary.precise_timers},
         {"client_saturated", summary.client_saturated()},
         {"retries", summary.retries},
@@ -62,6 +65,10 @@ void JsonSummaryReporter::on_finish(const stats::RunSummary& summary,
         {"prompt_tokens_total", summary.prompt_tokens_total},
         {"tokens_estimated", summary.tokens_estimated},
         {"mean_prompt_tokens", opt(summary.mean_prompt_tokens)},
+        {"cache_reported", summary.cache_reported},
+        {"mean_cached_prompt_tokens", opt(summary.mean_cached_prompt_tokens)},
+        {"cached_prompt_share", opt(summary.cached_prompt_share)},
+        {"prompts_seen_before", summary.prompts_seen_before()},
         {"mean_output_tokens", summary.mean_output_tokens},
         {"mean_max_output_tokens", opt(summary.mean_max_output_tokens)},
         {"finish_reasons",

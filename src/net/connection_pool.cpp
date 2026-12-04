@@ -11,8 +11,9 @@ constexpr Duration kMaxPrewarmBackoff = std::chrono::milliseconds(100);
 }  // namespace
 
 asio::awaitable<ConnectionPool::Lease> ConnectionPool::acquire(TimePoint deadline) {
+    close_idle_too_long();
     if (!idle_.empty()) {  // never the case while anyone waits: release() serves waiters first
-        auto client = std::move(idle_.back());
+        auto client = std::move(idle_.back().client);
         idle_.pop_back();
         co_return Lease{std::move(client), Duration::zero()};
     }
@@ -52,7 +53,26 @@ void ConnectionPool::release(std::shared_ptr<HttpClient> client, bool keep_alive
         }
         waiter->timer.cancel();
     } else if (reusable) {
-        idle_.push_back(std::move(client));
+        idle_.push_back(Idle{std::move(client), tokstress::now()});
+    }
+}
+
+void ConnectionPool::close_idle_too_long() {
+    if (max_idle_ <= Duration::zero() || idle_.empty()) {
+        return;
+    }
+    const TimePoint oldest = tokstress::now() - max_idle_;
+    while (!idle_.empty() && idle_.front().since < oldest) {
+        idle_.front().client->close();
+        idle_.pop_front();
+        --active_;
+    }
+}
+
+void ConnectionPool::restart_idle_clock() {
+    const TimePoint now = tokstress::now();
+    for (auto& idle : idle_) {
+        idle.since = now;
     }
 }
 
@@ -106,7 +126,7 @@ asio::awaitable<std::optional<ErrorKind>> ConnectionPool::prewarm(
             co_await timer.async_wait(asio::as_tuple(asio::use_awaitable));
             backoff = std::min(backoff * 2, kMaxPrewarmBackoff);
         }
-        idle_.push_back(std::move(client));
+        idle_.push_back(Idle{std::move(client), tokstress::now()});
     }
     co_return std::nullopt;
 }

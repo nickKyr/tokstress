@@ -4,9 +4,11 @@
 #include <asio/experimental/awaitable_operators.hpp>
 #include <cctype>
 #include <charconv>
+#include <chrono>
 #include <cstdlib>
 #include <utility>
 
+#include "tokstress/net/retry_after.hpp"
 #include "tokstress/time.hpp"
 
 namespace tokstress::net {
@@ -339,6 +341,8 @@ asio::awaitable<HttpOutcome> Http1Client::send(const HttpRequest& request, const
                 content_length = parse_size(value);
             } else if (name == "transfer-encoding" && ci_contains(value, "chunked")) {
                 chunked = true;
+            } else if (name == "retry-after" && (outcome.status == 429 || outcome.status == 503)) {
+                outcome.retry_after = parse_retry_after(value, std::chrono::system_clock::now());
             } else if (name == "connection" && ci_contains(value, "close")) {
                 conn_close = true;
             }

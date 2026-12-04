@@ -234,3 +234,47 @@ TEST(BackendAdapters, ContentAlongsideUsageIsNotDropped) {
         EXPECT_EQ(ev.usage->completion_tokens, 1U);
     }
 }
+
+TEST(BackendAdapters, CachedPromptTokens) {
+    const OpenAiChatAdapter chat;
+    const OpenAiCompletionsAdapter completions;
+    const auto parse_both = [&](const std::string& fields) {
+        const std::string payload = R"({"choices":[],)" + fields + "}";
+        const auto a = chat.parse_event(payload);
+        const auto b = completions.parse_event(payload);
+        EXPECT_EQ(a.kind, b.kind);
+        EXPECT_EQ(a.cached_tokens, b.cached_tokens);
+        EXPECT_EQ(a.timings_prompt_tokens, b.timings_prompt_tokens);
+        return a;
+    };
+    const std::string usage =
+        R"("usage":{"prompt_tokens":90,"prompt_tokens_details":{"audio_tokens":1,)"
+        R"("cached_tokens":64},"completion_tokens":7})";
+    const std::string timings = R"("timings":{"cache_n":60,"prompt_n":30,"prompt_ms":1.5})";
+
+    const auto from_usage = parse_both(usage);
+    EXPECT_EQ(from_usage.kind, StreamEvent::Kind::Usage);
+    EXPECT_EQ(from_usage.cached_tokens, 64U);
+    EXPECT_EQ(from_usage.usage->completion_tokens, 7U) << "fields after the nested object";
+    EXPECT_FALSE(from_usage.timings_prompt_tokens.has_value());
+
+    const auto from_timings = parse_both(timings);
+    EXPECT_EQ(from_timings.kind, StreamEvent::Kind::Empty);
+    EXPECT_EQ(from_timings.cached_tokens, 60U);
+    EXPECT_EQ(from_timings.timings_prompt_tokens, 90U);
+
+    EXPECT_EQ(parse_both(timings + "," + usage).cached_tokens, 64U) << "usage wins, in any order";
+    EXPECT_EQ(parse_both(usage + "," + timings).cached_tokens, 64U);
+
+    for (const char* absent :
+         {R"("usage":{"prompt_tokens":9,"prompt_tokens_details":null,"completion_tokens":7})",
+          R"("usage":{"prompt_tokens":9,"prompt_tokens_details":{"cached_tokens":null},)"
+          R"("completion_tokens":7})",
+          R"("usage":{"prompt_tokens":9,"completion_tokens":7},"timings":{"prompt_n":9})",
+          R"("usage":{"prompt_tokens":9,"completion_tokens":7},"timings":null)"}) {
+        const auto ev = parse_both(absent);
+        EXPECT_FALSE(ev.cached_tokens.has_value()) << absent;
+        ASSERT_TRUE(ev.usage.has_value()) << absent;
+        EXPECT_EQ(ev.usage->completion_tokens, 7U) << absent;
+    }
+}

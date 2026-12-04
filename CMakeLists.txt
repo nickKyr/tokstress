@@ -41,7 +41,7 @@ else()
 endif()
 
 if(ENABLE_COVERAGE)
-  add_compile_options(--coverage -O0 -g)
+  add_compile_options(--coverage -fprofile-update=atomic -O0 -g)
   add_link_options(--coverage)
 endif()
 
@@ -60,6 +60,7 @@ add_library(
   tokstress
   src/config.cpp
   src/net/http_request.cpp
+  src/net/retry_after.cpp
   src/net/http1_client.cpp
   src/net/address_book.cpp
   src/net/connect_limiter.cpp
@@ -71,6 +72,7 @@ add_library(
   src/backend/openai_completions_adapter.cpp
   src/stats/aggregator.cpp
   src/engine/thread_affinity.cpp
+  src/engine/request_preparer.cpp
   src/engine/worker.cpp
   src/engine/engine.cpp
   src/report/stdout_table_reporter.cpp

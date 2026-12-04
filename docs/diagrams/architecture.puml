@@ -46,7 +46,7 @@ engine --> worker : spawn W
 engine --> stats : merge, summarise
 engine --> reporter : on_progress, on_finish
 
-worker --> workload : next(seq)
+worker --> workload : next(seq), ahead of time
 worker --> arrival : next(previous_scheduled)
 worker --> backend : build_request / parse_event
 worker --> net : send, stream

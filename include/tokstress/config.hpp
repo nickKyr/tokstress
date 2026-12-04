@@ -45,7 +45,7 @@ struct RunConfig {
 
     Duration duration = std::chrono::seconds(30);
     Duration warmup = std::chrono::seconds(0);
-    // 0 means "no limit" for every timeout and for abort_after.
+    // 0 means "no limit" for every timeout, max_idle and abort_after.
     Duration drain_timeout = std::chrono::seconds(30);
     Duration connect_timeout = std::chrono::seconds(10);
     Duration first_byte_timeout = std::chrono::seconds(30);
@@ -53,8 +53,13 @@ struct RunConfig {
     Duration request_timeout = std::chrono::seconds(600);
 
     unsigned workers = 0;  ///< 0 == min(hardware_concurrency, 8), resolved by the engine
-    std::uint64_t seed = 42;
+    /// Unset == a random seed per run (`resolve_seed()`), so a rerun does not replay the previous
+    /// run's prompts from the server's prompt cache (docs/design.md 2.2).
+    std::optional<std::uint64_t> seed;
+    bool seed_random = false;  ///< set by `resolve_seed()` when it drew `seed`
     bool prewarm_connections = true;
+    /// Pooled connections idle for longer are closed instead of reused.
+    Duration max_idle = std::chrono::seconds(3);
     unsigned max_connections = 0;  ///< over all workers; 0 == unlimited
     /// Connects at once, over all workers (at least 1 each); unset == max(8, workers).
     std::optional<unsigned> connect_concurrency;
@@ -92,6 +97,12 @@ struct RunConfig {
 /// Returns every problem found with `cfg` (empty == valid). Collects all problems instead of
 /// stopping at the first, so the CLI can report everything in one pass.
 [[nodiscard]] std::vector<std::string> validate(const RunConfig& cfg);
+
+/// A seed from `std::random_device`.
+[[nodiscard]] std::uint64_t random_seed();
+
+/// Gives an unset `cfg.seed` a `random_seed()` and sets `cfg.seed_random`; leaves a set one alone.
+void resolve_seed(RunConfig& cfg);
 
 /// Redacts the API key for logs/CLI diagnostics: keeps first/last 2 chars, masks the rest.
 [[nodiscard]] std::string redact_api_key(const std::string& key);

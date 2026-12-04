@@ -11,6 +11,7 @@
 #include "tokstress/arrival/arrival_process.hpp"
 #include "tokstress/backend/backend_adapter.hpp"
 #include "tokstress/config.hpp"
+#include "tokstress/engine/request_preparer.hpp"
 #include "tokstress/engine/run_control.hpp"
 #include "tokstress/net/connection_pool.hpp"
 #include "tokstress/stats/recorder.hpp"
@@ -23,8 +24,8 @@ namespace tokstress::engine {
 struct WorkerSharedState {
     const RunConfig* config = nullptr;
     const backend::BackendAdapter* backend = nullptr;
-    std::atomic<std::uint64_t>* next_seq = nullptr;
-    RunControl* control = nullptr;  ///< abort switch
+    std::atomic<std::uint64_t>* next_seq = nullptr;  ///< handed out as requests are prepared
+    RunControl* control = nullptr;                   ///< abort switch
 };
 
 /// One shared-nothing worker: one `io_context`, one thread, its own connection pool, workload
@@ -38,6 +39,10 @@ public:
            std::size_t expected_requests, stats::LiveCounters& live_counters,
            unsigned per_worker_concurrency, unsigned per_worker_max_connections,
            std::size_t per_worker_connect_limit, std::shared_ptr<net::AddressBook> addresses);
+
+    /// Starts preparing requests ahead of time; must precede `run()`.
+    void start_preparing();
+    void wait_prepared();
 
     /// Opens this worker's connections; blocks until done. Must return before `run()` is called.
     /// `opened` counts the connections opened by all workers.
@@ -58,16 +63,25 @@ public:
     [[nodiscard]] const stats::WorkerRecorder& recorder() const noexcept { return recorder_; }
 
 private:
+    /// A closed-loop worker can be without slots (fewer streams than workers).
+    [[nodiscard]] bool sends_requests() const noexcept {
+        return shared_.config->mode != LoadMode::ClosedLoop || concurrency_ > 0;
+    }
     asio::awaitable<void> drive_closed_loop();
     asio::awaitable<void> closed_loop_slot();
     asio::awaitable<void> drive_open_loop();
     asio::awaitable<void> watch_for_abort();
     void truncate_in_flight_and_stop();
-    /// Returns the request's outcome (`ErrorKind::None` on success).
-    asio::awaitable<ErrorKind> execute_one_request(std::uint64_t seq, TimePoint scheduled,
-                                                   bool warmup);
-    asio::awaitable<void> execute_one_request_impl(std::uint64_t seq, TimePoint scheduled,
-                                                   bool warmup, stats::RequestRecord& rec);
+    struct RequestResult {
+        ErrorKind error = ErrorKind::None;
+        std::optional<Duration> retry_after;  ///< from a 429 or 503
+    };
+    asio::awaitable<RequestResult> execute_one_request(PreparedRequest request, TimePoint scheduled,
+                                                       bool warmup);
+    asio::awaitable<void> execute_one_request_impl(const PreparedRequest& request,
+                                                   TimePoint scheduled, bool warmup,
+                                                   stats::RequestRecord& rec,
+                                                   std::optional<Duration>& retry_after);
     void finish_request(stats::RequestRecord& rec);
 
     [[nodiscard]] bool is_warmup(TimePoint t) const noexcept {
@@ -82,7 +96,7 @@ private:
     std::optional<TimePoint> next_send_;  ///< open loop: the scheduled send being waited for
     std::optional<ErrorKind> prewarm_error_;
     WorkerSharedState shared_;
-    std::unique_ptr<workload::WorkloadSource> workload_;
+    RequestPreparer preparer_;
     std::unique_ptr<arrival::ArrivalProcess> arrival_;
 
     asio::io_context io_context_;

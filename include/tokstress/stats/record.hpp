@@ -33,8 +33,10 @@ struct RequestRecord {
 
     std::uint32_t prompt_tokens = 0;
     std::uint32_t output_tokens = 0;
+    std::optional<std::uint32_t> cached_prompt_tokens;  ///< unset if the server did not say
     std::uint32_t content_events = 0;     ///< number of content-bearing SSE events seen
     std::uint32_t prefix_group = 0;       ///< 0 == no shared-prefix group
+    std::uint64_t prompt_hash = 0;        ///< `workload::prompt_hash()` of the messages sent
     std::uint32_t max_output_tokens = 0;  ///< the `max_tokens` cap sent; 0 == unknown
 
     /// The reported finish reason or, when the server sent none, one inferred from authoritative

@@ -4,6 +4,8 @@
 #include <fstream>
 #include <nlohmann/json.hpp>
 
+#include "tokstress/workload/prompt_hash.hpp"
+
 namespace tokstress::report {
 
 void JsonlRawReporter::on_finish(const stats::RunSummary& /*summary*/,
@@ -20,6 +22,7 @@ void JsonlRawReporter::on_finish(const stats::RunSummary& /*summary*/,
             {"http_status", rec.http_status},
             {"retries", rec.retries},
             {"prefix_group", rec.prefix_group},
+            {"prompt_hash", workload::to_hex(rec.prompt_hash)},
             {"prompt_tokens", rec.prompt_tokens},
             {"output_tokens", rec.output_tokens},
             {"max_output_tokens", rec.max_output_tokens},
@@ -28,6 +31,9 @@ void JsonlRawReporter::on_finish(const stats::RunSummary& /*summary*/,
             {"connection_wait_ms", tokstress::to_millis(rec.connection_wait)},
             {"schedule_delay_ms", tokstress::to_millis(rec.schedule_delay())},
         };
+        if (rec.cached_prompt_tokens) {
+            row["cached_prompt_tokens"] = *rec.cached_prompt_tokens;
+        }
         if (const auto t = rec.ttft()) {
             row["ttft_ms"] = tokstress::to_millis(*t);
         }

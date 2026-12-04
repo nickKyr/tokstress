@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <filesystem>
+#include <random>
 #include <set>
 #include <stdexcept>
 
@@ -103,6 +104,7 @@ const std::set<std::string>& known_top_level_keys() {
                                                "prewarm_connections",
                                                "precise_timers",
                                                "max_connections",
+                                               "max_idle",
                                                "connect_concurrency",
                                                "pin_threads",
                                                "abort_after",
@@ -120,6 +122,18 @@ const std::set<std::string>& known_top_level_keys() {
 }
 
 }  // namespace
+
+std::uint64_t random_seed() {
+    std::random_device device;
+    return (std::uint64_t{device()} << 32U) ^ std::uint64_t{device()};
+}
+
+void resolve_seed(RunConfig& cfg) {
+    if (!cfg.seed) {
+        cfg.seed = random_seed();
+        cfg.seed_random = true;
+    }
+}
 
 std::optional<Duration> parse_duration(std::string_view text) {
     const std::string s = trim(text);
@@ -290,6 +304,13 @@ std::optional<std::string> load_yaml_config(const std::string& path, RunConfig& 
         }
         if (const auto v = root["prewarm_connections"]; v) {
             cfg.prewarm_connections = v.as<bool>();
+        }
+        if (const auto v = root["max_idle"]; v) {
+            const auto d = parse_duration(v.as<std::string>());
+            if (!d) {
+                return "invalid max_idle: " + v.as<std::string>();
+            }
+            cfg.max_idle = *d;
         }
         if (const auto v = root["max_connections"]; v) {
             cfg.max_connections = v.as<unsigned>();

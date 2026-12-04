@@ -1,25 +1,27 @@
 #include "tokstress/workload/shared_prefix_workload.hpp"
 
-#include <fmt/format.h>
-
+#include <random>
 #include <stdexcept>
 
-#include "tokstress/workload/lorem_corpus.hpp"
+#include "tokstress/workload/random_text.hpp"
 
 namespace tokstress::workload {
 
+namespace {
+constexpr std::uint64_t kPrefixStream = 0x7072656669780000U;  ///< apart from the workers' prompts
+}  // namespace
+
 SharedPrefixWorkload::SharedPrefixWorkload(std::unique_ptr<WorkloadSource> inner,
-                                           std::uint32_t groups, std::uint32_t prefix_tokens)
+                                           std::uint32_t groups, std::uint32_t prefix_tokens,
+                                           std::uint64_t seed)
     : inner_(std::move(inner)) {
     if (groups == 0) {
         throw std::invalid_argument("SharedPrefixWorkload requires groups > 0");
     }
     prefixes_.reserve(groups);
     for (std::uint32_t g = 0; g < groups; ++g) {
-        // The group marker makes prefixes distinct *across* groups while every request within a
-        // group gets the exact same bytes, which is what the mock server's /__stats check verifies.
-        const std::string marker = fmt::format("[shared-prefix-group-{}] ", g);
-        prefixes_.push_back(make_filler_text(static_cast<std::size_t>(prefix_tokens) * 4, marker));
+        std::mt19937_64 rng(mix_seed(seed ^ kPrefixStream, g));
+        prefixes_.push_back(make_random_text(std::size_t{prefix_tokens} * 4, rng));
     }
 }
 

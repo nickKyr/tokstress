@@ -92,7 +92,20 @@ package engine {
   Engine *--> RunControl
   Worker --> RunControl
   Engine --> RunConfig
-  Worker --> WorkloadSource
+  class RequestPreparer <<thread>> {
+    + start()
+    + wait_full()
+    + pop() : PreparedRequest
+  }
+  note right of RequestPreparer : computes prompt_hash()\noff the timed path
+  class FailureBackoff {
+    + on_failure(retry_after) : Duration
+    + on_success()
+  }
+  Worker *--> RequestPreparer
+  Worker ..> FailureBackoff : per slot
+  RequestPreparer --> WorkloadSource
+  RequestPreparer --> BackendAdapter
   Worker --> ArrivalProcess
   Worker --> BackendAdapter
   Worker --> ConnectionPool
@@ -105,7 +118,9 @@ package net {
     + release(client, keep_alive)
     + wait_to_connect(deadline) : Turn
     + connect(client, deadline)
+    + restart_idle_clock()
     - waiters : FIFO
+    - max_idle : Duration
   }
   interface HttpClient {
     + ensure_connected(timeout)
@@ -143,6 +158,8 @@ package stats {
     + connection_wait : Duration
     + scheduled, sent, first_byte, first_token, completed : TimePoint
     + prompt_tokens, output_tokens, content_events : uint32
+    + cached_prompt_tokens : optional<uint32>
+    + prompt_hash : uint64
     + max_output_tokens : uint32
     + finish_reason : FinishReason
     + effective_finish_reason() : FinishReason
@@ -167,7 +184,12 @@ package stats {
     + retries : uint64
     + abort_reason : optional<string>
     + precise_timers : bool
+    + seed : uint64
+    + seed_random, shared_prefix : bool
+    + prompts_seen_before() : bool
     + client_saturated() : bool
+    + timed_out() : uint64
+    + mean_cached_prompt_tokens, cached_prompt_share : optional<double>
     + goodput : optional<double>
     + mean_prompt_tokens, mean_max_output_tokens : optional<double>
     + mean_output_tokens : double

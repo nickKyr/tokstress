@@ -20,6 +20,9 @@ struct RunSummary {
     std::map<std::uint16_t, std::uint64_t> http_errors_by_status;  ///< breakdown of `HttpError`
     std::uint64_t retries = 0;  ///< stale keep-alive connections retried; not errors by themselves
     bool precise_timers = false;  ///< `--precise-timers` was on; not comparable to runs without
+    std::uint64_t seed = 0;       ///< the seed the run used, to repeat it
+    bool seed_random = false;     ///< `seed` was drawn because no `--seed` was given
+    bool shared_prefix = false;   ///< `--prefix-groups` was on: cached prompts are expected
     std::optional<std::string> abort_reason;  ///< set if the run stopped early on errors
 
     Percentiles ttft;
@@ -46,6 +49,11 @@ struct RunSummary {
     /// estimated when `tokens_estimated` is set. `mean_max_output_tokens` is the mean `max_tokens`
     /// cap that was requested, so "stopped early" is visible at a glance next to the output mean.
     std::optional<double> mean_prompt_tokens;
+    /// Over the `cache_reported` succeeded requests whose server reported cached prompt tokens;
+    /// nullopt if none (the share also if their prompt size is unknown).
+    std::uint64_t cache_reported = 0;
+    std::optional<double> mean_cached_prompt_tokens;
+    std::optional<double> cached_prompt_share;  ///< of their prompt tokens, 0-1
     double mean_output_tokens = 0.0;
     std::optional<double> mean_max_output_tokens;
 
@@ -79,6 +87,16 @@ struct RunSummary {
         return sends_late() || waits_to_connect();
     }
 
+    /// Cached share of the prompt above which unique prompts cannot explain it: the server had seen
+    /// them before, most likely in a rerun with the same seed (docs/design.md 2.7).
+    static constexpr double kSeenBeforeShare = 0.8;
+
+    /// TTFT is optimistic: the server answered most prompts from its cache although they were
+    /// meant to be new to it. Never with `--prefix-groups`, where cache hits are the point.
+    [[nodiscard]] bool prompts_seen_before() const noexcept {
+        return !shared_prefix && cached_prompt_share && *cached_prompt_share >= kSeenBeforeShare;
+    }
+
     [[nodiscard]] std::uint64_t error_count() const noexcept {
         std::uint64_t total = 0;
         for (const auto& [kind, count] : errors_by_kind) {
@@ -92,6 +110,22 @@ struct RunSummary {
     [[nodiscard]] std::uint64_t errors_of(ErrorKind kind) const noexcept {
         const auto it = errors_by_kind.find(kind);
         return it == errors_by_kind.end() ? 0 : it->second;
+    }
+
+    /// Requests that hit any time limit. They have no latency samples, so the latencies look better
+    /// than they were (survivorship bias).
+    [[nodiscard]] std::uint64_t timed_out() const noexcept {
+        std::uint64_t total = 0;
+        for (const auto& [kind, count] : errors_by_kind) {
+            total += is_timeout(kind) ? count : 0;
+        }
+        return total;
+    }
+
+    [[nodiscard]] double timed_out_rate() const noexcept {
+        return total_requests == 0
+                   ? 0.0
+                   : static_cast<double>(timed_out()) / static_cast<double>(total_requests);
     }
 
     [[nodiscard]] double error_rate() const noexcept {

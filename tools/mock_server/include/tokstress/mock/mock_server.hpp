@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
@@ -31,9 +32,16 @@ struct MockConfig {
     std::uint32_t output_tokens = 16;
     int error_status = 0;  ///< 0 == never inject an HTTP error
     double error_probability = 0.0;
-    std::uint32_t disconnect_after_tokens = 0;  ///< 0 == never disconnect mid-stream
-    bool stall = false;                         ///< never respond (for timeout tests)
+    std::string retry_after;  ///< sent as `Retry-After` with injected errors, unless empty
+    Duration error_duration = Duration::zero();  ///< inject only this long (zero == always)
+    std::uint32_t disconnect_after_tokens = 0;   ///< 0 == never disconnect mid-stream
+    bool stall = false;                          ///< never respond (for timeout tests)
     bool include_usage = true;
+    /// Sent as `usage.prompt_tokens_details.cached_tokens` / llama.cpp's `timings.cache_n` (next to
+    /// `prompt_n`) in the final chunk.
+    std::optional<std::uint32_t> cached_tokens;
+    std::optional<std::uint32_t> timings_cache_n;
+    bool record_prompts = false;  ///< keep `ReceivedRequest::prompt`
     /// Send a final chunk with `finish_reason` ("length" if the request's `max_tokens` capped the
     /// output, else "stop"), as real servers do. Output is always capped at `max_tokens`.
     bool send_finish_reason = true;
@@ -77,6 +85,7 @@ struct ReceivedRequest {
     bool has_system_prompt = false;
     std::size_t system_prompt_hash = 0;  ///< hash of the first "system" message, if any
     std::size_t message_count = 0;
+    std::string prompt;  ///< last message (chat) or the prompt; see `record_prompts`
 };
 
 /// How late the mock started sending first tokens: send time - (request received + configured

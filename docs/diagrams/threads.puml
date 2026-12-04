@@ -11,7 +11,6 @@ node "main thread" as main {
 node "worker thread 0" as w0 {
   component "io_context 0" as io0
   component "ConnectionPool 0" as cp0
-  component "WorkloadSource + PRNG(seed+0)" as ws0
   component "ArrivalProcess\n(Poisson: rate/W; constant: slots i % W == w)" as ap0
   component "WorkerRecorder 0\ndeque<RequestRecord> + 2 HdrHistograms" as wr0
   component "LiveCounters 0 (padded)" as lc0
@@ -23,6 +22,11 @@ node "worker thread w ..." as wn {
   component "WorkerRecorder w" as wrn
   component "LiveCounters w (padded)" as lcn
 }
+
+node "preparer thread 0 (one per worker)" as p0 {
+  component "RequestPreparer 0:\nWorkloadSource + PRNG, request bodies" as rp0
+}
+rp0 --> w0 : bounded queue (mutex, once per request)
 
 eng --> w0 : start / stop / drain
 eng --> wn : start / stop / drain
@@ -36,7 +40,7 @@ note right of w0
   Hot path per token:
     read -> SseParser::feed -> simdjson field
     -> steady_clock::now() -> ITL gap buffer
-  No locks, no cross-thread traffic.
+  No locks, no cross-thread traffic per token.
   Pinned to a CPU with --pin-threads (Linux).
   One memcpy of the event into the worker's
   padded simdjson scratch buffer.
@@ -44,7 +48,7 @@ end note
 
 note bottom of eng
   Shared, immutable, built once:
-  prompt corpus, JSONL rows.
+  word list, JSONL rows.
   Cross-thread writes: the relaxed LiveCounters,
   the request sequence number and RunControl
   (once per request, never per token).

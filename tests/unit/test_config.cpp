@@ -232,6 +232,7 @@ TEST(LoadYamlConfig, ParsesEveryRemainingField) {
         "precise_timers: true\n"
         "max_connections: 12\n"
         "connect_concurrency: 24\n"
+        "max_idle: 7s\n"
         "pin_threads: true\n"
         "workload: jsonl\n"
         "dataset: /tmp/does-not-need-to-exist.jsonl\n"
@@ -275,6 +276,8 @@ TEST(LoadYamlConfig, ParsesEveryRemainingField) {
     EXPECT_TRUE(cfg.precise_timers);
     EXPECT_EQ(cfg.max_connections, 12U);
     EXPECT_EQ(cfg.connect_concurrency, 24U);
+    EXPECT_EQ(cfg.max_idle, std::chrono::seconds(7));
+    EXPECT_EQ(RunConfig{}.max_idle, std::chrono::seconds(3));
     EXPECT_TRUE(cfg.pin_threads);
     EXPECT_FALSE(RunConfig{}.precise_timers) << "opt-in";
     EXPECT_EQ(cfg.workload, WorkloadKind::JsonlReplay);
@@ -365,6 +368,27 @@ TEST(RunConfigDefaults, EveryRequestPhaseHasAFiniteLimit) {
     EXPECT_EQ(cfg.connect_timeout, std::chrono::seconds(10));
     EXPECT_EQ(cfg.drain_timeout, std::chrono::seconds(30));
     EXPECT_FALSE(cfg.connect_concurrency.has_value());
+    EXPECT_FALSE(cfg.seed.has_value()) << "random per run unless --seed is given";
+}
+
+TEST(ResolveSeed, DrawsAnUnsetSeedAndKeepsAGivenOne) {
+    RunConfig given;
+    given.seed = 42;
+    resolve_seed(given);
+    EXPECT_EQ(given.seed, 42U);
+    EXPECT_FALSE(given.seed_random);
+
+    RunConfig a;
+    RunConfig b;
+    resolve_seed(a);
+    resolve_seed(b);
+    ASSERT_TRUE(a.seed && b.seed);
+    EXPECT_TRUE(a.seed_random);
+    EXPECT_NE(*a.seed, *b.seed) << "1 in 2^64 to fail";
+    const auto first = a.seed;
+    resolve_seed(a);
+    EXPECT_EQ(a.seed, first) << "resolving twice (CLI, then engine) keeps the seed";
+    EXPECT_TRUE(a.seed_random);
 }
 
 TEST(ValidateConfig, RejectsZeroConnectConcurrency) {

@@ -18,6 +18,7 @@
 #include "tokstress/net/http_request.hpp"
 #include "tokstress/stats/aggregator.hpp"
 #include "tokstress/workload/jsonl_replay_workload.hpp"
+#include "tokstress/workload/random_text.hpp"
 #include "tokstress/workload/shared_prefix_workload.hpp"
 #include "tokstress/workload/synthetic_workload.hpp"
 
@@ -32,8 +33,8 @@ namespace {
     if (config.workload == WorkloadKind::JsonlReplay) {
         return std::make_unique<workload::JsonlReplayWorkload>(jsonl_rows);
     }
-    return std::make_unique<workload::SyntheticWorkload>(config.input_len, config.output_len,
-                                                         config.seed + worker_id);
+    return std::make_unique<workload::SyntheticWorkload>(
+        config.input_len, config.output_len, workload::mix_seed(*config.seed, worker_id));
 }
 
 [[nodiscard]] std::unique_ptr<workload::WorkloadSource> make_workload(
@@ -45,7 +46,7 @@ namespace {
         return base;
     }
     return std::make_unique<workload::SharedPrefixWorkload>(std::move(base), config.prefix_groups,
-                                                            config.prefix_tokens);
+                                                            config.prefix_tokens, *config.seed);
 }
 
 [[nodiscard]] std::unique_ptr<arrival::ArrivalProcess> make_arrival(const RunConfig& config,
@@ -56,7 +57,7 @@ namespace {
             return std::make_unique<arrival::ClosedLoopArrival>();
         case LoadMode::Poisson:
             return std::make_unique<arrival::PoissonArrival>(config.rate_per_s / workers,
-                                                             config.seed + 1000 + worker_id);
+                                                             *config.seed + 1000 + worker_id);
         case LoadMode::ConstantRate:
             return std::make_unique<arrival::ConstantRateArrival>(config.rate_per_s, worker_id,
                                                                   workers);
@@ -100,6 +101,7 @@ void prewarm(const std::vector<std::unique_ptr<Worker>>& workers, const std::str
 }  // namespace
 
 Engine::Engine(RunConfig config) : config_(std::move(config)) {
+    resolve_seed(config_);
     if (config_.backend == BackendKind::OpenAiCompletions) {
         backend_ = std::make_unique<backend::OpenAiCompletionsAdapter>();
     } else {
@@ -233,6 +235,12 @@ stats::RunSummary Engine::run(report::Reporter& reporter) {
             net::ConnectLimiter::share(connect_concurrency, i, num_workers), addresses));
     }
 
+    for (const auto& worker : workers) {
+        worker->start_preparing();
+    }
+    for (const auto& worker : workers) {
+        worker->wait_prepared();
+    }
     if (config_.prewarm_connections) {
         prewarm(workers, config_.url);
     }
@@ -313,6 +321,9 @@ stats::RunSummary Engine::run(report::Reporter& reporter) {
     stats::RunSummary summary = stats::Aggregator::aggregate(
         all_records, merged_itl, merged_schedule_delay, config_.slo, window);
     summary.precise_timers = config_.precise_timers;
+    summary.seed = *config_.seed;
+    summary.seed_random = config_.seed_random;
+    summary.shared_prefix = config_.prefix_groups > 0;
     if (control.aborted()) {
         summary.abort_reason = control.abort_reason();
     }

@@ -9,6 +9,8 @@
 
 #include "tokstress/workload/jsonl_replay_workload.hpp"
 #include "tokstress/workload/length_distribution.hpp"
+#include "tokstress/workload/prompt_hash.hpp"
+#include "tokstress/workload/random_text.hpp"
 #include "tokstress/workload/shared_prefix_workload.hpp"
 #include "tokstress/workload/synthetic_workload.hpp"
 
@@ -125,6 +127,25 @@ TEST(SharedPrefixWorkload, IdenticalPromptWithinGroupDifferentAcrossGroups) {
     EXPECT_EQ(distinct_prompts.size(), 3U) << "prompts must differ across groups";
 }
 
+TEST(RandomText, ExactLengthAndDifferentEveryTime) {
+    EXPECT_EQ(std::set<std::string_view>(kWords.begin(), kWords.end()).size(), kWords.size());
+    std::mt19937_64 rng(1);
+    for (const std::size_t chars : {0U, 1U, 4U, 5U, 4800U}) {
+        EXPECT_EQ(make_random_text(chars, rng).size(), chars);
+    }
+    EXPECT_NE(make_random_text(100, rng).substr(0, 24), make_random_text(100, rng).substr(0, 24));
+}
+
+TEST(MixSeed, NeighbouringSeedsAndStreamsDoNotOverlap) {
+    std::set<std::uint64_t> seen;
+    for (std::uint64_t seed = 0; seed < 50; ++seed) {
+        for (std::uint64_t stream = 0; stream < 50; ++stream) {
+            seen.insert(mix_seed(seed, stream));
+        }
+    }
+    EXPECT_EQ(seen.size(), 2500U);
+}
+
 TEST(SharedPrefixWorkload, RejectsZeroGroups) {
     LengthDistribution fixed16;
     fixed16.kind = LengthDistKind::Fixed;
@@ -203,4 +224,38 @@ TEST(JsonlReplayWorkload, RoundRobinsOverRows) {
     EXPECT_EQ(workload.next(1).messages[0].content, "b");
     EXPECT_EQ(workload.next(2).messages[0].content, "a");
     std::remove(path.c_str());
+}
+
+TEST(PromptHash, StableKnownValuesAndEveryByteCounts) {
+    // FNV-1a of nothing is its offset basis; pinned so that hashes stay comparable across versions.
+    EXPECT_EQ(prompt_hash(GeneratedRequest{}), 0xCBF29CE484222325U);
+    GeneratedRequest a;
+    a.messages = {{"user", "a"}};
+    // FNV-1a 64 of "user\0a\0".
+    std::uint64_t expected = 0xCBF29CE484222325U;
+    for (const char c : std::string("user\0a\0", 7)) {
+        expected = (expected ^ static_cast<unsigned char>(c)) * 0x100000001B3U;
+    }
+    EXPECT_EQ(prompt_hash(a), expected);
+
+    GeneratedRequest b = a;
+    b.max_output_tokens = 7;
+    b.prefix_group = 3;
+    EXPECT_EQ(prompt_hash(a), prompt_hash(b)) << "only the messages count";
+    b.messages[0].content = "b";
+    EXPECT_NE(prompt_hash(a), prompt_hash(b));
+    b.messages = {{"system", "a"}};
+    EXPECT_NE(prompt_hash(a), prompt_hash(b)) << "the role counts";
+
+    GeneratedRequest split;
+    split.messages = {{"user", "ab"}, {"user", "c"}};
+    GeneratedRequest moved;
+    moved.messages = {{"user", "a"}, {"user", "bc"}};
+    EXPECT_NE(prompt_hash(split), prompt_hash(moved)) << "message boundaries count";
+}
+
+TEST(PromptHash, HexIsSixteenLowerCaseDigits) {
+    EXPECT_EQ(to_hex(0), "0000000000000000");
+    EXPECT_EQ(to_hex(0xDEADBEEFU), "00000000deadbeef");
+    EXPECT_EQ(to_hex(0xFFFF'FFFF'FFFF'FFFFU), "ffffffffffffffff");
 }

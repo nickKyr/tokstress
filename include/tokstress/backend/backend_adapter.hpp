@@ -23,6 +23,11 @@ struct StreamEvent {
     /// Set whenever the payload carried a non-null `finish_reason`, independent of `kind`: servers
     /// put it on an empty-delta chunk, on the last content chunk, or next to `usage`.
     std::optional<FinishReason> finish_reason;
+    /// Prompt tokens served from the server's cache: `usage.prompt_tokens_details.cached_tokens`,
+    /// else llama.cpp's `timings.cache_n`.
+    std::optional<std::uint32_t> cached_tokens;
+    /// llama.cpp: `timings.cache_n + prompt_n`, the whole prompt.
+    std::optional<std::uint32_t> timings_prompt_tokens;
 };
 
 /// Extension point: how to speak to the server at the API level - building the request body and

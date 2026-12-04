@@ -57,6 +57,10 @@ TEST(JsonSummaryReporter, WritesParseableSummaryJson) {
     summary.errors_by_kind[ErrorKind::HttpError] = 1;
     summary.http_errors_by_status[503] = 1;
     summary.retries = 4;
+    summary.errors_by_kind[ErrorKind::TtftTimeout] = 2;
+    summary.cache_reported = 9;
+    summary.mean_cached_prompt_tokens = 128.0;
+    summary.cached_prompt_share = 0.25;
     summary.attempted_per_s = 2.5;
     summary.mean_prompt_tokens = 512.0;
     summary.mean_output_tokens = 37.5;
@@ -82,7 +86,14 @@ TEST(JsonSummaryReporter, WritesParseableSummaryJson) {
     EXPECT_EQ(doc["finish_reasons"]["unknown"], 0);
     EXPECT_EQ(doc["http_errors_by_status"]["503"], 1);
     EXPECT_EQ(doc["retries"], 4);
-    EXPECT_EQ(doc["schema_version"], 2) << "bump on every layout change";
+    EXPECT_EQ(doc["timed_out"], 2);
+    EXPECT_EQ(doc["cache_reported"], 9);
+    EXPECT_DOUBLE_EQ(doc["mean_cached_prompt_tokens"].get<double>(), 128.0);
+    EXPECT_DOUBLE_EQ(doc["cached_prompt_share"].get<double>(), 0.25);
+    EXPECT_EQ(doc["schema_version"], 4) << "bump on every layout change";
+    EXPECT_EQ(doc["seed"], 0);
+    EXPECT_EQ(doc["seed_random"], false);
+    EXPECT_EQ(doc["prompts_seen_before"], false);
     EXPECT_EQ(doc["precise_timers"], false);
     EXPECT_EQ(doc["connection_waits"], 0);
     EXPECT_TRUE(doc["connection_wait"]["p50_ms"].is_null());
@@ -102,6 +113,7 @@ TEST(JsonlRawReporter, WritesOneJsonObjectPerRecord) {
     reporter.on_run_start(config_with_output_dir(dir));
 
     std::vector<RequestRecord> records{sample_record(), sample_record()};
+    records[0].prompt_hash = records[1].prompt_hash = 0xDEADBEEFU;
     records[1].warmup = true;
     records[1].seq = 8;
 
@@ -120,6 +132,7 @@ TEST(JsonlRawReporter, WritesOneJsonObjectPerRecord) {
         EXPECT_TRUE(doc.contains("warmup"));
         EXPECT_TRUE(doc.contains("finish_reason"));
         EXPECT_TRUE(doc.contains("max_output_tokens"));
+        EXPECT_EQ(doc["prompt_hash"], "00000000deadbeef") << "hex string: a JSON number loses bits";
         ++count;
     }
     EXPECT_EQ(count, 2);
@@ -178,5 +191,24 @@ TEST(MultiReporter, FansOutToEveryAddedReporter) {
     EXPECT_TRUE(std::filesystem::exists(dir + "/summary.json"));
     EXPECT_TRUE(std::filesystem::exists(dir + "/raw.jsonl"));
     EXPECT_TRUE(std::filesystem::exists(dir + "/report.csv"));
+    std::filesystem::remove_all(dir);
+}
+
+TEST(JsonSummaryReporter, WritesTheSeedAndWhetherTheServerHadSeenThePrompts) {
+    const std::string dir = make_temp_dir();
+    JsonSummaryReporter reporter;
+    reporter.on_run_start(config_with_output_dir(dir));
+    RunSummary summary;
+    summary.seed = 0xFFFF'FFFF'FFFF'FFFFU;
+    summary.seed_random = true;
+    summary.cached_prompt_share = 0.97;
+    reporter.on_finish(summary, {});
+
+    std::ifstream file(dir + "/summary.json");
+    nlohmann::json doc;
+    file >> doc;
+    EXPECT_EQ(doc["seed"].get<std::uint64_t>(), 0xFFFF'FFFF'FFFF'FFFFU) << "all 64 bits";
+    EXPECT_EQ(doc["seed_random"], true);
+    EXPECT_EQ(doc["prompts_seen_before"], true);
     std::filesystem::remove_all(dir);
 }

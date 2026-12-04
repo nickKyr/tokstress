@@ -65,6 +65,12 @@ struct RunConfig { /* ... */ };
 a complete list. Config parsing is pure (string in, struct out) and therefore unit-testable
 without a server.
 
+`RunConfig::seed` is `std::optional<std::uint64_t>`: unset unless `--seed` (or YAML `seed`) is given.
+`random_seed()` draws one from `std::random_device`; the CLI resolves an unset seed before it prints
+the startup line (`seed=N (random)`), and `Engine` resolves it again if a caller left it unset, so
+the engine always runs with a definite seed and reports it as `RunSummary::seed` (`seed` in
+`summary.json`, with `seed_random`). Repeating a run means passing that seed.
+
 ### 2.2 `WorkloadSource` - what to send
 
 ```cpp
@@ -83,19 +89,29 @@ class WorkloadSource {
 ```
 
 - `SyntheticWorkload` - input/output lengths from a `LengthDistribution`
-  (`Fixed | Uniform | Normal`, truncated to `[1, max]`). Prompt text is assembled from a fixed
-  lorem corpus at ~4 characters/token with the requested length; no tokenizer (out of scope), and
-  the README states that "tokens" here means characters/4 for *input* sizing only.
+  (`Fixed | Uniform | Normal`, truncated to `[1, max]`). Prompt text is random short words
+  (`make_random_text()`, 8 random bits per word) of the requested length at ~4 characters/token; no
+  tokenizer (out of scope), so *input* sizes are approximate. The text is random from the first word
+  on: prompts that share a beginning are answered from the server's prompt cache, which makes TTFT
+  look far better than it is (an earlier fixed filler did exactly that). The same seed generates
+  the same prompts, so a repeated run would hit the cache the previous run filled - llama.cpp keeps
+  old prompts well beyond its slots. Measured with Poisson 2/s and ~57-token prompts: 42 % cached
+  (the chat template) and TTFT p50 47-52 ms on a first run, 97 % and 23 ms when rerun with the same
+  seed. Hence **the seed is random per run unless `--seed` is given** (2.1, decision 6), and the run
+  warns when the server had most prompts cached (2.7).
 - `JsonlReplayWorkload` - ShareGPT-style JSONL loaded once into memory at startup, then served
   round-robin by `seq`. Rows that fail to parse are counted and skipped, never fatal.
 - `SharedPrefixWorkload` - decorates another source: `--prefix-groups G --prefix-tokens T` builds
-  G system prompts of T tokens once and assigns request `seq` to group `seq % G + 1` (0 = no group), so the prefix is
+  G random system prompts of T tokens once (seeded by `--seed` and the group only, so all workers agree) and assigns request `seq` to group `seq % G + 1` (0 = no group), so the prefix is
   byte-identical within a group. This is a decorator, not a third copy of the generator logic.
 
-Sources are called from the worker thread that will send the request, so each worker owns its own
-instance and its own PRNG (`std::mt19937_64` seeded `seed + worker_id`) - reproducible and
-contention-free. The JSONL rows are loaded once and held by `shared_ptr<const T>`; the corpus is a
+Sources are called from their worker's preparer thread only, so each worker owns its own
+instance and its own PRNG (`std::mt19937_64` seeded `mix_seed(seed, worker_id)`; a plain sum would give
+seed 43 the prompts that seed 42 uses on the next worker) - reproducible and
+contention-free. The JSONL rows are loaded once and held by `shared_ptr<const T>`; the word list is a
 compile-time constant; each worker builds its own (identical) prefixes.
+
+**`RequestPreparer`** (2.9) calls the source and the adapter ahead of time, on a helper thread.
 
 ### 2.3 `ArrivalProcess` - when to send
 
@@ -152,8 +168,9 @@ reasoning *plus* answer tokens. This one definition drives TTFT, ITL, the fallba
 
 `OpenAiChatAdapter` targets `POST {base}/chat/completions` with `stream: true` and
 `stream_options.include_usage: true`; `OpenAiCompletionsAdapter` targets the legacy
-`/completions`. `build_request` fills a caller-owned `HttpRequest` (built before the send, outside
-any measured interval except `schedule_delay`). A TGI adapter
+`/completions`. `build_request` fills an `HttpRequest` ahead of time, outside any measured interval (2.9).
+Cached prompt tokens come from `usage.prompt_tokens_details.cached_tokens`, else from llama.cpp's
+`timings.cache_n` (which, with `prompt_n`, also gives the prompt size if there is no `usage`). A TGI adapter
 (phase 2) is a third implementation and needs no engine change.
 
 ### 2.5 `net` - HTTP/1.1 + TLS streaming client
@@ -229,12 +246,18 @@ implementation; `ConnectionPool` hands out `HttpClient`s and only its constructi
   Everything is measured from the original planned send: TTFT and E2E run from `scheduled`, `sent`
   stays the first attempt, and the first-byte and TTFT limits are not restarted. Only
   `--request-timeout` and `--connect-timeout` start anew, as they run from sending and connecting.
+- **Idle connections** (`--max-idle`, default 3 s, 0 = no limit). `acquire()` first closes connections
+  that have been idle longer than this, so most idle closes are never noticed the hard way; the
+  request opens a new connection instead. Below the 5 s of llama.cpp and uvicorn (vLLM). The price
+  is a connect (and TLS handshake) within the TTFT of requests that follow a long pause, even if the
+  server would have kept the connection. The clock of pre-warmed connections starts with the run, so
+  a long pre-warm is not wasted. The retry stays, for servers that close sooner.
 - A connection that closes with no response byte is `no_response`; `mid_stream_disconnect` means at
   least one byte arrived. A response that ends cleanly at the HTTP level but without `[DONE]` or a
   `finish_reason` is `incomplete_stream`.
 - Response handling is a small state machine: status line -> headers -> body
   (`identity` or `chunked`) -> SSE. Only headers we act on are parsed (`content-length`,
-  `transfer-encoding`, `connection`).
+  `transfer-encoding`, `connection`, `retry-after`).
 - Timeouts are absolute deadlines (`SendDeadlines`), never re-armed per read, so a server dripping
   bytes cannot outlive them:
 
@@ -289,7 +312,9 @@ struct RequestRecord {               // trivially copyable, no heap members
     Duration connection_wait;          // queued for a connection, or to connect
     std::uint8_t retries;
     std::uint32_t prompt_tokens, output_tokens, content_events;
+    std::optional<std::uint32_t> cached_prompt_tokens;  // if the server reported it
     std::uint32_t prefix_group;
+    std::uint64_t prompt_hash;         // workload::prompt_hash() of the messages sent
     std::uint32_t max_output_tokens;   // the max_tokens cap sent
     FinishReason finish_reason;        // as reported by the server
     FinishReason effective_finish_reason() const;  // reported, else inferred (below)
@@ -310,13 +335,32 @@ else is `unknown`. Failed requests have no finish reason.
   are fine for a progress bar and cost nothing on the hot path.
 - `Aggregator` - merges worker recorders after the run: `hdr_add` for the ITL and schedule-delay histograms,
   concatenation for the records (TTFT, TPOT, E2E and `connection_wait` come from those), then derives `RunSummary` (percentiles, req/s, tok/s, error counts by kind,
-  HTTP errors by status, retries, goodput, schedule-delay health, mean prompt/output/`max_tokens` per succeeded request, and
+  HTTP errors by status, timed-out requests, cached prompt tokens, retries, goodput, schedule-delay health, mean prompt/output/`max_tokens` per succeeded request, and
   succeeded requests by finish reason). Goodput is `std::optional<double>`: nullopt when no SLO is
   configured. `requests_per_s` (`successful_requests_per_s` in
   `summary.json`) counts successful requests only; `attempted_per_s` counts all measured
   ones. The prompt mean is nullopt when no request reported `usage` (the client only
   knows the prompt size from the server). Pure function of its inputs -> unit-testable with synthetic
   records, which is how the goodput acceptance criterion is checked.
+
+**Prompt hash.** `workload::prompt_hash(const GeneratedRequest&)` is 64-bit FNV-1a over every
+message's role and content, each followed by a 0 byte so that boundaries count. It is stable across
+platforms and runs (same seed, same hashes), unlike `std::hash`. `RequestPreparer` computes it on its
+helper thread, off the timed path (~5 us for a 5,000-character prompt), and it reaches `raw.jsonl` as
+`"prompt_hash"`, 16 hex digits: a JSON number would lose bits above 2^53. Equal hashes within a run
+mean a prompt was sent twice; equal hashes across runs mean a rerun with the same seed.
+
+**Prompts the server had seen.** `RunSummary::seed`, `seed_random` and `shared_prefix` are set by the
+engine from the config, like `precise_timers`. `prompts_seen_before()` is true when there is no
+`--prefix-groups` and `cached_prompt_share >= 0.8` over the measured (post-warm-up) requests: unique
+prompts leave only the chat template cached (~42 % for ~57-token prompts, less for longer ones), so
+80 % means the server had seen the prompts before, almost always from a rerun with the same seed.
+The stdout summary then prints a warning (TTFT optimistic; use a new seed or restart the server),
+and `summary.json` carries `prompts_seen_before`. It is checked once the run is over, not while it
+runs: the share needs enough requests to mean anything, and it changes no measurement.
+Limitation: with very short prompts (under ~30 tokens) the chat template alone can pass 80 %; the
+warning says "likely" and the README says so. With `--prefix-groups` a high share is the point, so
+there is no warning; `--workload jsonl` gets it too, since repeated rows are the same effect.
 
 ### 2.8 `report` - `Reporter`
 
@@ -354,8 +398,12 @@ Dead or failing servers:
 
 - If pre-warm is on and opens no connection on any worker, `run()` throws `StartupError` before the
   run starts; the CLI prints it and exits 1.
-- A closed-loop slot whose request failed to connect, or got `no_response`, backs off 50 ms, doubling to 500 ms, reset by
-  the next request that gets further. Open loop never backs off: that would alter the arrival schedule.
+- A closed-loop slot backs off after **any** failure (`FailureBackoff`): 50 ms, doubling to 500 ms, reset
+  by the next success; otherwise fast failures (an instant 503, a tiny timeout) become a hot loop. A
+  `Retry-After` (seconds or HTTP date) on 429 or 503 extends the pause beyond the cap; it applies to
+  the slot that received it, ends with the run, and is read up to one day. Price: in a run
+  with sporadic failures, slightly fewer than `--concurrency` requests are in flight. Open loop never
+  backs off: that would alter the arrival schedule.
 - `RunControl` (shared, atomic) aborts a run whose server is down, in every mode: when no sign of life
   (a received token or a successful request) has arrived for `--abort-after` (default 10 s, 0
   disables) and at least 3 requests have failed since the last one, or since the run start (warm-up
@@ -367,6 +415,12 @@ Dead or failing servers:
   recorded with relaxed atomics: per token two loads, and at most one write per ms. The clock is
   therefore exact to 1 ms; the failure count is reset exactly. A server that streams tokens but never
   completes a request is not aborted.
+- `RequestPreparer` - one helper thread per worker that generates requests and serializes their bodies
+  ahead of time into a bounded queue (as many as the worker has slots, 2-256; 64 in open loop; at most
+  16 MiB, but always one). Done on the event loop instead, a long prompt would count as schedule delay
+  or delay the token timestamps of other streams. The queue is filled before `t0`. If it ever runs
+  empty, the worker waits for the next request, which then does show up as schedule delay. `seq` is
+  assigned when a request is prepared, so the last few numbers may never be sent.
 - On abort, workers stop issuing, in-flight requests are marked truncated, results so far are
   reported with `RunSummary::abort_reason`, rates use the time actually measured, and the CLI exits 1.
 
@@ -380,7 +434,7 @@ object in the request body:
 `ttft`, `itl` (per-token delay), `output_tokens`, jitter on both delays, `status` + probability for
 HTTP error injection, `disconnect_after_tokens` for mid-stream disconnects, `stall` for timeout
 tests, `include_usage`, and (server-wide only) `idle_timeout` (close idle keep-alive connections),
-`end_stream_after_tokens` (clean end without `[DONE]`), `close_delimited` (body ends at EOF) and
+`retry_after` (header on injected errors), `record_prompts`, `cached_tokens` / `timings_cache_n` (report cached prompt tokens), `end_stream_after_tokens` (clean end without `[DONE]`), `close_delimited` (body ends at EOF) and
 `close_before_response`. It records every received request (model, message hashes, system-prompt
 hash, group) and exposes them on `GET /__stats` - that is how the shared-prefix criterion is
 verified: identical system-prompt hashes within a group.
@@ -402,7 +456,7 @@ Diagram: [diagrams/sequence.puml](diagrams/sequence.puml)
 ```
 CLI flags + YAML ──> RunConfig ──> Engine
                                      │  per worker thread:
-   WorkloadSource ──> GeneratedRequest│
+   RequestPreparer: WorkloadSource ───┤  (own thread, ahead of time)
    ArrivalProcess ──> t_scheduled ────┼──> BackendAdapter.build_request ──> Connection (TCP/TLS)
                                       │                                        │ bytes
                                       │        SseParser ──> data payload ◀────┘
@@ -424,7 +478,9 @@ CLI flags + YAML ──> RunConfig ──> Engine
 `--drain-timeout`, default 30 s). A record is included in the statistics iff
 `t_start >= t0+W`, `t_start < t0+W+D`, and it completed before the drain deadline. Requests still
 streaming when the drain deadline (planned end + `--drain-timeout`, in every mode) passes are marked `truncated`, excluded from latency statistics and reported
-as a separate count, so they can never silently improve the percentiles.
+as a separate count, so they can never silently improve the percentiles. Timed-out requests are the same
+problem (the slowest requests leave the sample): `RunSummary::timed_out()` counts all `*_timeout` kinds
+and the summary says how many are missing from the latencies.
 
 ### 3.2 How open-loop timing avoids coordinated omission
 
@@ -553,6 +609,11 @@ Integration tests against the in-process mock (`tests/integration/`):
   that never answers is retried once and only on reused connections, streams without a terminator
   are `incomplete_stream` (and slow or stalled ones `request_timeout`) and leave no latency samples, a refused port fails at startup, backs off
   without pre-warm.
+- backoff (`test_closed_loop.cpp`): fast failures of every sort are bounded in closed loop, `Retry-After`
+  is honoured on 429/503 only, a success resets, open loop keeps its schedule.
+- prompts (`test_prompts.cpp`): consecutive prompts as received by the mock share at most a few tokens,
+  also behind a shared prefix; schedule delay does not depend on the prompt length; cached tokens.
+- idle connections: replaced after `--max-idle`, without retries.
 - abort (`test_abort.cpp`): a dead server aborts at 0.1/s, 2/s and 1000/s; a 0.5 s outage, long generations,
   streams that never complete and dropped connections do not. Draining stuck requests in every mode,
   the connect limiter.
@@ -594,6 +655,11 @@ step in the README, per the acceptance criteria.
    the single source of truth.
 5. **`--pin-threads`** is Linux-only (`sched_setaffinity`); on macOS it is a no-op with a one-line
    warning, consistent with macOS being best-effort.
+6. **Random seed by default** (2026-12-04). A fixed default seed (42) made every rerun replay the
+   previous run's prompts, which llama.cpp then served from its prompt cache: TTFT p50 about 2x too
+   good in Poisson 2/s (2.2). The seed is now random per run, printed at startup and stored in
+   `summary.json`; `--seed N` keeps runs reproducible. For an A/B comparison use the same `--seed`
+   and restart the server (or clear its cache) between the runs.
 
 ## 8. Phase-2 hooks
 

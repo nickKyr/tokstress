@@ -23,9 +23,22 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - One retry when a reused keep-alive connection turns out to be closed, counted as `retries`.
 - `--max-connections` (YAML `max_connections`), with the `connection_wait` metric and the error kind
   `connection_wait_timeout`.
-- `connection_wait_ms` in `raw.jsonl` and as the last column of `report.csv`; `connection_wait` and
+- `connection_wait_ms` in `raw.jsonl` and `report.csv`; `connection_wait` and
   `connection_waits` in `summary.json`.
-- `schema_version` in `summary.json`, starting at 2 (files without it are version 1).
+- `schema_version` in `summary.json`, now 4 (files without it are version 1).
+- `seed` and `seed_random` in `summary.json`; the startup line prints the seed (`seed=N (random)`).
+- `prompt_hash` in `raw.jsonl`: a stable 64-bit hash (16 hex digits) of each request's messages, to
+  spot a prompt sent twice, within a run or across runs.
+- A warning when the server had at least 80 % of the prompt tokens cached without `--prefix-groups`:
+  it had most likely seen the prompts before, and TTFT is optimistic. `prompts_seen_before` in
+  `summary.json`.
+- Cached prompt tokens as reported by the server (`prompt_tokens_details.cached_tokens` or llama.cpp's
+  `timings.cache_n`): in the summary, in `summary.json` (`cache_reported`,
+  `mean_cached_prompt_tokens`, `cached_prompt_share`), `raw.jsonl` and as the last column of `report.csv`.
+- The summary says how many requests timed out and are therefore missing from the latencies;
+  `timed_out` in `summary.json`.
+- `--max-idle` (YAML `max_idle`, default 3s): idle connections are closed before the server does it,
+  which avoids most retries.
 - A startup warning if `--max-connections` is smaller than `--workers` or not a multiple of it.
 - `--pin-threads` (YAML `pin_threads`): pins workers to CPUs on Linux.
 - `--precise-timers` (YAML `precise_timers`, off by default): punctual open-loop sends at the cost
@@ -39,6 +52,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** the seed is random per run unless `--seed` (YAML `seed`) is given; it used to be 42.
+  Pass the printed seed to repeat a run's prompts.
 - `ttft_timeout`, `first_byte_timeout` and `request_timeout` are reported only for requests that were
   sent; a deadline passing before that is `connection_wait_timeout`.
 - **Breaking:** `--ttft-timeout` (default 30s) now bounds the first content *token* instead of the
@@ -60,10 +75,27 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Breaking:** 0 means no limit for every timeout, including `--drain-timeout`.
 - The host is resolved once at startup (within `--connect-timeout`) and again only after repeated
   connect failures; it used to be resolved for every connection. An unresolvable host fails the run.
-- Closed-loop slots back off after failed connects and after `no_response`.
+- Closed-loop slots back off after every failure (50 ms doubling to 500 ms, reset by a success) and
+  honour `Retry-After` on 429 and 503.
+- Synthetic prompts are random words instead of a repeated filler text, and differ for the same seed
+  from those of earlier versions. Token counts per prompt change slightly.
+- Request `seq` numbers are assigned when a request is prepared, so they can have gaps at the end.
 
 ### Fixed
 
+- **Results of repeated runs with the default seed were optimistic.** Every run without `--seed` used
+  seed 42 and sent the same prompts as the previous one, which llama.cpp then answered from its
+  prompt cache. Measured with Poisson 2/s and ~57-token prompts: 97 % of the prompt tokens cached and
+  TTFT p50 23 ms on a rerun, against 42 % (the chat template) and 47-52 ms on a first run. Earlier
+  real-server results, except the first run after a server start, are affected; repeat them.
+- **TTFT results of earlier versions for long synthetic prompts were optimistic.** All synthetic prompts
+  (and the prompts of different seeds) were nearly identical, so servers with a prompt cache, such as
+  llama.cpp's per-slot cache, skipped most of the prefill. Repeat such measurements; results with
+  short prompts are affected less. Results for shared prefixes are affected, too: the part after the
+  prefix was also cached.
+- Building long prompts delayed the send (`schedule_delay` ~0.9 ms for ~1,200 tokens in a debug build)
+  and was included in TTFT; requests are now built ahead of time, on a helper thread per worker.
+- Closed-loop runs sent thousands of requests per second to a server that failed them quickly.
 - Constant-rate mode sent one request per worker at the same instant; it now follows one global
   schedule, starting at time 0 instead of one interval later.
 - Closed-loop runs ignored `--drain-timeout` and waited for every in-flight request. The drain starts

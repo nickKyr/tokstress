@@ -231,3 +231,70 @@ TEST(FormatProgressLine, ShowsDrainOnlyWhileDraining) {
     const std::string line = format_progress_line(snap);
     EXPECT_NE(line.find("[  35.0s /   35.0s] drain  1.5s / 30.0s"), std::string::npos) << line;
 }
+
+TEST(FormatSummary, TimedOutRequestsAreSaidToBeMissingFromTheLatencies) {
+    RunSummary summary;
+    summary.total_requests = 400;
+    summary.errors_by_kind[ErrorKind::HttpError] = 5;
+    EXPECT_EQ(format_summary(summary).find("timed out"), std::string::npos);
+    summary.errors_by_kind[ErrorKind::TtftTimeout] = 1;
+    EXPECT_NE(format_summary(summary).find("1 request (0.2%) timed out and is excluded"),
+              std::string::npos)
+        << format_summary(summary);
+    // All limits count, each once.
+    summary.errors_by_kind[ErrorKind::FirstByteTimeout] = 10;
+    summary.errors_by_kind[ErrorKind::RequestTimeout] = 10;
+    summary.errors_by_kind[ErrorKind::ConnectTimeout] = 10;
+    summary.errors_by_kind[ErrorKind::ConnectionWaitTimeout] = 9;
+    EXPECT_NE(format_summary(summary).find(
+                  "40 requests (10.0%) timed out and are excluded from the latencies above\n"),
+              std::string::npos)
+        << format_summary(summary);
+}
+
+TEST(FormatSummary, CachedPromptTokens) {
+    RunSummary summary;
+    summary.succeeded = 10;
+    EXPECT_NE(format_summary(summary).find("cached prompt tokens: n/a (not reported"),
+              std::string::npos);
+    summary.cache_reported = 10;
+    summary.mean_cached_prompt_tokens = 300.0;
+    summary.cached_prompt_share = 0.25;
+    EXPECT_NE(format_summary(summary).find("cached prompt tokens: mean=300.0, 25.0% of input\n"),
+              std::string::npos)
+        << format_summary(summary);
+    summary.cache_reported = 4;
+    EXPECT_NE(format_summary(summary).find("of input (reported for 4 of 10 requests)\n"),
+              std::string::npos);
+}
+
+TEST(RunSummary, PromptsSeenBeforeOnlyAboveTheThresholdAndWithoutSharedPrefixes) {
+    RunSummary summary;
+    EXPECT_FALSE(summary.prompts_seen_before()) << "not reported";
+    summary.cached_prompt_share = 0.42;  // the chat template of a fresh run
+    EXPECT_FALSE(summary.prompts_seen_before());
+    summary.cached_prompt_share = RunSummary::kSeenBeforeShare;
+    EXPECT_TRUE(summary.prompts_seen_before());
+    summary.cached_prompt_share = 0.97;
+    EXPECT_TRUE(summary.prompts_seen_before());
+    summary.shared_prefix = true;
+    EXPECT_FALSE(summary.prompts_seen_before()) << "cache hits are the point of --prefix-groups";
+}
+
+TEST(FormatSummary, WarnsWhenTheServerHadSeenThePromptsBefore) {
+    RunSummary summary;
+    summary.succeeded = summary.cache_reported = 10;
+    summary.mean_cached_prompt_tokens = 55.0;
+    summary.cached_prompt_share = 0.42;
+    summary.seed = 42;
+    EXPECT_EQ(format_summary(summary).find("seen these prompts before"), std::string::npos);
+    summary.cached_prompt_share = 0.967;
+    EXPECT_NE(format_summary(summary).find(
+                  "WARNING: the server had 96.7% of the prompt tokens cached: it has likely seen "
+                  "these prompts before (a rerun with the same --seed 42?), so TTFT is optimistic. "
+                  "Use a new seed, or restart the server.\n"),
+              std::string::npos)
+        << format_summary(summary);
+    summary.shared_prefix = true;
+    EXPECT_EQ(format_summary(summary).find("seen these prompts before"), std::string::npos);
+}

@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <stdexcept>
 
+#include "tokstress/engine/failure_backoff.hpp"
 #include "tokstress/event_loop.hpp"
 #include "tokstress/net/http1_client.hpp"
 #include "tokstress/sse/sse_event_assembler.hpp"
@@ -13,9 +15,14 @@ namespace tokstress::engine {
 namespace {
 constexpr auto kPollInterval = std::chrono::milliseconds(2);
 constexpr auto kAbortPollInterval = std::chrono::milliseconds(20);
-constexpr Duration kMinBackoff = std::chrono::milliseconds(50);
-constexpr Duration kMaxBackoff = std::chrono::milliseconds(500);
 constexpr std::uint32_t kMaxItlReserve = 4096;  ///< cap on the up-front ITL buffer, in gaps
+constexpr std::size_t kOpenLoopPrepared = 64;   ///< requests prepared ahead (open loop)
+constexpr std::size_t kMaxPrepared = 256;       ///< the same, closed loop
+
+[[nodiscard]] std::size_t prepared_ahead(LoadMode mode, unsigned concurrency) {
+    return mode == LoadMode::ClosedLoop ? std::clamp<std::size_t>(concurrency, 2, kMaxPrepared)
+                                        : kOpenLoopPrepared;
+}
 }  // namespace
 
 Worker::Worker(std::uint16_t worker_id, WorkerSharedState shared,
@@ -26,19 +33,32 @@ Worker::Worker(std::uint16_t worker_id, WorkerSharedState shared,
                std::size_t per_worker_connect_limit, std::shared_ptr<net::AddressBook> addresses)
     : worker_id_(worker_id),
       shared_(shared),
-      workload_(std::move(workload)),
+      preparer_(std::move(workload), *shared.backend, *shared.config, *shared.next_seq,
+                prepared_ahead(shared.config->mode, per_worker_concurrency)),
       arrival_(std::move(arrival)),
       ssl_ctx_(endpoint.use_tls
                    ? std::make_unique<asio::ssl::context>(asio::ssl::context::tls_client)
                    : nullptr),
       pool_(io_context_.get_executor(), endpoint, ssl_ctx_.get(), per_worker_max_connections,
-            per_worker_connect_limit, std::move(addresses)),
+            per_worker_connect_limit, std::move(addresses), shared.config->max_idle),
       recorder_(expected_requests),
       live_(live_counters),
       concurrency_(per_worker_concurrency) {
     if (ssl_ctx_) {
         ssl_ctx_->set_default_verify_paths();
         ssl_ctx_->set_verify_mode(asio::ssl::verify_peer);
+    }
+}
+
+void Worker::start_preparing() {
+    if (sends_requests()) {
+        preparer_.start();
+    }
+}
+
+void Worker::wait_prepared() {
+    if (sends_requests()) {
+        preparer_.wait_full();
     }
 }
 
@@ -84,6 +104,7 @@ asio::awaitable<void> Worker::watch_for_abort() {
 
 void Worker::run(TimePoint t0) {
     t0_ = t0;
+    pool_.restart_idle_clock();
     asio::co_spawn(io_context_, watch_for_abort(), asio::detached);
     asio::co_spawn(
         io_context_,
@@ -129,21 +150,21 @@ asio::awaitable<void> Worker::drive_closed_loop() {
 }
 
 asio::awaitable<void> Worker::closed_loop_slot() {
-    asio::steady_timer backoff(io_context_);
-    Duration backoff_delay = kMinBackoff;
+    asio::steady_timer timer(io_context_);
+    FailureBackoff delay;
     while (tokstress::now() < stop_time() && !shared_.control->aborted()) {
-        const auto seq = shared_.next_seq->fetch_add(1, std::memory_order_relaxed);
         const auto scheduled = tokstress::now();
-        const ErrorKind result = co_await execute_one_request(seq, scheduled, is_warmup(scheduled));
-        if (is_connect_error(result) || result == ErrorKind::NoResponse) {
-            // Without this a refused port (or one that accepts and hangs up) turns the slot
-            // into a hot loop of failures.
-            backoff.expires_at(std::min(tokstress::now() + backoff_delay, stop_time()));
-            co_await backoff.async_wait(asio::as_tuple(asio::use_awaitable));
-            backoff_delay = std::min(backoff_delay * 2, kMaxBackoff);
-        } else {
-            backoff_delay = kMinBackoff;
+        const RequestResult result =
+            co_await execute_one_request(preparer_.pop(), scheduled, is_warmup(scheduled));
+        if (result.error == ErrorKind::None) {
+            delay.on_success();
+            continue;
         }
+        // Without this, anything that fails fast (a refused port, an instant 503, a tiny timeout)
+        // turns the slot into a hot loop.
+        timer.expires_at(
+            std::min(tokstress::now() + delay.on_failure(result.retry_after), stop_time()));
+        co_await timer.async_wait(asio::as_tuple(asio::use_awaitable));
     }
 }
 
@@ -163,17 +184,19 @@ asio::awaitable<void> Worker::drive_open_loop() {
             break;
         }
 
-        const auto seq = shared_.next_seq->fetch_add(1, std::memory_order_relaxed);
         // Fire-and-forget: sending never waits for a previous request to complete, which is what
         // keeps open-loop arrivals free of coordinated omission (docs/design.md 3.2).
-        asio::co_spawn(io_context_, execute_one_request(seq, t_next, is_warmup(t_next)),
+        asio::co_spawn(io_context_, execute_one_request(preparer_.pop(), t_next, is_warmup(t_next)),
                        asio::detached);
         t_prev = t_next;
     }
 }
 
-asio::awaitable<ErrorKind> Worker::execute_one_request(std::uint64_t seq, TimePoint scheduled,
-                                                       bool warmup) {
+asio::awaitable<Worker::RequestResult> Worker::execute_one_request(PreparedRequest request,
+                                                                   TimePoint scheduled,
+                                                                   bool warmup) {
+    const std::uint64_t seq = request.seq;
+    std::optional<Duration> retry_after;
     stats::RequestRecord& rec = recorder_.start_record(seq, worker_id_, warmup);
     rec.scheduled = scheduled;
     in_flight_.push_back(&rec);
@@ -183,7 +206,7 @@ asio::awaitable<ErrorKind> Worker::execute_one_request(std::uint64_t seq, TimePo
     // docs/design.md 3.2), which has nowhere to deliver an exception: left uncaught, asio calls
     // std::terminate() over a single bad response instead of just failing that one request.
     try {
-        co_await execute_one_request_impl(seq, scheduled, warmup, rec);
+        co_await execute_one_request_impl(request, scheduled, warmup, rec, retry_after);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "tokstress: worker %u: request %llu exception: %s\n", worker_id_,
                      static_cast<unsigned long long>(seq), e.what());
@@ -193,20 +216,19 @@ asio::awaitable<ErrorKind> Worker::execute_one_request(std::uint64_t seq, TimePo
         rec.completed = tokstress::now();
         finish_request(rec);
     }
-    co_return rec.error;
+    co_return RequestResult{rec.error, retry_after};
 }
 
-asio::awaitable<void> Worker::execute_one_request_impl(std::uint64_t seq, TimePoint scheduled,
-                                                       bool warmup, stats::RequestRecord& rec) {
-    const workload::GeneratedRequest req = workload_->next(seq);
-    rec.prefix_group = req.prefix_group;
-    rec.max_output_tokens = req.max_output_tokens;
-
-    const bool request_usage = true;  // always requested; strict/fallback differ in how a miss
-                                      // is handled, not in whether we ask (decision 1)
-    net::HttpRequest http_req;
-    shared_.backend->build_request(req, shared_.config->model, shared_.config->api_key,
-                                   request_usage, http_req);
+asio::awaitable<void> Worker::execute_one_request_impl(const PreparedRequest& request,
+                                                       TimePoint scheduled, bool warmup,
+                                                       stats::RequestRecord& rec,
+                                                       std::optional<Duration>& retry_after) {
+    if (!request.error.empty()) {
+        throw std::runtime_error(request.error);
+    }
+    rec.prefix_group = request.prefix_group;
+    rec.prompt_hash = request.prompt_hash;
+    rec.max_output_tokens = request.max_output_tokens;
 
     // Same epoch as RequestRecord::ttft(), so the limit and the metric cannot disagree.
     const TimePoint ttft_deadline = deadline_after(scheduled, shared_.config->ttft_timeout);
@@ -258,7 +280,7 @@ asio::awaitable<void> Worker::execute_one_request_impl(std::uint64_t seq, TimePo
     // Committed to the histogram only if the request succeeds: a failed stream must not leave
     // samples behind in the latency stats.
     std::vector<Duration> itl_gaps;
-    itl_gaps.reserve(std::min(req.max_output_tokens, kMaxItlReserve));
+    itl_gaps.reserve(std::min(request.max_output_tokens, kMaxItlReserve));
     bool terminator_seen = false;  ///< [DONE] or a finish_reason: the stream really is complete
     bool usage_received = false;
     bool first_token_seen = false;
@@ -313,6 +335,12 @@ asio::awaitable<void> Worker::execute_one_request_impl(std::uint64_t seq, TimePo
                 rec.tokens_estimated = false;
                 usage_received = true;
             }
+            if (ev.cached_tokens) {
+                rec.cached_prompt_tokens = ev.cached_tokens;
+            }
+            if (ev.timings_prompt_tokens && !usage_received) {
+                rec.prompt_tokens = *ev.timings_prompt_tokens;
+            }
         });
         // A finished stream without any token has no first token left to wait for.
         return terminator_seen || (first_token_seen && !first_token_late());
@@ -325,7 +353,7 @@ asio::awaitable<void> Worker::execute_one_request_impl(std::uint64_t seq, TimePo
 
     net::HttpOutcome outcome;
     try {
-        outcome = co_await client->send(http_req, on_body, deadlines());
+        outcome = co_await client->send(request.http, on_body, deadlines());
         if (reused && outcome.error == ErrorKind::NoResponse) {
             // Stale keep-alive connection: reconnect (send() closed it) and resend, once. No body
             // byte has been delivered, so `on_body`'s state is still pristine.
@@ -340,7 +368,7 @@ asio::awaitable<void> Worker::execute_one_request_impl(std::uint64_t seq, TimePo
                 outcome = net::HttpOutcome{};
                 outcome.error = *connect_err;
             } else {
-                outcome = co_await client->send(http_req, on_body, deadlines());
+                outcome = co_await client->send(request.http, on_body, deadlines());
             }
         }
     } catch (...) {
@@ -352,6 +380,7 @@ asio::awaitable<void> Worker::execute_one_request_impl(std::uint64_t seq, TimePo
         rec.first_byte = *outcome.first_byte_at;
     }
     rec.http_status = static_cast<std::uint16_t>(outcome.status);
+    retry_after = outcome.retry_after;
     const bool timed_out = outcome.error == ErrorKind::FirstByteTimeout ||
                            outcome.error == ErrorKind::TtftTimeout ||
                            outcome.error == ErrorKind::RequestTimeout;

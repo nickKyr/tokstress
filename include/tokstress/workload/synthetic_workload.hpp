@@ -7,10 +7,11 @@
 
 namespace tokstress::workload {
 
-/// Generates prompts from a fixed lorem corpus sized to the configured input-token distribution
+/// Generates prompts of random words, unique from the first word on, sized to the configured
+/// input-token distribution
 /// (~4 characters/token - a sizing approximation only, documented in the README; reported token
 /// metrics always come from `usage` or delta counting, never from this heuristic). The output
-/// length distribution sets `max_output_tokens`. Seeded per worker (`seed + worker_id`) so a run
+/// length distribution sets `max_output_tokens`. Seeded per worker (`mix_seed()`) so a run
 /// is reproducible (docs/design.md 2.2).
 class SyntheticWorkload final : public WorkloadSource {
 public:

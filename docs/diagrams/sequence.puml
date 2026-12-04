@@ -8,6 +8,7 @@ participant "CLI" as cli
 participant "Engine" as engine
 participant "Worker w" as worker
 participant "ArrivalProcess" as arrival
+participant "RequestPreparer\n(helper thread)" as prep
 participant "WorkloadSource" as workload
 participant "BackendAdapter" as backend
 participant "Connection" as conn
@@ -28,6 +29,11 @@ end
 engine -> rep : on_run_start(config)
 engine -> worker : run(t0)
 
+== ahead of time, on the preparer's thread ==
+prep -> workload : next(seq)
+workload --> prep : GeneratedRequest
+prep -> backend : build_request(req, http)
+
 == scheduling (independent of completions) ==
 worker -> arrival : next(t_prev_scheduled)
 arrival --> worker : t_k = t_prev_scheduled + Exp(rate/W)
@@ -39,12 +45,10 @@ end note
 worker -> worker : steady_timer.expires_at(t_k)
 
 == at t_k: send regardless of what is in flight ==
-worker -> workload : next(seq)
-workload --> worker : GeneratedRequest
-worker -> backend : build_request(req, http)
+worker -> prep : pop() (prepared before t_k)
 worker -> conn : acquire from pool, write(http)
 note left of conn
-  reuse, open (--connect-concurrency at once), or
+  reuse (idle < --max-idle), open (--connect-concurrency at once), or
   (--max-connections) wait in FIFO order;
   both waits => connection_wait
 end note

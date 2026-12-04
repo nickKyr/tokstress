@@ -364,6 +364,7 @@ asio::awaitable<void> MockServer::serve_connection_impl(asio::ip::tcp::socket& s
         bool has_system = false;
         std::size_t system_hash = 0;
         std::size_t message_count = 0;
+        std::string prompt;
         MockConfig effective = default_config_;
         bool probability_overridden = false;
         std::optional<std::uint32_t> max_tokens;
@@ -377,6 +378,9 @@ asio::awaitable<void> MockServer::serve_connection_impl(asio::ip::tcp::socket& s
             }
             if (is_chat && parsed.contains("messages") && parsed["messages"].is_array()) {
                 message_count = parsed["messages"].size();
+                if (effective.record_prompts && message_count > 0) {
+                    prompt = parsed["messages"].back().value("content", std::string{});
+                }
                 if (message_count > 0 && parsed["messages"][0].contains("role") &&
                     parsed["messages"][0]["role"] == "system" &&
                     parsed["messages"][0].contains("content")) {
@@ -384,6 +388,9 @@ asio::awaitable<void> MockServer::serve_connection_impl(asio::ip::tcp::socket& s
                     system_hash = std::hash<std::string>{}(
                         parsed["messages"][0]["content"].get<std::string>());
                 }
+            }
+            if (!is_chat && effective.record_prompts) {
+                prompt = parsed.value("prompt", std::string{});
             }
             if (parsed.contains("mock") && parsed["mock"].is_object()) {
                 const auto& m = parsed["mock"];
@@ -434,7 +441,8 @@ asio::awaitable<void> MockServer::serve_connection_impl(asio::ip::tcp::socket& s
 
         {
             std::lock_guard<std::mutex> lock(received_mutex_);
-            received_.push_back(ReceivedRequest{model, has_system, system_hash, message_count});
+            received_.push_back(
+                ReceivedRequest{model, has_system, system_hash, message_count, std::move(prompt)});
         }
 
         if (effective.close_before_response) {
@@ -446,12 +454,18 @@ asio::awaitable<void> MockServer::serve_connection_impl(asio::ip::tcp::socket& s
             co_return;
         }
 
-        if (effective.error_status != 0) {
+        const bool errors_on = effective.error_duration == Duration::zero() ||
+                               tokstress::now() - start_time_ < effective.error_duration;
+        if (effective.error_status != 0 && errors_on) {
             std::uniform_real_distribution<double> roll(0.0, 1.0);
             if (roll(rng) < effective.error_probability) {
-                const std::string response = "HTTP/1.1 " + std::to_string(effective.error_status) +
-                                             " Injected Error\r\nContent-Length: 0\r\n"
-                                             "Connection: close\r\n\r\n";
+                const std::string response =
+                    "HTTP/1.1 " + std::to_string(effective.error_status) +
+                    " Injected Error\r\nContent-Length: 0\r\n" +
+                    (effective.retry_after.empty()
+                         ? std::string()
+                         : "Retry-After: " + effective.retry_after + "\r\n") +
+                    "Connection: close\r\n\r\n";
                 co_await write_all(socket, response);
                 co_return;
             }
@@ -569,6 +583,14 @@ asio::awaitable<void> MockServer::serve_connection_impl(asio::ip::tcp::socket& s
                                           {"usage",
                                            {{"prompt_tokens", prompt_chars / 4},
                                             {"completion_tokens", effective.output_tokens}}}};
+            if (effective.cached_tokens) {
+                usage_chunk["usage"]["prompt_tokens_details"] = {
+                    {"cached_tokens", *effective.cached_tokens}};
+            }
+            if (effective.timings_cache_n) {
+                usage_chunk["timings"] = {{"cache_n", *effective.timings_cache_n},
+                                          {"prompt_n", 10}};
+            }
             const std::string sse_event = "data: " + usage_chunk.dump() + "\n\n";
             if (!co_await write_event(sse_event)) {
                 co_return;

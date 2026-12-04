@@ -18,6 +18,7 @@ struct HttpOutcome {
                                         ///< (timeouts excepted)
     bool request_sent = false;  ///< a write was started; false if a deadline had already passed
     std::optional<TimePoint> first_byte_at;  ///< timestamped the instant any byte is read
+    std::optional<Duration> retry_after;     ///< `Retry-After` of a 429 or 503
     bool keep_alive = true;                  ///< false if the server asked to close the socket
 };
 

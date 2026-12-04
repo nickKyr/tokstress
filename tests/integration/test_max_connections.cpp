@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <asio.hpp>
+#include <atomic>
 #include <chrono>
 #include <span>
 #include <string>
@@ -74,6 +75,45 @@ TEST(ConnectionPoolLimit, WaitersAreServedInFifoOrder) {
     io.run();
     EXPECT_EQ(order, (std::vector<int>{0, 1, 2, 3, 4}));
     EXPECT_EQ(pool.waiting(), 0U);
+}
+
+TEST(ConnectionPoolIdle, ClosesWhatIsIdleTooLongAndReusesTheRest) {
+    mock::MockServer server(slow_mock());
+    server.start();
+    for (const Duration max_idle : {Duration(50ms), Duration::zero()}) {
+        std::atomic<std::size_t> opened{0};
+        asio::io_context io;
+        net::ConnectionPool pool(io.get_executor(), local_endpoint(server.port()), nullptr, 2, 8,
+                                 nullptr, max_idle);
+        bool done = false;
+        asio::co_spawn(
+            io,
+            [&]() -> asio::awaitable<void> {
+                asio::steady_timer timer(io);
+                const auto sleep = [&](Duration d) {
+                    timer.expires_after(d);
+                    return timer.async_wait(asio::as_tuple(asio::use_awaitable));
+                };
+                co_await pool.prewarm(2, 1s, opened);
+                co_await sleep(80ms);
+                pool.restart_idle_clock();
+                auto a = co_await pool.acquire(tokstress::now() + 1s);
+                EXPECT_TRUE(a.client->is_open()) << "idle since restart_idle_clock() only";
+                co_await sleep(80ms);
+                pool.release(a.client, true);  // fresh, while the other one is now too old
+                auto b = co_await pool.acquire(tokstress::now() + 1s);
+                EXPECT_TRUE(b.client->is_open());
+                EXPECT_EQ(b.client, a.client);
+                EXPECT_EQ(pool.open_connections(), max_idle > Duration::zero() ? 1U : 2U);
+                auto c = co_await pool.acquire(tokstress::now() + 1s);
+                EXPECT_NE(c.client, nullptr) << "its slot was freed";
+                EXPECT_EQ(c.client->is_open(), max_idle == Duration::zero());
+                done = true;
+            },
+            asio::detached);
+        io.run();
+        EXPECT_TRUE(done);
+    }
 }
 
 TEST(ConnectionPoolLimit, TimesOutAndLeavesTheQueue) {

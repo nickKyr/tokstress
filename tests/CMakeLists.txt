@@ -14,6 +14,8 @@ add_executable(
   unit/test_stdout_reporters.cpp
   unit/test_net_endpoint.cpp
   unit/test_run_control.cpp
+  unit/test_failure_backoff.cpp
+  unit/test_request_preparer.cpp
   unit/test_thread_affinity.cpp
   unit/test_event_loop.cpp
   integration/test_closed_loop.cpp
@@ -32,12 +34,12 @@ add_executable(
   integration/test_ttft_timeout.cpp
   integration/test_warmup_exclusion.cpp
   integration/test_outputs.cpp
+  integration/test_prompts.cpp
   integration/test_shared_prefix.cpp
   integration/test_cli_subprocess.cpp)
 target_link_libraries(
-  tokstress_tests
-  PRIVATE tokstress::tokstress tokstress::mock GTest::gtest_main
-          nlohmann_json::nlohmann_json project_warnings)
+  tokstress_tests PRIVATE tokstress::mock GTest::gtest_main
+                          nlohmann_json::nlohmann_json project_warnings)
 # Lets test_cli_subprocess.cpp exec the actual CLI binary end-to-end, rather
 # than only testing the library that backs it.
 target_compile_definitions(
@@ -56,6 +58,11 @@ set(slow_tests
     AccuracyIntegration.*
     ArrivalSpacing.*
     CliSubprocess.AbortAfterExitsOneWithAClearErrorAndPartialResults
+    ClosedLoopBackoff.BrokenStreams
+    ClosedLoopBackoff.HttpErrors
+    ClosedLoopBackoff.OpenLoopKeepsItsSchedule
+    ClosedLoopBackoff.RetryAfter*
+    ClosedLoopBackoff.TinyTimeouts
     ClosedLoopIntegration.ProducesAllDocumentedMetrics
     DeadServer.AbortAfterKeepsPartialResults
     DeadServer.ClosedLoopSlotsBackOffAfterConnectFailures
@@ -65,6 +72,8 @@ set(slow_tests
     PoissonRateIntegration.*
     PreciseTimers.*
     PrewarmRamp.ThousandsOfStreamsStartWithoutErrors
+    Prompts.CachedTokensReportedByTheServerReachTheSummary
+    Prompts.LongPromptsDoNotDelayTheSend
     Reconnect.DroppedConnectionsRecoverWithoutAbort
     Reconnect.ServerThatHangsUpDoesNotCauseAHotLoop
     RequestTimeout.StallInEveryResponsePhase

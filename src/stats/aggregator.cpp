@@ -46,6 +46,8 @@ RunSummary Aggregator::aggregate(std::span<const RequestRecord> records, const H
     Histogram turn_wait_hist;
     std::uint64_t meeting_slo = 0;
     std::uint64_t prompt_reported = 0;  ///< succeeded requests whose `usage` gave a prompt size
+    std::uint64_t cached_total = 0;
+    std::uint64_t cached_of_total = 0;  ///< prompt tokens of the requests counted there
     std::uint64_t max_known = 0;        ///< succeeded requests with a known `max_tokens` cap
     std::uint64_t max_output_total = 0;
 
@@ -79,6 +81,11 @@ RunSummary Aggregator::aggregate(std::span<const RequestRecord> records, const H
             summary.prompt_tokens_total += rec.prompt_tokens;
             if (rec.prompt_tokens > 0) {
                 prompt_reported++;
+            }
+            if (rec.cached_prompt_tokens) {
+                summary.cache_reported++;
+                cached_total += *rec.cached_prompt_tokens;
+                cached_of_total += rec.prompt_tokens;
             }
             if (rec.max_output_tokens > 0) {
                 max_known++;
@@ -136,6 +143,14 @@ RunSummary Aggregator::aggregate(std::span<const RequestRecord> records, const H
     if (prompt_reported > 0) {
         summary.mean_prompt_tokens =
             static_cast<double>(summary.prompt_tokens_total) / static_cast<double>(prompt_reported);
+    }
+    if (summary.cache_reported > 0) {
+        summary.mean_cached_prompt_tokens =
+            static_cast<double>(cached_total) / static_cast<double>(summary.cache_reported);
+    }
+    if (cached_of_total > 0) {
+        summary.cached_prompt_share =
+            static_cast<double>(cached_total) / static_cast<double>(cached_of_total);
     }
     if (max_known > 0) {
         summary.mean_max_output_tokens =
