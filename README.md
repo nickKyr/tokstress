@@ -60,7 +60,7 @@ Plus, in `--output-dir` (default `results/`):
 
 | file | contents |
 |---|---|
-| `summary.json` | the same numbers as the stdout table, as JSON; `schema_version` (currently 4) changes whenever the layout does. `successful_requests_per_s` counts successful requests, `attempted_requests_per_s` all measured ones, `timed_out` those that hit a time limit, `seed` the seed the run used (`seed_random` if it was drawn), `prompts_seen_before` whether the cache warning below was printed |
+| `summary.json` | the same numbers as the stdout table, as JSON; `schema_version` (currently 5) changes whenever the layout does. `successful_requests_per_s` counts successful requests, `attempted_requests_per_s` all measured ones, `timed_out` those that hit a time limit, `seed` the seed the run used (`seed_random` if it was drawn), `prompts_seen_before` whether the cache warning below was printed, `extra_body` the `--extra-body` object (`null` without) |
 | `raw.jsonl` | one JSON object per request (including warm-up/truncated ones, flagged - not omitted), with `max_output_tokens`, `finish_reason`, `retries`, `prompt_hash` (16 hex digits, the same for the same messages, in any run) and, if reported, `cached_prompt_tokens` |
 | `report.csv` | the same per-request data as `raw.jsonl`, for spreadsheets |
 
@@ -208,6 +208,32 @@ What a rejected connect means depends on the error:
 | `connect_reset` | the server's accept queue is full (observed on macOS): connections arrive faster than it accepts them. Raise its listen backlog or lower `--connect-concurrency` |
 | `connect_timeout` | no answer within `--connect-timeout`. **Untested:** on Linux a full accept queue should look like this, or like slow connects, because the kernel by default drops new connections instead of rejecting them |
 
+### Extra request fields
+
+`--extra-body` adds server-specific fields to every request body, for example to turn off a model's
+thinking mode on llama.cpp or vLLM:
+
+```bash
+tokstress --url http://localhost:8080/v1 --model any \
+    --extra-body '{"chat_template_kwargs":{"enable_thinking":false}}'
+```
+
+The value must be a JSON object; it is checked at startup, and an invalid one stops the run with exit
+code 1. Its top-level fields are added to the body tokstress builds. The fields tokstress sets itself
+(`model`, `messages` or `prompt`, `stream`, `stream_options`, `max_tokens`) are rejected rather than
+overridden, because changing them would break streaming, the workload's lengths or token counting: use
+`--model`, the workload options and `--tokens-from` instead. The startup line prints the fields that are
+sent, and `summary.json` repeats them as `extra_body` (`null` without). In a YAML config,
+`extra_body` is a JSON string or a mapping:
+
+```yaml
+extra_body:
+  chat_template_kwargs:
+    enable_thinking: false
+```
+
+The fields are added when requests are prepared, off the timed path, so they cost no latency.
+
 ## CLI reference
 
 ```
@@ -217,6 +243,9 @@ connection:
   --url URL                 endpoint base, e.g. http://localhost:8000/v1 (required)
   --model NAME               model name sent in each request (required)
   --backend KIND              openai_chat (default) | openai_completions
+  --extra-body JSON            JSON object whose fields are added to every request body (see
+                               "Extra request fields"); must not set model, messages, prompt,
+                               stream, stream_options or max_tokens
   --config PATH               YAML config file; CLI flags override it (see below)
 
 load:

@@ -13,8 +13,8 @@
 
 namespace tokstress::engine {
 
-/// The run never started: the host could not be resolved, or pre-warm could not open a single
-/// connection.
+/// The run never started: an invalid `extra_body`, the host could not be resolved, or pre-warm
+/// could not open a single connection.
 class StartupError : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;

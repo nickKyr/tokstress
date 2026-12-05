@@ -10,7 +10,7 @@ namespace tokstress::report {
 namespace {
 
 /// Bump whenever a field is added, renamed, removed or changes meaning. Files without it are 1.
-constexpr int kSchemaVersion = 4;
+constexpr int kSchemaVersion = 5;
 
 nlohmann::json percentiles_json(const stats::Percentiles& p) {
     if (p.count == 0) {
@@ -53,6 +53,8 @@ void JsonSummaryReporter::on_finish(const stats::RunSummary& summary,
         {"http_errors_by_status", http_errors},
         {"seed", summary.seed},
         {"seed_random", summary.seed_random},
+        {"extra_body", extra_body_.empty() ? nlohmann::json(nullptr)
+                                           : nlohmann::json::parse(extra_body_, nullptr, false)},
         {"precise_timers", summary.precise_timers},
         {"client_saturated", summary.client_saturated()},
         {"retries", summary.retries},

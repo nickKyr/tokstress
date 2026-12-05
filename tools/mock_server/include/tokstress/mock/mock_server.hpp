@@ -41,7 +41,7 @@ struct MockConfig {
     /// `prompt_n`) in the final chunk.
     std::optional<std::uint32_t> cached_tokens;
     std::optional<std::uint32_t> timings_cache_n;
-    bool record_prompts = false;  ///< keep `ReceivedRequest::prompt`
+    bool record_prompts = false;  ///< keep `ReceivedRequest::prompt` and `body`
     /// Send a final chunk with `finish_reason` ("length" if the request's `max_tokens` capped the
     /// output, else "stop"), as real servers do. Output is always capped at `max_tokens`.
     bool send_finish_reason = true;
@@ -86,6 +86,7 @@ struct ReceivedRequest {
     std::size_t system_prompt_hash = 0;  ///< hash of the first "system" message, if any
     std::size_t message_count = 0;
     std::string prompt;  ///< last message (chat) or the prompt; see `record_prompts`
+    std::string body;    ///< the raw request body; see `record_prompts`
 };
 
 /// How late the mock started sending first tokens: send time - (request received + configured

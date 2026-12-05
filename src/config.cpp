@@ -3,9 +3,11 @@
 #include <yaml-cpp/yaml.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstdlib>
 #include <filesystem>
+#include <nlohmann/json.hpp>
 #include <random>
 #include <set>
 #include <stdexcept>
@@ -13,6 +15,52 @@
 namespace tokstress {
 
 namespace {
+
+/// Body fields tokstress sets itself: an `--extra-body` must not override them.
+constexpr std::array<std::string_view, 6> kOwnBodyFields = {
+    "model", "messages", "prompt", "stream", "stream_options", "max_tokens"};
+
+/// A YAML value as JSON. Quoted scalars stay strings; plain ones are read as JSON where they can be
+/// (numbers, true/false, null), else as strings.
+[[nodiscard]] nlohmann::json yaml_to_json(const YAML::Node& node) {
+    switch (node.Type()) {
+        case YAML::NodeType::Map: {
+            nlohmann::json out = nlohmann::json::object();
+            for (const auto& item : node) {
+                out[item.first.as<std::string>()] = yaml_to_json(item.second);
+            }
+            return out;
+        }
+        case YAML::NodeType::Sequence: {
+            nlohmann::json out = nlohmann::json::array();
+            for (const auto& item : node) {
+                out.push_back(yaml_to_json(item));
+            }
+            return out;
+        }
+        case YAML::NodeType::Scalar: {
+            const auto text = node.as<std::string>();
+            if (node.Tag() != "!") {
+                if (text == "~" || text == "null" || text == "Null" || text == "NULL") {
+                    return nullptr;
+                }
+                if (text == "true" || text == "True" || text == "TRUE") {
+                    return true;
+                }
+                if (text == "false" || text == "False" || text == "FALSE") {
+                    return false;
+                }
+                const auto number = nlohmann::json::parse(text, nullptr, false);
+                if (number.is_number()) {
+                    return number;
+                }
+            }
+            return text;
+        }
+        default:
+            return nullptr;
+    }
+}
 
 [[nodiscard]] std::string trim(std::string_view s) {
     std::size_t b = 0;
@@ -117,6 +165,7 @@ const std::set<std::string>& known_top_level_keys() {
                                                "slo",
                                                "tokens_from",
                                                "output_dir",
+                                               "extra_body",
                                                "progress"};
     return keys;
 }
@@ -397,6 +446,10 @@ std::optional<std::string> load_yaml_config(const std::string& path, RunConfig& 
                 return "unknown tokens_from: " + s;
             }
         }
+        if (const auto v = root["extra_body"]; v) {
+            // A JSON string, or a YAML mapping (JSON flow syntax is a mapping too).
+            cfg.extra_body = v.IsScalar() ? v.as<std::string>() : yaml_to_json(v).dump();
+        }
         if (const auto v = root["output_dir"]; v) {
             cfg.output_dir = v.as<std::string>();
         }
@@ -459,7 +512,46 @@ std::vector<std::string> validate(const RunConfig& cfg) {
     if (cfg.output_dir.empty()) {
         problems.emplace_back("output_dir must not be empty");
     }
+    if (!cfg.extra_body.empty()) {
+        if (auto error = extra_body_error(cfg.extra_body)) {
+            problems.push_back("extra_body: " + *error);
+        }
+    }
     return problems;
+}
+
+std::optional<std::string> extra_body_error(std::string_view json) {
+    nlohmann::json parsed;
+    try {
+        parsed = nlohmann::json::parse(json);
+    } catch (const nlohmann::json::parse_error& e) {
+        // e.what() reads "[json.exception.parse_error.101] parse error at line 1, column 5: ..."
+        const std::string what = e.what();
+        const auto start = what.find("] ");
+        return "not valid JSON (" + what.substr(start == std::string::npos ? 0 : start + 2) + ")";
+    }
+    if (!parsed.is_object()) {
+        return std::string("must be a JSON object, like {\"chat_template_kwargs\":{...}}, not ") +
+               parsed.type_name();
+    }
+    std::string own;
+    for (const auto field : kOwnBodyFields) {
+        if (parsed.contains(field)) {
+            own += own.empty() ? "" : ", ";
+            own += field;
+        }
+    }
+    if (!own.empty()) {
+        return "sets " + own +
+               ", which tokstress sets itself (use --model, the workload options or "
+               "--tokens-from instead)";
+    }
+    return std::nullopt;
+}
+
+std::string extra_body_members(std::string_view json) {
+    std::string dumped = nlohmann::json::parse(json).dump();
+    return dumped.substr(1, dumped.size() - 2);  // without the braces
 }
 
 }  // namespace tokstress

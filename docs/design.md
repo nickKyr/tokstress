@@ -71,6 +71,18 @@ the startup line (`seed=N (random)`), and `Engine` resolves it again if a caller
 the engine always runs with a definite seed and reports it as `RunSummary::seed` (`seed` in
 `summary.json`, with `seed_random`). Repeating a run means passing that seed.
 
+**Extra body fields.** `RunConfig::extra_body` is JSON text (empty == none) from `--extra-body` or
+YAML `extra_body` (a JSON string, or a mapping that is converted to JSON), for server-specific
+request fields such as `{"chat_template_kwargs":{"enable_thinking":false}}`. `validate()` reports
+it unless it is a JSON object whose top-level keys are all new: `model`, `messages`, `prompt`,
+`stream`, `stream_options` and `max_tokens` are set by tokstress, and overriding them would silently
+break streaming, the workload's lengths or token counting, so they are rejected with a hint instead
+of being merged. With no key in common, merging is adding the object's members to the body.
+`RequestPreparer` serializes them once (`extra_body_members()`, compact) and appends them to every
+body after the adapter built it, on its helper thread: one string append per request, no second
+parse, and the adapters stay unaware of it. `summary.json` repeats the object as `extra_body`
+(`null` without one), and the startup line prints it, so a run's results say what was sent.
+
 ### 2.2 `WorkloadSource` - what to send
 
 ```cpp

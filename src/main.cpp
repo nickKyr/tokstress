@@ -97,6 +97,10 @@ int main(int argc, char** argv) {
 
     app.add_option("--url", cfg.url, "endpoint base URL, e.g. http://localhost:8000/v1");
     app.add_option("--model", cfg.model, "model name sent in each request");
+    app.add_option("--extra-body", cfg.extra_body,
+                   "JSON object whose fields are added to every request body, e.g. "
+                   "'{\"chat_template_kwargs\":{\"enable_thinking\":false}}'; must not set "
+                   "model, messages, prompt, stream, stream_options or max_tokens");
     app.add_option_function<std::string>(
         "--backend",
         [&cfg](const std::string& v) {
@@ -255,6 +259,9 @@ int main(int argc, char** argv) {
     std::cerr << "tokstress: " << cfg.url << " model=" << cfg.model << " seed=" << *cfg.seed
               << (cfg.seed_random ? " (random)" : "") << " api_key=" << redact_api_key(cfg.api_key)
               << '\n';
+    if (!cfg.extra_body.empty()) {
+        std::cerr << "tokstress: extra body: {" << extra_body_members(cfg.extra_body) << "}\n";
+    }
 
     try {
         report::MultiReporter reporter;

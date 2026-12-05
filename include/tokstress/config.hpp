@@ -36,6 +36,9 @@ struct Slo {
 struct RunConfig {
     std::string url = "http://localhost:8000/v1";
     std::string model;
+    /// JSON object whose members are added to every request body (`--extra-body`); empty == none.
+    /// `validate()` checks it (docs/design.md 2.1).
+    std::string extra_body;
     std::string api_key;  ///< populated from env, never from a flag; redacted in all output
     BackendKind backend = BackendKind::OpenAiChat;
 
@@ -97,6 +100,14 @@ struct RunConfig {
 /// Returns every problem found with `cfg` (empty == valid). Collects all problems instead of
 /// stopping at the first, so the CLI can report everything in one pass.
 [[nodiscard]] std::vector<std::string> validate(const RunConfig& cfg);
+
+/// Why `json` cannot be `--extra-body`: not JSON, not an object, or it sets a field tokstress sets
+/// itself. nullopt if it can.
+[[nodiscard]] std::optional<std::string> extra_body_error(std::string_view json);
+
+/// The members of the valid `--extra-body` object `json`, compact and without the braces
+/// (`"a":1,"b":{}`), ready to append to a request body; empty for `{}`.
+[[nodiscard]] std::string extra_body_members(std::string_view json);
 
 /// A seed from `std::random_device`.
 [[nodiscard]] std::uint64_t random_seed();

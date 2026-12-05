@@ -15,7 +15,9 @@ RequestPreparer::RequestPreparer(std::unique_ptr<workload::WorkloadSource> workl
       backend_(backend),
       config_(config),
       next_seq_(next_seq),
-      depth_(std::max<std::size_t>(1, depth)) {}
+      depth_(std::max<std::size_t>(1, depth)),
+      extra_members_(config.extra_body.empty() ? std::string{}
+                                               : extra_body_members(config.extra_body)) {}
 
 RequestPreparer::~RequestPreparer() {
     {
@@ -82,6 +84,14 @@ PreparedRequest RequestPreparer::prepare() {
         const bool request_usage = true;  // always requested; strict/fallback differ in how a miss
                                           // is handled, not in whether we ask (decision 1)
         backend_.build_request(req, config_.model, config_.api_key, request_usage, out.http);
+        if (!extra_members_.empty()) {
+            // No key in common (validate()), so merging is adding the members before the '}'.
+            std::string& body = out.http.body;
+            body.pop_back();
+            body += ',';
+            body += extra_members_;
+            body += '}';
+        }
     } catch (const std::exception& e) {
         out.error = e.what();
     }

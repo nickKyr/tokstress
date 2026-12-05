@@ -154,3 +154,54 @@ TEST(CliSubprocess, YamlConfigIsOverriddenByExplicitCliFlags) {
     std::filesystem::remove_all(out_dir);
     std::filesystem::remove(log);
 }
+
+TEST(CliSubprocess, ExtraBodyIsSentPrintedAndWrittenToTheSummary) {
+    tokstress::mock::MockConfig mock_cfg;
+    mock_cfg.ttft = std::chrono::milliseconds(5);
+    mock_cfg.output_tokens = 2;
+    mock_cfg.record_prompts = true;
+    tokstress::mock::MockServer server(mock_cfg);
+    server.start();
+    const std::string out_dir = (std::filesystem::temp_directory_path() /
+                                 ("tokstress_cli_extra_" + std::to_string(::getpid())))
+                                    .string();
+    const std::string log = temp_log_path();
+    const std::string args =
+        "--url " + server.base_url() +
+        "/v1 --model m --concurrency 2 --duration 300ms --no-progress --output-dir " + out_dir +
+        R"( --extra-body '{"chat_template_kwargs": {"enable_thinking": false}}')";
+    EXPECT_EQ(run_cli(args, log), 0);
+
+    std::ifstream file(log);
+    const std::string contents((std::istreambuf_iterator<char>(file)),
+                               std::istreambuf_iterator<char>());
+    EXPECT_NE(contents.find(
+                  R"(tokstress: extra body: {"chat_template_kwargs":{"enable_thinking":false}})"),
+              std::string::npos)
+        << contents;
+    const auto received = server.received_requests();
+    ASSERT_FALSE(received.empty());
+    EXPECT_NE(received[0].body.find(R"("chat_template_kwargs":{"enable_thinking":false})"),
+              std::string::npos)
+        << received[0].body;
+    std::ifstream summary(out_dir + "/summary.json");
+    const std::string json((std::istreambuf_iterator<char>(summary)),
+                           std::istreambuf_iterator<char>());
+    EXPECT_NE(json.find(R"("enable_thinking": false)"), std::string::npos) << json;
+
+    std::filesystem::remove_all(out_dir);
+    std::filesystem::remove(log);
+}
+
+TEST(CliSubprocess, InvalidExtraBodyFailsValidationWithExitOne) {
+    const std::string log = temp_log_path();
+    EXPECT_EQ(
+        run_cli(R"(--url http://localhost:1 --model m --extra-body '{"stream": false}')", log), 1);
+    std::ifstream file(log);
+    const std::string contents((std::istreambuf_iterator<char>(file)),
+                               std::istreambuf_iterator<char>());
+    EXPECT_NE(contents.find("extra_body: sets stream, which tokstress sets itself"),
+              std::string::npos)
+        << contents;
+    std::filesystem::remove(log);
+}

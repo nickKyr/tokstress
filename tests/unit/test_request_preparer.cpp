@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <nlohmann/json.hpp>
 #include <stdexcept>
 #include <thread>
 
@@ -89,4 +90,45 @@ TEST(RequestPreparer, BuffersAtMostSomeMegabytesButAlwaysOneRequest) {
 
 TEST(RequestPreparer, CanBeDestroyedWithoutEverStarting) {
     const Fixture f(2, 10);
+}
+
+TEST(RequestPreparer, AddsTheExtraBodyToEveryRequest) {
+    std::atomic<int> calls{0};
+    std::atomic<std::uint64_t> next_seq{0};
+    backend::OpenAiChatAdapter backend;
+    RunConfig config;
+    config.model = "m";
+    config.extra_body = R"({ "chat_template_kwargs": {"enable_thinking": false}, "top_k": 20 })";
+    RequestPreparer preparer(std::make_unique<FakeWorkload>(calls, 10), backend, config, next_seq,
+                             2);
+    preparer.start();
+    const auto request = preparer.pop();
+    ASSERT_TRUE(request.error.empty());
+    const auto body = nlohmann::json::parse(request.http.body);
+    EXPECT_EQ(body["chat_template_kwargs"], nlohmann::json({{"enable_thinking", false}}));
+    EXPECT_EQ(body["top_k"], 20);
+    EXPECT_EQ(body["model"], "m") << "the adapter's fields are kept";
+    EXPECT_EQ(body["stream"], true);
+    EXPECT_EQ(body["max_tokens"], 7);
+    EXPECT_EQ(body["messages"][0]["content"], "xxxxxxxxxx");
+    EXPECT_EQ(request.http.body.find(' '), std::string::npos) << "compact";
+}
+
+TEST(RequestPreparer, AnEmptyExtraObjectLeavesTheBodyAlone) {
+    std::atomic<int> calls{0};
+    std::atomic<std::uint64_t> next_seq{0};
+    backend::OpenAiChatAdapter backend;
+    RunConfig config;
+    config.model = "m";
+    config.extra_body = "{}";
+    RequestPreparer preparer(std::make_unique<FakeWorkload>(calls, 10), backend, config, next_seq,
+                             1);
+    preparer.start();
+    const auto request = preparer.pop();
+    net::HttpRequest plain;
+    workload::GeneratedRequest req;
+    req.messages.push_back({"user", std::string(10, 'x')});
+    req.max_output_tokens = 7;
+    backend.build_request(req, "m", "", true, plain);
+    EXPECT_EQ(request.http.body, plain.body);
 }

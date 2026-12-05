@@ -90,7 +90,8 @@ TEST(JsonSummaryReporter, WritesParseableSummaryJson) {
     EXPECT_EQ(doc["cache_reported"], 9);
     EXPECT_DOUBLE_EQ(doc["mean_cached_prompt_tokens"].get<double>(), 128.0);
     EXPECT_DOUBLE_EQ(doc["cached_prompt_share"].get<double>(), 0.25);
-    EXPECT_EQ(doc["schema_version"], 4) << "bump on every layout change";
+    EXPECT_EQ(doc["schema_version"], 5) << "bump on every layout change";
+    EXPECT_TRUE(doc["extra_body"].is_null());
     EXPECT_EQ(doc["seed"], 0);
     EXPECT_EQ(doc["seed_random"], false);
     EXPECT_EQ(doc["prompts_seen_before"], false);
@@ -211,4 +212,26 @@ TEST(JsonSummaryReporter, WritesTheSeedAndWhetherTheServerHadSeenThePrompts) {
     EXPECT_EQ(doc["seed_random"], true);
     EXPECT_EQ(doc["prompts_seen_before"], true);
     std::filesystem::remove_all(dir);
+}
+
+TEST(JsonSummaryReporter, WritesTheExtraBodyAsAnObjectOrNull) {
+    for (const std::string& extra :
+         {std::string(R"({"chat_template_kwargs":{"enable_thinking":false}})"), std::string()}) {
+        const std::string dir = make_temp_dir();
+        JsonSummaryReporter reporter;
+        RunConfig cfg = config_with_output_dir(dir);
+        cfg.extra_body = extra;
+        reporter.on_run_start(cfg);
+        reporter.on_finish(RunSummary{}, {});
+        std::ifstream file(dir + "/summary.json");
+        nlohmann::json doc;
+        file >> doc;
+        if (extra.empty()) {
+            EXPECT_TRUE(doc["extra_body"].is_null());
+        } else {
+            EXPECT_EQ(doc["extra_body"]["chat_template_kwargs"]["enable_thinking"], false);
+        }
+        EXPECT_EQ(doc["schema_version"], 5);
+        std::filesystem::remove_all(dir);
+    }
 }

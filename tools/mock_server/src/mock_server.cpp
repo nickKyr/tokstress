@@ -441,8 +441,9 @@ asio::awaitable<void> MockServer::serve_connection_impl(asio::ip::tcp::socket& s
 
         {
             std::lock_guard<std::mutex> lock(received_mutex_);
-            received_.push_back(
-                ReceivedRequest{model, has_system, system_hash, message_count, std::move(prompt)});
+            received_.push_back(ReceivedRequest{model, has_system, system_hash, message_count,
+                                                std::move(prompt),
+                                                effective.record_prompts ? body : std::string{}});
         }
 
         if (effective.close_before_response) {

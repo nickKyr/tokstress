@@ -61,6 +61,7 @@ private:
     const RunConfig& config_;
     std::atomic<std::uint64_t>& next_seq_;
     std::size_t depth_;
+    std::string extra_members_;  ///< `extra_body_members()` of `--extra-body`; empty == none
 
     std::mutex mutex_;
     std::condition_variable not_full_;

@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <utility>
@@ -449,4 +450,78 @@ TEST(DeadlineAfter, ZeroAndHugeTimeoutsNeverPassOrOverflow) {
     EXPECT_EQ(deadline_after(t, Duration::zero()), t + kNoLimit);
     EXPECT_EQ(deadline_after(t, Duration::max()), t + kNoLimit);
     EXPECT_GT(deadline_after(deadline_after(t, Duration::zero()) - kNoLimit, Duration::zero()), t);
+}
+
+TEST(ExtraBody, AcceptsObjectsWithNewFieldsOnly) {
+    EXPECT_FALSE(extra_body_error(R"({"chat_template_kwargs":{"enable_thinking":false}})"));
+    EXPECT_FALSE(extra_body_error("{}"));
+    EXPECT_FALSE(extra_body_error(R"({"options":{"model":"x","stream":1}})"))
+        << "only top-level fields are tokstress's";
+}
+
+TEST(ExtraBody, RejectsInvalidJsonNonObjectsAndOwnFields) {
+    const auto broken = extra_body_error(R"({"a":)");
+    ASSERT_TRUE(broken);
+    EXPECT_NE(broken->find("not valid JSON (parse error at line 1, column"), std::string::npos)
+        << *broken;
+    EXPECT_TRUE(extra_body_error(""));
+    for (const char* other : {"[1]", "\"text\"", "3", "null", "true"}) {
+        const auto error = extra_body_error(other);
+        ASSERT_TRUE(error) << other;
+        EXPECT_NE(error->find("must be a JSON object"), std::string::npos) << *error;
+    }
+    for (const char* field :
+         {"model", "messages", "prompt", "stream", "stream_options", "max_tokens"}) {
+        const auto error = extra_body_error(std::string(R"({")") + field + R"(":1})");
+        ASSERT_TRUE(error) << field;
+        EXPECT_NE(error->find(std::string("sets ") + field + ", which tokstress sets itself"),
+                  std::string::npos)
+            << *error;
+    }
+    const auto both = extra_body_error(R"({"stream":false,"max_tokens":5,"top_k":3})");
+    ASSERT_TRUE(both);
+    EXPECT_NE(both->find("sets stream, max_tokens,"), std::string::npos) << *both;
+}
+
+TEST(ExtraBody, MembersAreCompactWithoutBraces) {
+    EXPECT_EQ(extra_body_members(R"( { "a" : 1 , "b" : { "c" : [ true , null ] } } )"),
+              R"("a":1,"b":{"c":[true,null]})");
+    EXPECT_EQ(extra_body_members("{}"), "");
+    EXPECT_EQ(extra_body_members(R"({"a":1,"a":2})"), R"("a":2)") << "the last duplicate wins";
+}
+
+TEST(ExtraBody, ValidateReportsIt) {
+    RunConfig cfg = minimal_valid_config();
+    EXPECT_TRUE(validate(cfg).empty());
+    cfg.extra_body = R"({"stream":false})";
+    const auto problems = validate(cfg);
+    ASSERT_EQ(problems.size(), 1U);
+    EXPECT_EQ(problems[0].rfind("extra_body: sets stream", 0), 0U) << problems[0];
+}
+
+TEST(ExtraBody, YamlTakesAJsonStringOrAMapping) {
+    const auto load = [](const std::string& yaml) {
+        const std::string path = std::filesystem::temp_directory_path() /
+                                 ("tokstress_extra_body_" + std::to_string(::getpid()) + ".yaml");
+        std::ofstream(path) << yaml;
+        RunConfig cfg;
+        const auto error = load_yaml_config(path, cfg);
+        std::remove(path.c_str());
+        EXPECT_FALSE(error) << error.value_or("");
+        return cfg.extra_body;
+    };
+    EXPECT_EQ(load("extra_body: '{\"chat_template_kwargs\": {\"enable_thinking\": false}}'\n"),
+              R"({"chat_template_kwargs": {"enable_thinking": false}})");
+    EXPECT_EQ(load("extra_body: {\"chat_template_kwargs\": {\"enable_thinking\": false}}\n"),
+              R"({"chat_template_kwargs":{"enable_thinking":false}})");
+    EXPECT_EQ(
+        load("extra_body:\n"
+             "  top_k: 20\n"
+             "  min_p: 0.5\n"
+             "  stop: [\"END\", '7']\n"
+             "  grammar: ~\n"
+             "  quoted: \"false\"\n"
+             "  flag: true\n"),
+        R"({"flag":true,"grammar":null,"min_p":0.5,"quoted":"false","stop":["END","7"],"top_k":20})")
+        << "quoted scalars stay strings";
 }

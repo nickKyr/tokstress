@@ -6,6 +6,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `--extra-body '<json>'` (YAML `extra_body`, a JSON string or a mapping): a JSON object whose fields
+  are added to every request body, e.g. `{"chat_template_kwargs":{"enable_thinking":false}}`.
+  Checked at startup; fields tokstress sets itself are rejected. Printed at startup and written to
+  `summary.json` as `extra_body`.
 - `--first-byte-timeout` (YAML `first_byte_timeout`, default 30s): time until the first response
   byte, reported as `first_byte_timeout`. This is what `--ttft-timeout` used to bound, except that
   the clock starts at the scheduled time, like TTFT.
@@ -25,7 +29,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `connection_wait_timeout`.
 - `connection_wait_ms` in `raw.jsonl` and `report.csv`; `connection_wait` and
   `connection_waits` in `summary.json`.
-- `schema_version` in `summary.json`, now 4 (files without it are version 1).
+- `schema_version` in `summary.json`, now 5 (files without it are version 1).
 - `seed` and `seed_random` in `summary.json`; the startup line prints the seed (`seed=N (random)`).
 - `prompt_hash` in `raw.jsonl`: a stable 64-bit hash (16 hex digits) of each request's messages, to
   spot a prompt sent twice, within a run or across runs.

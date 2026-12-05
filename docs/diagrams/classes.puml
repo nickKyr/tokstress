@@ -97,7 +97,7 @@ package engine {
     + wait_full()
     + pop() : PreparedRequest
   }
-  note right of RequestPreparer : computes prompt_hash()\noff the timed path
+  note right of RequestPreparer : computes prompt_hash() and appends\n--extra-body members, off the timed path
   class FailureBackoff {
     + on_failure(retry_after) : Duration
     + on_success()

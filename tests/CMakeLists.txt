@@ -35,6 +35,7 @@ add_executable(
   integration/test_warmup_exclusion.cpp
   integration/test_outputs.cpp
   integration/test_prompts.cpp
+  integration/test_extra_body.cpp
   integration/test_shared_prefix.cpp
   integration/test_cli_subprocess.cpp)
 target_link_libraries(
