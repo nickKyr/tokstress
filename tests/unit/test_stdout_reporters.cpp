@@ -9,9 +9,8 @@ using namespace tokstress::report;
 
 // StdoutTableReporter and ProgressReporter write to stdout/stderr rather than a file, so there
 // is nothing to parse back; these tests exist to exercise every branch (error breakdown lines,
-// tokens_estimated suffix, progress enabled/disabled) without crashing or throwing, following
-// CLAUDE.md's "every public function gets unit tests" for the only two reporters not already
-// covered via file output in test_reporters.cpp.
+// tokens_estimated suffix, progress enabled/disabled) without crashing or throwing.
+// The only two reporters not already covered via file output in test_reporters.cpp.
 
 TEST(StdoutTableReporter, OnFinishWithNoErrorsDoesNotThrow) {
     StdoutTableReporter reporter;

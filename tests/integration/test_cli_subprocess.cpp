@@ -10,8 +10,7 @@
 #include "tokstress/mock/mock_server.hpp"
 
 // Exercises src/main.cpp itself (the only file not reachable through the library's own API) by
-// running the actual compiled CLI binary as a subprocess - CLAUDE.md rule 2 ("every public
-// function gets unit tests") read down to the entry point. TOKSTRESS_CLI_PATH is injected by
+// running the actual compiled CLI binary as a subprocess. TOKSTRESS_CLI_PATH is injected by
 // tests/CMakeLists.txt from the real build, so this always runs the binary this build just
 // produced, not a stale one.
 
