@@ -28,11 +28,40 @@ workflow:
     - if: $CI_COMMIT_BRANCH
     - if: $CI_COMMIT_TAG
 
+# Paths that change what the C++ jobs build, test or package. A push that touches none of them
+# (documentation, figures, tools/*.py) runs only the lint job. This is an allow-list on purpose: a
+# path missing here means a change goes untested, so add new build inputs here.
+# `changes:` compares merge request pipelines with the target branch and branch pipelines with the
+# previous push; it is always true for a branch's first push, tags, schedules and manual runs.
+.code-paths: &code-paths
+  - src/**/*
+  - include/**/*
+  - tests/**/*
+  - benchmark/**/*
+  - CMakeLists.txt
+  - CMakePresets.json
+  - vcpkg.json
+  - .clang-format
+  - .clang-tidy
+  - .gitlab-ci.yml
+  - ci/**/*
+  - Dockerfile
+  - .dockerignore
+
+# Build and test on every branch and merge request whose changes touch the code paths, and on tags.
+.on-code-change:
+  rules:
+    - if: $CI_COMMIT_TAG
+    - changes: *code-paths
+
 # Benchmarks and images only on the default branch and tags; manual on merge requests.
 .on-main-or-manual:
   rules:
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH || $CI_COMMIT_TAG
+    - if: $CI_COMMIT_TAG
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes: *code-paths
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *code-paths
       when: manual
       allow_failure: true
 
@@ -55,6 +84,9 @@ pre-commit:
 hadolint:
   stage: lint
   image: hadolint/hadolint:latest-debian
+  rules:
+    - if: $CI_COMMIT_TAG
+    - changes: [Dockerfile, ci/Dockerfile, .hadolint.yaml, .gitlab-ci.yml]
   script:
     - hadolint Dockerfile ci/Dockerfile
 
@@ -65,7 +97,13 @@ hadolint:
     VCPKG_DEFAULT_BINARY_CACHE: $CI_PROJECT_DIR/.cache/vcpkg-archives
   retry:
     max: 2
-    when: [runner_system_failure, stuck_or_timeout_failure, script_failure]
+    when:
+      - runner_system_failure
+      - stuck_pending_with_matching_runners   # these four replace stuck_or_timeout_failure
+      - stuck_pending_no_matching_runners
+      - no_updates_running
+      - no_updates_canceling
+      - script_failure
   cache:
     key:
       files: [vcpkg.json]
@@ -77,7 +115,7 @@ hadolint:
 # ------------------------------------------------------------------ build
 build:
   stage: build
-  extends: .cpp
+  extends: [.cpp, .on-code-change]
   script:
     - cmake --preset release
     - cmake --build --preset release
@@ -85,7 +123,7 @@ build:
 # ------------------------------------------------------------------ test
 test:
   stage: test
-  extends: .cpp
+  extends: [.cpp, .on-code-change]
   needs: []
   script:
     - cmake --preset coverage
@@ -132,7 +170,12 @@ accuracy:
       allow_failure: true
   retry:                               # no script_failure: a retry would hide a missed criterion
     max: 2
-    when: [runner_system_failure, stuck_or_timeout_failure]
+    when:
+      - runner_system_failure
+      - stuck_pending_with_matching_runners   # these four replace stuck_or_timeout_failure
+      - stuck_pending_no_matching_runners
+      - no_updates_running
+      - no_updates_canceling
   variables:
     TOKSTRESS_HEAVY_TESTS: "1"
     TOKSTRESS_REQUIRE_VALID: "1"
@@ -164,6 +207,9 @@ docs:
   stage: docs
   image: ubuntu:24.04
   needs: []
+  rules:
+    - if: $CI_COMMIT_TAG
+    - changes: [docs/diagrams/**/*, .gitlab-ci.yml]
   variables:
     DEBIAN_FRONTEND: noninteractive
   before_script:
@@ -185,7 +231,9 @@ dist-linux:
   image: ubuntu:22.04
   needs: []
   rules:
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH || $CI_COMMIT_TAG
+    - if: $CI_COMMIT_TAG
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes: *code-paths
   variables:
     DEBIAN_FRONTEND: noninteractive
     CC: gcc-12
@@ -194,7 +242,12 @@ dist-linux:
     VCPKG_DEFAULT_BINARY_CACHE: $CI_PROJECT_DIR/.cache/vcpkg-archives-jammy
   retry:
     max: 2
-    when: [runner_system_failure, stuck_or_timeout_failure]
+    when:
+      - runner_system_failure
+      - stuck_pending_with_matching_runners   # these four replace stuck_or_timeout_failure
+      - stuck_pending_no_matching_runners
+      - no_updates_running
+      - no_updates_canceling
   cache:
     key:
       files: [vcpkg.json]
