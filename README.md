@@ -390,6 +390,18 @@ docker build -t tokstress .
 docker run --rm tokstress --help
 ```
 
+## Linux binary
+
+Pipelines on the default branch and on tags publish a standalone x86-64 Linux binary as the artifact
+`dist/tokstress-linux-x86_64` of the `dist-linux` job (kept until deleted). It is built on Ubuntu
+22.04 with libstdc++ and libgcc linked statically, so it needs only glibc 2.35 or newer: Ubuntu 22.04+,
+Debian 12+, RHEL/Rocky 10, and similar.
+
+```bash
+chmod +x tokstress-linux-x86_64
+./tokstress-linux-x86_64 --help
+```
+
 ## CI pipeline
 
 Defined in [.gitlab-ci.yml](.gitlab-ci.yml); runs for branches, tags and merge requests (a branch with
@@ -406,8 +418,9 @@ an open merge request gets only the merge request pipeline).
 | `benchmark` | `accuracy` | the 1 ms accuracy criterion at 100 and 2,000 streams | scheduled pipelines; otherwise manual |
 | `docs` | `docs` | renders the PlantUML diagrams to SVG | always |
 | `package` | `docker` | builds and pushes the tokstress image (`latest` on the default branch) | default branch and tags; manual on merge requests |
+| `package` | `dist-linux` | standalone Linux binary (Ubuntu 22.04, static libstdc++/libgcc, stripped) as the artifact `dist/tokstress-linux-x86_64` | default branch and tags |
 
-Stages run in order; `test`, `accuracy` and `docs` do not wait for earlier ones. Setup:
+Stages run in order; `test`, `accuracy`, `docs` and `dist-linux` do not wait for earlier ones. Setup:
 
 - The C++ jobs need the image named by `CI_IMAGE` in the project's registry. Bump its tag when you
   change `ci/Dockerfile`.

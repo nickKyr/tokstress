@@ -14,6 +14,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are added to every request body, e.g. `{"chat_template_kwargs":{"enable_thinking":false}}`.
   Checked at startup; fields tokstress sets itself are rejected. Printed at startup and written to
   `summary.json` as `extra_body`.
+- CI job `dist-linux`: a standalone x86-64 Linux binary (built on Ubuntu 22.04, static libstdc++ and
+  libgcc, stripped; needs glibc 2.35+) as the artifact `dist/tokstress-linux-x86_64`, on the default
+  branch and tags.
 - `--first-byte-timeout` (YAML `first_byte_timeout`, default 30s): time until the first response
   byte, reported as `first_byte_timeout`. This is what `--ttft-timeout` used to bound, except that
   the clock starts at the scheduled time, like TTFT.
