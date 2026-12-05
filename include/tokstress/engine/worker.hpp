@@ -13,6 +13,7 @@
 #include "tokstress/config.hpp"
 #include "tokstress/engine/request_preparer.hpp"
 #include "tokstress/engine/run_control.hpp"
+#include "tokstress/engine/stream_dumper.hpp"
 #include "tokstress/net/connection_pool.hpp"
 #include "tokstress/stats/recorder.hpp"
 #include "tokstress/workload/workload_source.hpp"
@@ -26,6 +27,7 @@ struct WorkerSharedState {
     const backend::BackendAdapter* backend = nullptr;
     std::atomic<std::uint64_t>* next_seq = nullptr;  ///< handed out as requests are prepared
     RunControl* control = nullptr;                   ///< abort switch
+    StreamDumper* dumper = nullptr;                  ///< `--dump-stream`; null == off
 };
 
 /// One shared-nothing worker: one `io_context`, one thread, its own connection pool, workload

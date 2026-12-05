@@ -73,6 +73,7 @@ add_library(
   src/stats/aggregator.cpp
   src/engine/thread_affinity.cpp
   src/engine/request_preparer.cpp
+  src/engine/stream_dumper.cpp
   src/engine/worker.cpp
   src/engine/engine.cpp
   src/report/stdout_table_reporter.cpp

@@ -320,6 +320,7 @@ asio::awaitable<void> MockServer::serve_connection_impl(asio::ip::tcp::socket& s
             }
         }
         const TimePoint received_at = tokstress::now();
+        const std::string head = buf.substr(0, pos);
         const std::string body = buf.substr(pos, content_length);
 
         if (target == "/__stats") {
@@ -443,11 +444,26 @@ asio::awaitable<void> MockServer::serve_connection_impl(asio::ip::tcp::socket& s
             std::lock_guard<std::mutex> lock(received_mutex_);
             received_.push_back(ReceivedRequest{model, has_system, system_hash, message_count,
                                                 std::move(prompt),
-                                                effective.record_prompts ? body : std::string{}});
+                                                effective.record_prompts ? body : std::string{},
+                                                effective.record_prompts ? head : std::string{}});
         }
 
         if (effective.close_before_response) {
             co_return;
+        }
+        if (!effective.raw_response.empty()) {
+            const std::string_view raw = effective.raw_response;
+            const std::size_t piece =
+                effective.raw_piece_size == 0 ? raw.size() : effective.raw_piece_size;
+            for (std::size_t at = 0; at < raw.size(); at += piece) {
+                if (at > 0) {
+                    co_await token_delay(std::chrono::milliseconds(1));
+                }
+                if (!co_await write_all(socket, raw.substr(at, piece))) {
+                    co_return;
+                }
+            }
+            co_return;  // closes the connection
         }
 
         if (effective.stall) {

@@ -6,6 +6,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `--dump-stream DIR` (YAML `dump_stream`): each response's raw bytes, headers and body as received,
+  in `DIR/<seq>.http`, written off the measurement threads.
+- Error kinds `empty_response` (a complete 200 response without a content token) and
+  `unsupported_encoding` (a compressed response).
 - `--extra-body '<json>'` (YAML `extra_body`, a JSON string or a mapping): a JSON object whose fields
   are added to every request body, e.g. `{"chat_template_kwargs":{"enable_thinking":false}}`.
   Checked at startup; fields tokstress sets itself are rejected. Printed at startup and written to
@@ -57,6 +61,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **A response without a single content token is `empty_response`, not a success**, even with
+  `[DONE]` or a `finish_reason`. Such requests had no TTFT and were counted as successes.
+- A stream is complete with `[DONE]`, a `finish_reason` or usage (usage used to be insufficient).
+- Requests send `Accept-Encoding: identity`.
 - **Breaking:** the seed is random per run unless `--seed` (YAML `seed`) is given; it used to be 42.
   Pass the printed seed to repeat a run's prompts.
 - `ttft_timeout`, `first_byte_timeout` and `request_timeout` are reported only for requests that were
@@ -88,6 +96,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A usage object without `prompt_tokens`/`completion_tokens` (e.g. only `input_tokens`) counted as
+  usage of 0 tokens and could overwrite an earlier, correct one.
+- A later chunk with `finish_reason: null` or another reason no longer replaces the first real one.
+- Status lines, headers and chunk framing ending in a bare LF are accepted.
 - `Retry-After` dates after 2262 were read as 0 s on Linux (libstdc++ counts `system_clock` in
   nanoseconds, which overflow); they are now capped at 24 h on every platform.
 - The unit test for `--precise-timers` failed on busy or virtualized runners: it checks behaviour now

@@ -39,6 +39,8 @@ struct RunConfig {
     /// JSON object whose members are added to every request body (`--extra-body`); empty == none.
     /// `validate()` checks it (docs/design.md 2.1).
     std::string extra_body;
+    /// `--dump-stream`: write each response's raw bytes to `<dir>/<seq>.http`; empty == off.
+    std::string dump_stream;
     std::string api_key;  ///< populated from env, never from a flag; redacted in all output
     BackendKind backend = BackendKind::OpenAiChat;
 

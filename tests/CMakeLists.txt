@@ -36,6 +36,8 @@ add_executable(
   integration/test_outputs.cpp
   integration/test_prompts.cpp
   integration/test_extra_body.cpp
+  integration/test_stream_framing.cpp
+  unit/test_stream_fixture.cpp
   integration/test_shared_prefix.cpp
   integration/test_cli_subprocess.cpp)
 target_link_libraries(
@@ -44,7 +46,9 @@ target_link_libraries(
 # Lets test_cli_subprocess.cpp exec the actual CLI binary end-to-end, rather
 # than only testing the library that backs it.
 target_compile_definitions(
-  tokstress_tests PRIVATE TOKSTRESS_CLI_PATH="$<TARGET_FILE:tokstress_cli>")
+  tokstress_tests
+  PRIVATE TOKSTRESS_CLI_PATH="$<TARGET_FILE:tokstress_cli>"
+          TOKSTRESS_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 add_dependencies(tokstress_tests tokstress_cli)
 
 # Tests that take about 1.4 s or more. The pre-push hook skips them (ctest -LE
@@ -78,6 +82,7 @@ set(slow_tests
     Reconnect.ServerThatHangsUpDoesNotCauseAHotLoop
     RequestTimeout.StallInEveryResponsePhase
     StaleConnection.IdleCloseIsRetriedOnAFreshConnection
+    TokenLabFixture.SameEventsWhereverTheReadsEnd
     WarmupExclusionIntegration.SlowWarmupDoesNotAffectMeasuredStatistics)
 list(JOIN slow_tests ":" slow_filter)
 # The accuracy criterion and timer precision: slow too, and also labelled

@@ -20,7 +20,9 @@ enum class ErrorKind {
     HttpError,              ///< HTTP status >= 400 on the initial response
     NoResponse,             ///< connection closed before any response byte arrived
     MidStreamDisconnect,    ///< connection closed mid-response, after at least one byte
-    IncompleteStream,       ///< response ended cleanly but without [DONE] or a finish_reason
+    IncompleteStream,       ///< tokens, then a clean end without [DONE], finish_reason or usage
+    EmptyResponse,          ///< a complete 200 response without a single content token
+    UnsupportedEncoding,    ///< a compressed (`Content-Encoding`) response; we ask for identity
     MalformedResponse,      ///< SSE/JSON the adapter could not parse
     MissingUsage,           ///< strict --tokens-from=usage and the server omitted `usage`
     Cancelled,              ///< run stopped (drain deadline) while the request was in flight
@@ -54,6 +56,10 @@ enum class ErrorKind {
             return "mid_stream_disconnect";
         case ErrorKind::IncompleteStream:
             return "incomplete_stream";
+        case ErrorKind::EmptyResponse:
+            return "empty_response";
+        case ErrorKind::UnsupportedEncoding:
+            return "unsupported_encoding";
         case ErrorKind::MalformedResponse:
             return "malformed_response";
         case ErrorKind::MissingUsage:

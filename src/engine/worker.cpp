@@ -281,8 +281,15 @@ asio::awaitable<void> Worker::execute_one_request_impl(const PreparedRequest& re
     // samples behind in the latency stats.
     std::vector<Duration> itl_gaps;
     itl_gaps.reserve(std::min(request.max_output_tokens, kMaxItlReserve));
-    bool terminator_seen = false;  ///< [DONE] or a finish_reason: the stream really is complete
+    /// [DONE], a finish_reason or usage: the server says the stream is complete.
+    bool terminator_seen = false;
     bool usage_received = false;
+    bool finish_reason_seen = false;
+    /// [DONE] or a finish_reason: nothing more will come, so the wait for a first token is over.
+    /// Not usage, which some servers send in every chunk, the first one included.
+    bool end_seen = false;
+    std::string raw;  ///< `--dump-stream`: the response bytes as read
+    std::string* const raw_capture = shared_.dumper != nullptr ? &raw : nullptr;
     bool first_token_seen = false;
     TimePoint last_token_time{};
 
@@ -293,9 +300,14 @@ asio::awaitable<void> Worker::execute_one_request_impl(const PreparedRequest& re
     const net::BodySink on_body = [&](std::string_view chunk) {
         assembler.feed(chunk, [&](const sse::SseEvent& event) {
             const backend::StreamEvent ev = shared_.backend->parse_event(event.data);
-            if (ev.finish_reason) {
+            // The first real finish_reason stays: a router may send another chunk later, from
+            // another backend (docs/design.md 2.4).
+            if (ev.finish_reason && *ev.finish_reason != FinishReason::Unknown &&
+                !finish_reason_seen) {
                 rec.finish_reason = *ev.finish_reason;
-                terminator_seen = terminator_seen || rec.finish_reason != FinishReason::Unknown;
+                finish_reason_seen = true;
+                terminator_seen = true;
+                end_seen = true;
             }
             switch (ev.kind) {
                 case backend::StreamEvent::Kind::Content: {
@@ -324,6 +336,7 @@ asio::awaitable<void> Worker::execute_one_request_impl(const PreparedRequest& re
                     break;
                 case backend::StreamEvent::Kind::Done:
                     terminator_seen = true;
+                    end_seen = true;
                     break;
                 case backend::StreamEvent::Kind::Usage:  // handled below, it may accompany Content
                 case backend::StreamEvent::Kind::Empty:
@@ -334,6 +347,7 @@ asio::awaitable<void> Worker::execute_one_request_impl(const PreparedRequest& re
                 rec.output_tokens = ev.usage->completion_tokens;
                 rec.tokens_estimated = false;
                 usage_received = true;
+                terminator_seen = true;
             }
             if (ev.cached_tokens) {
                 rec.cached_prompt_tokens = ev.cached_tokens;
@@ -343,7 +357,7 @@ asio::awaitable<void> Worker::execute_one_request_impl(const PreparedRequest& re
             }
         });
         // A finished stream without any token has no first token left to wait for.
-        return terminator_seen || (first_token_seen && !first_token_late());
+        return end_seen || (first_token_seen && !first_token_late());
     };
     const auto deadlines = [&] {
         return net::SendDeadlines{
@@ -353,7 +367,7 @@ asio::awaitable<void> Worker::execute_one_request_impl(const PreparedRequest& re
 
     net::HttpOutcome outcome;
     try {
-        outcome = co_await client->send(request.http, on_body, deadlines());
+        outcome = co_await client->send(request.http, on_body, deadlines(), raw_capture);
         if (reused && outcome.error == ErrorKind::NoResponse) {
             // Stale keep-alive connection: reconnect (send() closed it) and resend, once. No body
             // byte has been delivered, so `on_body`'s state is still pristine.
@@ -368,7 +382,7 @@ asio::awaitable<void> Worker::execute_one_request_impl(const PreparedRequest& re
                 outcome = net::HttpOutcome{};
                 outcome.error = *connect_err;
             } else {
-                outcome = co_await client->send(request.http, on_body, deadlines());
+                outcome = co_await client->send(request.http, on_body, deadlines(), raw_capture);
             }
         }
     } catch (...) {
@@ -395,6 +409,10 @@ asio::awaitable<void> Worker::execute_one_request_impl(const PreparedRequest& re
     if (rec.error == ErrorKind::None && first_token_late()) {
         rec.error = ErrorKind::TtftTimeout;  // read before the deadline, parsed just after it
     }
+    // A clean HTTP end is judged by what was recognized in it (docs/design.md 2.5).
+    if (rec.error == ErrorKind::None && !first_token_seen) {
+        rec.error = ErrorKind::EmptyResponse;
+    }
     if (rec.error == ErrorKind::None && !terminator_seen) {
         rec.error = ErrorKind::IncompleteStream;
     }
@@ -408,6 +426,9 @@ asio::awaitable<void> Worker::execute_one_request_impl(const PreparedRequest& re
         }
     }
     pool_.release(client, outcome.keep_alive);
+    if (shared_.dumper != nullptr) {
+        shared_.dumper->submit(rec.seq, std::move(raw));
+    }
     finish_request(rec);
 }
 

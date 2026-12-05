@@ -50,13 +50,20 @@ bool for_each_field(simdjson::ondemand::value& value, const OnField& on_field) {
     return static_cast<std::uint32_t>(count);
 }
 
+/// A usage object counts only with `prompt_tokens` or `completion_tokens`: one that is `null` or
+/// has only other fields says nothing, and must not overwrite an earlier one with zeros.
 inline void parse_usage(simdjson::ondemand::value& value, UsageFields& out) {
     TokenUsage usage;
-    const bool present = for_each_field(value, [&](simdjson::ondemand::field& field) {
+    bool counted = false;
+    for_each_field(value, [&](simdjson::ondemand::field& field) {
         if (field.key() == "prompt_tokens") {
-            usage.prompt_tokens = count_of(field).value_or(0);
+            const auto count = count_of(field);
+            usage.prompt_tokens = count.value_or(0);
+            counted = counted || count.has_value();
         } else if (field.key() == "completion_tokens") {
-            usage.completion_tokens = count_of(field).value_or(0);
+            const auto count = count_of(field);
+            usage.completion_tokens = count.value_or(0);
+            counted = counted || count.has_value();
         } else if (field.key() == "prompt_tokens_details") {
             for_each_field(field.value(), [&](simdjson::ondemand::field& detail) {
                 if (detail.key() == "cached_tokens") {
@@ -65,7 +72,7 @@ inline void parse_usage(simdjson::ondemand::value& value, UsageFields& out) {
             });
         }
     });
-    if (present) {
+    if (counted) {
         out.usage = usage;
     }
 }

@@ -68,6 +68,12 @@ struct MockConfig {
     bool close_delimited = false;
     /// Read the request, then close the connection without sending a byte.
     bool close_before_response = false;
+    /// If not empty: read the request, send exactly these bytes (status line, headers and body,
+    /// framing included), then close. For tests of framing and of captured real responses.
+    std::string raw_response;
+    /// Send `raw_response` in pieces of this many bytes, 1 ms apart (0 == all at once), so that
+    /// the client reads it in many small parts.
+    std::size_t raw_piece_size = 0;
 
     /// For `slow_duration` after the server starts (`MockServer::start()`), every request uses
     /// `slow_ttft` instead of `ttft` (`slow_duration == Duration::zero()` disables this). Lets a
@@ -87,6 +93,7 @@ struct ReceivedRequest {
     std::size_t message_count = 0;
     std::string prompt;  ///< last message (chat) or the prompt; see `record_prompts`
     std::string body;    ///< the raw request body; see `record_prompts`
+    std::string head;    ///< request line and headers, as received; see `record_prompts`
 };
 
 /// How late the mock started sending first tokens: send time - (request received + configured

@@ -78,6 +78,21 @@ using namespace asio::experimental::awaitable_operators;
     return value;
 }
 
+/// A line of the status line, headers or chunk framing: `end` is where its text ends, `next` where
+/// the next line starts. Lines end in CRLF or, from lenient servers, a bare LF (RFC 9112 2.2).
+struct Line {
+    std::size_t end;
+    std::size_t next;
+};
+
+[[nodiscard]] std::optional<Line> find_line(const std::string& buf, std::size_t pos) {
+    const auto nl = buf.find('\n', pos);
+    if (nl == std::string::npos) {
+        return std::nullopt;
+    }
+    return Line{nl > pos && buf[nl - 1] == '\r' ? nl - 1 : nl, nl + 1};
+}
+
 [[nodiscard]] std::string serialize_request(const HttpRequest& request, const Endpoint& endpoint) {
     std::string wire;
     wire.reserve(256 + request.body.size());
@@ -89,14 +104,19 @@ using namespace asio::experimental::awaitable_operators;
     wire.append("Host: ").append(endpoint.host).append(":").append(endpoint.port).append("\r\n");
     wire.append("Connection: keep-alive\r\n");
     bool has_content_length = false;
+    bool has_accept_encoding = false;
     for (const auto& [name, value] : request.headers) {
-        if (ascii_lower(name) == "content-length") {
-            has_content_length = true;
-        }
+        const std::string lower = ascii_lower(name);
+        has_content_length = has_content_length || lower == "content-length";
+        has_accept_encoding = has_accept_encoding || lower == "accept-encoding";
         wire.append(name).append(": ").append(value).append("\r\n");
     }
     if (!has_content_length) {
         wire.append("Content-Length: ").append(std::to_string(request.body.size())).append("\r\n");
+    }
+    if (!has_accept_encoding) {
+        // The stream is parsed as it arrives; a compressed one would be bytes without events.
+        wire.append("Accept-Encoding: identity\r\n");
     }
     wire.append("\r\n").append(request.body);
     return wire;
@@ -191,7 +211,8 @@ asio::awaitable<std::optional<ErrorKind>> Http1Client::connect(Duration timeout)
 }
 
 asio::awaitable<HttpOutcome> Http1Client::send(const HttpRequest& request, const BodySink& on_body,
-                                               const SendDeadlines& deadlines) {
+                                               const SendDeadlines& deadlines,
+                                               std::string* raw_capture) {
     HttpOutcome outcome;
     if (!stream_) {
         outcome.error = ErrorKind::ConnectFailed;
@@ -278,21 +299,34 @@ asio::awaitable<HttpOutcome> Http1Client::send(const HttpRequest& request, const
             first_byte_seen = true;
         }
         buf.append(read_array_.data(), n);
+        if (raw_capture != nullptr) {
+            raw_capture->append(read_array_.data(), n);
+        }
         co_return std::nullopt;
     };
 
+    // Waits until the line starting at `pos` is complete; nullopt (connection closed) if it fails.
+    auto read_line = [&]() -> asio::awaitable<std::optional<Line>> {
+        auto line = find_line(buf, pos);
+        while (!line) {
+            const auto err = co_await fill_more();
+            if (err) {
+                close();
+                outcome.error = *err;
+                co_return std::nullopt;
+            }
+            line = find_line(buf, pos);
+        }
+        co_return line;
+    };
+
     // ---- status line ----
-    while (buf.find("\r\n", pos) == std::string::npos) {
-        const auto err = co_await fill_more();
-        if (err) {
-            close();
-            outcome.error = *err;
+    {
+        const auto line = co_await read_line();
+        if (!line) {
             co_return outcome;
         }
-    }
-    {
-        const auto line_end = buf.find("\r\n", pos);
-        const std::string_view status_line(buf.data() + pos, line_end - pos);
+        const std::string_view status_line(buf.data() + pos, line->end - pos);
         const auto first_space = status_line.find(' ');
         const auto second_space = first_space == std::string_view::npos
                                       ? std::string_view::npos
@@ -310,29 +344,24 @@ asio::awaitable<HttpOutcome> Http1Client::send(const HttpRequest& request, const
             co_return outcome;
         }
         outcome.status = static_cast<int>(*code);
-        pos = line_end + 2;
+        pos = line->next;
     }
 
     // ---- headers ----
     std::optional<std::size_t> content_length;
     bool chunked = false;
     bool conn_close = false;
+    std::string content_encoding;
     while (true) {
-        auto nl = buf.find("\r\n", pos);
-        while (nl == std::string::npos) {
-            const auto err = co_await fill_more();
-            if (err) {
-                close();
-                outcome.error = *err;
-                co_return outcome;
-            }
-            nl = buf.find("\r\n", pos);
+        const auto header = co_await read_line();
+        if (!header) {
+            co_return outcome;
         }
-        if (nl == pos) {
-            pos = nl + 2;
+        if (header->end == pos) {
+            pos = header->next;
             break;
         }
-        const std::string_view line(buf.data() + pos, nl - pos);
+        const std::string_view line(buf.data() + pos, header->end - pos);
         const auto colon = line.find(':');
         if (colon != std::string_view::npos) {
             const std::string name = ascii_lower(trim(line.substr(0, colon)));
@@ -345,13 +374,21 @@ asio::awaitable<HttpOutcome> Http1Client::send(const HttpRequest& request, const
                 outcome.retry_after = parse_retry_after(value, std::chrono::system_clock::now());
             } else if (name == "connection" && ci_contains(value, "close")) {
                 conn_close = true;
+            } else if (name == "content-encoding") {
+                content_encoding = ascii_lower(value);
             }
         }
-        pos = nl + 2;
+        pos = header->next;
     }
 
     if (outcome.status >= 400) {
         outcome.error = ErrorKind::HttpError;
+        outcome.keep_alive = false;
+        close();
+        co_return outcome;
+    }
+    if (!content_encoding.empty() && content_encoding != "identity") {
+        outcome.error = ErrorKind::UnsupportedEncoding;
         outcome.keep_alive = false;
         close();
         co_return outcome;
@@ -365,55 +402,64 @@ asio::awaitable<HttpOutcome> Http1Client::send(const HttpRequest& request, const
     };
 
     if (chunked) {
-        while (true) {
-            auto nl = buf.find("\r\n", pos);
-            while (nl == std::string::npos) {
+        // Waits until `n` bytes from `pos` are buffered; false if the connection failed.
+        auto need = [&](std::size_t n) -> asio::awaitable<bool> {
+            while (buf.size() - pos < n) {
                 const auto err = co_await fill_more();
                 if (err) {
                     close();
                     outcome.error = *err;
-                    co_return outcome;
+                    co_return false;
                 }
-                nl = buf.find("\r\n", pos);
             }
-            const auto chunk_size = parse_hex_size(std::string_view(buf.data() + pos, nl - pos));
+            co_return true;
+        };
+        while (true) {
+            const auto size_line = co_await read_line();
+            if (!size_line) {
+                co_return outcome;
+            }
+            const auto chunk_size =
+                parse_hex_size(std::string_view(buf.data() + pos, size_line->end - pos));
             if (!chunk_size) {
                 close();
                 outcome.error = ErrorKind::MalformedResponse;
                 co_return outcome;
             }
-            pos = nl + 2;
+            pos = size_line->next;
             if (*chunk_size == 0) {
                 // Trailer headers (usually none) up to the terminating blank line.
                 while (true) {
-                    auto tnl = buf.find("\r\n", pos);
-                    while (tnl == std::string::npos) {
-                        const auto err = co_await fill_more();
-                        if (err) {
-                            close();
-                            outcome.error = *err;
-                            co_return outcome;
-                        }
-                        tnl = buf.find("\r\n", pos);
+                    const auto trailer = co_await read_line();
+                    if (!trailer) {
+                        co_return outcome;
                     }
-                    const bool blank = (tnl == pos);
-                    pos = tnl + 2;
+                    const bool blank = trailer->end == pos;
+                    pos = trailer->next;
                     if (blank) {
                         break;
                     }
                 }
                 break;
             }
-            while (buf.size() - pos < *chunk_size + 2) {
-                const auto err = co_await fill_more();
-                if (err) {
-                    close();
-                    outcome.error = *err;
-                    co_return outcome;
-                }
+            // The data, then CRLF or a bare LF.
+            if (!co_await need(*chunk_size + 1)) {
+                co_return outcome;
             }
             deliver(std::string_view(buf).substr(pos, *chunk_size));
-            pos += *chunk_size + 2;
+            pos += *chunk_size;
+            if (buf[pos] == '\r') {
+                if (!co_await need(2)) {
+                    co_return outcome;
+                }
+                ++pos;
+            }
+            if (buf[pos] != '\n') {
+                close();
+                outcome.error = ErrorKind::MalformedResponse;
+                co_return outcome;
+            }
+            ++pos;
             compact();
         }
     } else if (content_length) {

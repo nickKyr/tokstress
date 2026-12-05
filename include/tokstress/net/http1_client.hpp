@@ -27,7 +27,8 @@ public:
 
     asio::awaitable<std::optional<ErrorKind>> ensure_connected(Duration connect_timeout) override;
     asio::awaitable<HttpOutcome> send(const HttpRequest& request, const BodySink& on_body,
-                                      const SendDeadlines& deadlines) override;
+                                      const SendDeadlines& deadlines,
+                                      std::string* raw_capture) override;
     [[nodiscard]] bool is_open() const override { return stream_ != nullptr; }
     void close() override;
 

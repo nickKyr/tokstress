@@ -160,11 +160,14 @@ TEST(TtftTimeout, SuccessfulTtftNeverExceedsTheLimit) {
     EXPECT_LE(to_millis(summary.ttft.max), 60.1);  // histogram rounding: 3 significant figures
 }
 
-TEST(TtftTimeout, StreamWithoutAnyTokenStillSucceeds) {
+// A complete stream without a token ends the wait for one: it is an empty response, not a TTFT
+// timeout (and, without a first token, not a success either).
+TEST(TtftTimeout, StreamWithoutAnyTokenIsAnEmptyResponseNotATimeout) {
     auto mock_cfg = fast_mock();
     mock_cfg.output_tokens = 0;
     const auto summary = run(mock_cfg, [](RunConfig&) {}).summary;
-    EXPECT_GT(summary.succeeded, 0U);
-    EXPECT_EQ(summary.error_count(), 0U);
+    EXPECT_GT(summary.total_requests, 0U);
+    EXPECT_EQ(summary.errors_of(ErrorKind::EmptyResponse), summary.total_requests);
+    EXPECT_EQ(summary.errors_of(ErrorKind::TtftTimeout), 0U);
     EXPECT_EQ(summary.ttft.count, 0U);
 }

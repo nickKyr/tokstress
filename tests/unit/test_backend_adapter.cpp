@@ -278,3 +278,48 @@ TEST(BackendAdapters, CachedPromptTokens) {
         EXPECT_EQ(ev.usage->completion_tokens, 7U) << absent;
     }
 }
+
+TEST(OpenAiChatAdapter, UsageNextToAnEmptyDeltaAndANullFinishReason) {
+    OpenAiChatAdapter adapter;
+    const auto ev = adapter.parse_event(
+        R"({"choices":[{"index":0,"delta":{},"finish_reason":null}],)"
+        R"("usage":{"prompt_tokens":19,"completion_tokens":128,"total_tokens":147,"cost":0.1}})");
+    EXPECT_EQ(ev.kind, StreamEvent::Kind::Usage);
+    ASSERT_TRUE(ev.usage);
+    EXPECT_EQ(ev.usage->prompt_tokens, 19U);
+    EXPECT_EQ(ev.usage->completion_tokens, 128U);
+    EXPECT_FALSE(ev.finish_reason) << "null says nothing";
+}
+
+TEST(OpenAiChatAdapter, UsageWithoutTokenCountsIsNoUsage) {
+    OpenAiChatAdapter adapter;
+    for (const char* payload :
+         {R"({"choices":[],"usage":null})", R"({"choices":[],"usage":{}})",
+          R"({"choices":[],"usage":{"input_tokens":5,"output_tokens":7}})",
+          R"({"choices":[],"usage":{"prompt_tokens":null,"completion_tokens":"x"}})"}) {
+        const auto ev = adapter.parse_event(payload);
+        EXPECT_FALSE(ev.usage) << payload << ": would overwrite a real usage with zeros";
+        EXPECT_NE(ev.kind, StreamEvent::Kind::Usage) << payload;
+    }
+    const auto partial = adapter.parse_event(R"({"choices":[],"usage":{"completion_tokens":3}})");
+    ASSERT_TRUE(partial.usage) << "one count is enough";
+    EXPECT_EQ(partial.usage->completion_tokens, 3U);
+}
+
+TEST(OpenAiChatAdapter, NullReasoningContentNextToContentIsFine) {
+    OpenAiChatAdapter adapter;
+    const auto ev = adapter.parse_event(
+        R"({"choices":[{"index":0,"delta":{"reasoning_content":null,"content":"The"},)"
+        R"("logprobs":null,"finish_reason":null,"matched_stop":null}]})");
+    EXPECT_EQ(ev.kind, StreamEvent::Kind::Content);
+    EXPECT_EQ(ev.content, "The");
+}
+
+TEST(OpenAiCompletionsAdapter, UsageWithoutTokenCountsIsNoUsage) {
+    OpenAiCompletionsAdapter adapter;
+    EXPECT_FALSE(adapter.parse_event(R"({"choices":[],"usage":{"input_tokens":5}})").usage);
+    const auto ev = adapter.parse_event(
+        R"({"choices":[{"text":"","finish_reason":null}],"usage":{"prompt_tokens":4,"completion_tokens":2}})");
+    ASSERT_TRUE(ev.usage);
+    EXPECT_EQ(ev.usage->prompt_tokens, 4U);
+}

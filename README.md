@@ -79,7 +79,7 @@ Plus, in `--output-dir` (default `results/`):
 | **cached prompt tokens** | mean over succeeded requests, and share of their input, that the server answered from its prompt (prefix) cache: `usage.prompt_tokens_details.cached_tokens`, or llama.cpp's `timings.cache_n`. `n/a` if the server reports neither (vLLM needs `--enable-prompt-tokens-details`). Cached tokens cost almost no prefill, so a high share means a TTFT that uncached prompts would not get (see [Prompts and the prompt cache](#prompts-and-the-prompt-cache)) |
 | **finish** | succeeded requests by why they ended: *hit length limit* (`finish_reason: length`) vs *stopped early* (`stop`: EOS or a stop sequence). When the server sends no `finish_reason`, it is inferred from `usage` counts (`output >= max_tokens` is length); `other`/`unknown` are shown only when non-zero |
 | **goodput** | share of *measured* requests that both succeeded and met every configured `--slo-*` threshold; `n/a (no SLOs set)` without any `--slo-*` flag (`null` in `summary.json`) |
-| **error rate** | share of measured requests that errored, broken down by kind: `connect_refused` and `connect_reset` (see [Connecting and reconnecting](#connecting-and-reconnecting)), `connect_failed` (other connect errors: DNS, unreachable, TLS), `connect_timeout`, `connection_wait_timeout` (never sent: a deadline passed while it was still queueing for a connection or connecting; the other timeouts are only for requests that were sent), `first_byte_timeout` (no response byte within `--first-byte-timeout`), `ttft_timeout` (no first content token within `--ttft-timeout`), `request_timeout` (tokstress gave up: response not complete within `--request-timeout`, measured over the whole request), `http_error` (with counts per status code), `no_response` (closed before any response byte), `mid_stream_disconnect` (the *server* closed after at least one byte), `incomplete_stream` (ended without `[DONE]` or `finish_reason`), `malformed_response`, `missing_usage`, `cancelled`. Failed requests contribute no TTFT/TPOT/ITL/E2E samples; a latency row with no samples prints `n/a` (`null` in `summary.json`) |
+| **error rate** | share of measured requests that errored, broken down by kind: `connect_refused` and `connect_reset` (see [Connecting and reconnecting](#connecting-and-reconnecting)), `connect_failed` (other connect errors: DNS, unreachable, TLS), `connect_timeout`, `connection_wait_timeout` (never sent: a deadline passed while it was still queueing for a connection or connecting; the other timeouts are only for requests that were sent), `first_byte_timeout` (no response byte within `--first-byte-timeout`), `ttft_timeout` (no first content token within `--ttft-timeout`), `request_timeout` (tokstress gave up: response not complete within `--request-timeout`, measured over the whole request), `http_error` (with counts per status code), `no_response` (closed before any response byte), `mid_stream_disconnect` (the *server* closed after at least one byte), `empty_response` (a complete 200 response without a single content token: the server sent nothing, answered with one JSON object although asked to stream, or used a format tokstress does not recognize; see [Diagnosing a server](#diagnosing-a-server)), `incomplete_stream` (tokens, then a clean end without `[DONE]`, a `finish_reason` or usage), `unsupported_encoding` (a compressed response although tokstress asks for `Accept-Encoding: identity`), `malformed_response`, `missing_usage`, `cancelled`. Failed requests contribute no TTFT/TPOT/ITL/E2E samples; a latency row with no samples prints `n/a` (`null` in `summary.json`) |
 | **timed out** | `N requests (X%) timed out and are excluded from the latencies above` appears when requests hit any time limit (all `*_timeout` kinds). TTFT, TPOT, ITL and E2E only cover requests that succeeded, and timeouts remove precisely the slowest ones (survivorship bias): the percentiles then look better than what users got, and cannot exceed the limit. Judge such a run by its timeout share and goodput, or raise the limits. Truncated requests (still running when the drain ended) are missing in the same way. `schedule_delay` and `connection_wait` do include failed requests |
 | **retries** | requests resent because a reused keep-alive connection failed before any response byte arrived (usually closed by the server while idle). At most once per request; never after a response byte, a timeout, or on a fresh connection. TTFT and E2E run from the original planned send, not from the retry, so the delay is included. Shown only when non-zero |
 
@@ -234,6 +234,22 @@ extra_body:
 
 The fields are added when requests are prepared, off the timed path, so they cost no latency.
 
+### Diagnosing a server
+
+A response counts as a success only if it contains at least one content token and says it is
+complete: `[DONE]`, a `finish_reason` or usage, any one of them. If requests fail as
+`empty_response` or `incomplete_stream` although the server looks healthy, look at what it sent:
+
+```bash
+tokstress --url https://router.example/v1 --model m --concurrency 1 --duration 30s \
+    --dump-stream dumps/
+```
+
+Each request's response is written as received, status line, headers and body with any chunk framing,
+to `dumps/<seq>.http` (`000042.http`), where `seq` is the one in `raw.jsonl`. The files are written on
+a separate thread, so the measurement is not slowed down, but they take disk space: use it for short
+runs. Requests still in flight when the drain ends are not written.
+
 ## CLI reference
 
 ```
@@ -246,6 +262,8 @@ connection:
   --extra-body JSON            JSON object whose fields are added to every request body (see
                                "Extra request fields"); must not set model, messages, prompt,
                                stream, stream_options or max_tokens
+  --dump-stream DIR            write each response's raw bytes to DIR/<seq>.http (see
+                               "Diagnosing a server")
   --config PATH               YAML config file; CLI flags override it (see below)
 
 load:

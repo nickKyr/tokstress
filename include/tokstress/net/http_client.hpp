@@ -3,6 +3,7 @@
 #include <asio.hpp>
 #include <functional>
 #include <optional>
+#include <string>
 #include <string_view>
 
 #include "tokstress/error.hpp"
@@ -55,9 +56,11 @@ public:
     ///
     /// The earliest applicable deadline names the error; ties go to the first one in
     /// `SendDeadlines`. If one has already passed on entry, nothing is written and the connection
-    /// stays open.
+    /// stays open. Every byte read from the socket is appended to `raw_capture` unless it is null
+    /// (`--dump-stream`): status line, headers and body before any decoding.
     virtual asio::awaitable<HttpOutcome> send(const HttpRequest& request, const BodySink& on_body,
-                                              const SendDeadlines& deadlines) = 0;
+                                              const SendDeadlines& deadlines,
+                                              std::string* raw_capture) = 0;
 
     [[nodiscard]] virtual bool is_open() const = 0;
     virtual void close() = 0;

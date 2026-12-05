@@ -103,6 +103,12 @@ package engine {
     + on_success()
   }
   Worker *--> RequestPreparer
+  class StreamDumper <<thread>> {
+    + submit(seq, bytes)
+    + {static} file_name(seq) : string
+  }
+  note right of StreamDumper : --dump-stream DIR:\nraw response bytes per request,\nwritten off the event loops
+  Worker --> StreamDumper : optional, shared
   Worker ..> FailureBackoff : per slot
   RequestPreparer --> WorkloadSource
   RequestPreparer --> BackendAdapter

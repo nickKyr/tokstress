@@ -82,8 +82,8 @@ Result exchange(const Script& script, Duration ttft = kTtft, Duration total = kT
             // `false`: no body byte of these scripts is a token, so `ttft` stays in force.
             const net::SendDeadlines deadlines{started + first_byte, started + ttft,
                                                started + total};
-            result.outcome =
-                co_await client.send(request, [](std::string_view) { return false; }, deadlines);
+            result.outcome = co_await client.send(
+                request, [](std::string_view) { return false; }, deadlines, nullptr);
             result.elapsed = tokstress::now() - started;
             io.stop();
         },
@@ -192,15 +192,15 @@ TEST(RequestTimeout, PassedDeadlineSendsNothingAndKeepsTheConnection) {
             for (const auto& d : {net::SendDeadlines{past, future, future},
                                   net::SendDeadlines{future, past, future},
                                   net::SendDeadlines{future, future, past}}) {
-                const auto outcome =
-                    co_await client.send(request, [](std::string_view) { return true; }, d);
+                const auto outcome = co_await client.send(
+                    request, [](std::string_view) { return true; }, d, nullptr);
                 EXPECT_FALSE(outcome.request_sent);
                 EXPECT_NE(outcome.error, ErrorKind::None);
                 EXPECT_TRUE(client.is_open());
             }
             const auto outcome = co_await client.send(
                 request, [](std::string_view) { return true; },
-                net::SendDeadlines{future, future, future});
+                net::SendDeadlines{future, future, future}, nullptr);
             EXPECT_TRUE(outcome.ok) << "the connection is still usable";
             EXPECT_TRUE(outcome.request_sent);
         },

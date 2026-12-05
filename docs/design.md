@@ -178,6 +178,12 @@ reasoning *plus* answer tokens. This one definition drives TTFT, ITL, the fallba
 `usage` set). An empty `content`/`text` string is not a token (`Kind::Empty`), so a role-only or final
 `"text": ""` chunk never shifts TTFT or inflates the fallback token count.
 
+`usage` is read from any payload, whatever its `choices` (`[]`, a `delta: {}`, or a finish_reason),
+but counts only if it carries `prompt_tokens` or `completion_tokens`: a `null` usage, or one with only
+other fields, is "no usage here" and never overwrites an earlier one with zeros. The worker keeps
+the first non-null `finish_reason` of a request (a router may send a second, null-finish usage chunk
+from another backend after the real one) and the last usage that counted.
+
 `OpenAiChatAdapter` targets `POST {base}/chat/completions` with `stream: true` and
 `stream_options.include_usage: true`; `OpenAiCompletionsAdapter` targets the legacy
 `/completions`. `build_request` fills an `HttpRequest` ahead of time, outside any measured interval (2.9).
@@ -265,11 +271,30 @@ implementation; `ConnectionPool` hands out `HttpClient`s and only its constructi
   server would have kept the connection. The clock of pre-warmed connections starts with the run, so
   a long pre-warm is not wasted. The retry stays, for servers that close sooner.
 - A connection that closes with no response byte is `no_response`; `mid_stream_disconnect` means at
-  least one byte arrived. A response that ends cleanly at the HTTP level but without `[DONE]` or a
-  `finish_reason` is `incomplete_stream`.
+  least one byte arrived. A response that ends cleanly at the HTTP level is judged by what the
+  adapter recognized in it (2026-12-05, after a router returned three 200 responses of ~10 s that
+  tokstress counted as successes with no token):
+  - no content token at all: `empty_response`, whatever else arrived (`[DONE]`, a `finish_reason`,
+    usage, or nothing). Without a first token there is no TTFT, TPOT or ITL, so such a request
+    cannot count as a success. This includes a server that ignores `stream: true` and returns one
+    JSON object, and any stream whose format the adapter does not recognize: `--dump-stream` shows
+    the bytes.
+  - tokens, but none of `[DONE]`, a `finish_reason` or usage: `incomplete_stream`. Any one of the
+    three is enough; some servers send usage as the last chunk and no `[DONE]`.
 - Response handling is a small state machine: status line -> headers -> body
   (`identity` or `chunked`) -> SSE. Only headers we act on are parsed (`content-length`,
-  `transfer-encoding`, `connection`, `retry-after`).
+  `transfer-encoding`, `connection`, `retry-after`, `content-encoding`). Requests say
+  `Accept-Encoding: identity`; a response with any other `Content-Encoding` is
+  `unsupported_encoding` rather than undecodable bytes that look like an empty stream. Lines in the
+  status line, headers and chunk framing may end in CRLF or a bare LF (RFC 9112 2.2 allows
+  accepting the latter); the SSE parser accepts CRLF, LF and CR.
+- `--dump-stream DIR` is for diagnosing servers: `send()` takes an optional `std::string*` and
+  appends every byte read from the socket to it (status line, headers and the body still with its
+  chunk framing), so the dump is what the server sent, not what tokstress made of it. Without the
+  option the pointer is null and the only cost is that check per read. The worker hands each
+  request's bytes to a `StreamDumper`, which writes `DIR/<seq>.http` on its own thread: file I/O on a
+  worker's event loop would delay the token timestamps of its other streams. A retried request's
+  file holds both attempts' bytes (the first attempt has none, by definition of the retry).
 - Timeouts are absolute deadlines (`SendDeadlines`), never re-armed per read, so a server dripping
   bytes cannot outlive them:
 

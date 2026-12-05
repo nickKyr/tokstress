@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <thread>
 #include <vector>
 
@@ -219,9 +220,20 @@ stats::RunSummary Engine::run(report::Reporter& reporter) {
                            "' (failed, or took longer than --connect-timeout)");
     }
 
+    // Declared before the workers, so it outlives them and writes everything they submitted.
+    std::unique_ptr<StreamDumper> dumper;
+    if (!config_.dump_stream.empty()) {
+        try {
+            dumper = std::make_unique<StreamDumper>(config_.dump_stream);
+        } catch (const std::filesystem::filesystem_error& e) {
+            throw StartupError("--dump-stream: cannot create " + config_.dump_stream + ": " +
+                               e.code().message());
+        }
+    }
+
     std::atomic<std::uint64_t> next_seq{0};
     RunControl control(config_.abort_after);
-    const WorkerSharedState shared{&config_, backend_.get(), &next_seq, &control};
+    const WorkerSharedState shared{&config_, backend_.get(), &next_seq, &control, dumper.get()};
 
     const auto share = [num_workers](unsigned total, unsigned worker) {
         return total / num_workers + (worker < total % num_workers ? 1 : 0);

@@ -101,6 +101,10 @@ int main(int argc, char** argv) {
                    "JSON object whose fields are added to every request body, e.g. "
                    "'{\"chat_template_kwargs\":{\"enable_thinking\":false}}'; must not set "
                    "model, messages, prompt, stream, stream_options or max_tokens");
+    app.add_option("--dump-stream", cfg.dump_stream,
+                   "write the raw response bytes (status line, headers, body) of each request to "
+                   "DIR/<seq>.http, for diagnosing servers")
+        ->type_name("DIR");
     app.add_option_function<std::string>(
         "--backend",
         [&cfg](const std::string& v) {

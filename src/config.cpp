@@ -166,6 +166,7 @@ const std::set<std::string>& known_top_level_keys() {
                                                "tokens_from",
                                                "output_dir",
                                                "extra_body",
+                                               "dump_stream",
                                                "progress"};
     return keys;
 }
@@ -449,6 +450,9 @@ std::optional<std::string> load_yaml_config(const std::string& path, RunConfig& 
         if (const auto v = root["extra_body"]; v) {
             // A JSON string, or a YAML mapping (JSON flow syntax is a mapping too).
             cfg.extra_body = v.IsScalar() ? v.as<std::string>() : yaml_to_json(v).dump();
+        }
+        if (const auto v = root["dump_stream"]; v) {
+            cfg.dump_stream = v.as<std::string>();
         }
         if (const auto v = root["output_dir"]; v) {
             cfg.output_dir = v.as<std::string>();
