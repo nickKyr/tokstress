@@ -328,7 +328,7 @@ stats::RunSummary Engine::run(report::Reporter& reporter) {
 
     // Aggregator excludes warm-up records itself, so `all_records` (used as-is below for the
     // raw/csv reporters too, which document warm-up rows rather than omitting them) is also the
-    // right input here (docs/design.md 3.1).
+    // right input here.
     // An aborted run measured for less than `duration`, and its rates must say so.
     Duration window = config_.duration;
     if (control.aborted()) {

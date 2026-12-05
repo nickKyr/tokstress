@@ -11,7 +11,7 @@ namespace tokstress::stats {
 
 /// One request's full timing/outcome record. Trivially copyable, no heap members, reserved in
 /// bulk up front by `WorkerRecorder` - the hot path only ever writes into an already-allocated
-/// slot (see docs/design.md 2.7).
+/// slot.
 struct RequestRecord {
     std::uint64_t seq = 0;
     std::uint16_t worker = 0;
@@ -60,7 +60,7 @@ struct RequestRecord {
     [[nodiscard]] bool has_first_token() const noexcept { return content_events > 0; }
 
     /// Time to first content token, measured from `scheduled` (not `sent`) so that open-loop
-    /// client-side queueing is included rather than hidden - see docs/design.md 3.2.
+    /// client-side queueing is included rather than hidden.
     [[nodiscard]] std::optional<Duration> ttft() const noexcept {
         if (!succeeded() || !has_first_token()) {
             return std::nullopt;
@@ -87,7 +87,7 @@ struct RequestRecord {
 
     /// How late the client itself was: `sent - scheduled` without `connection_wait`, which is a
     /// configured limit rather than a slow client. ~0 in closed loop, and the health signal that
-    /// exposes client saturation in open loop (see docs/design.md 3.2). Zero if never sent.
+    /// exposes client saturation in open loop. Zero if never sent.
     [[nodiscard]] Duration schedule_delay() const noexcept {
         return sent == TimePoint{} ? Duration::zero() : sent - scheduled - connection_wait;
     }

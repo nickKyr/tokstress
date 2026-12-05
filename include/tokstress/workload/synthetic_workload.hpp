@@ -12,7 +12,7 @@ namespace tokstress::workload {
 /// (~4 characters/token - a sizing approximation only, documented in the README; reported token
 /// metrics always come from `usage` or delta counting, never from this heuristic). The output
 /// length distribution sets `max_output_tokens`. Seeded per worker (`mix_seed()`) so a run
-/// is reproducible (docs/design.md 2.2).
+/// is reproducible.
 class SyntheticWorkload final : public WorkloadSource {
 public:
     SyntheticWorkload(LengthDistribution input_len, LengthDistribution output_len,

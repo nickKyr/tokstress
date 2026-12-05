@@ -8,7 +8,7 @@
 namespace tokstress::report {
 
 /// Composite so the engine holds exactly one `Reporter` regardless of how many outputs are
-/// configured (docs/design.md 2.8).
+/// configured.
 class MultiReporter final : public Reporter {
 public:
     void add(std::unique_ptr<Reporter> reporter) { reporters_.push_back(std::move(reporter)); }

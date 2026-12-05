@@ -15,7 +15,7 @@ struct TokenUsage {
     std::uint32_t completion_tokens = 0;
 };
 
-/// What one SSE data payload meant, after the adapter parsed it (docs/design.md 2.4).
+/// What one SSE data payload meant, after the adapter parsed it.
 struct StreamEvent {
     enum class Kind { Content, Empty, Usage, Done, Malformed } kind = Kind::Empty;
     std::string content;              ///< set when kind == Content; reasoning text included
@@ -33,7 +33,7 @@ struct StreamEvent {
 /// Extension point: how to speak to the server at the API level - building the request body and
 /// interpreting each SSE payload. `build_request` writes into a caller-owned, reused
 /// `net::HttpRequest` so steady-state request construction does not allocate a new buffer per
-/// request (docs/design.md 2.4).
+/// request.
 class BackendAdapter {
 public:
     virtual ~BackendAdapter() = default;

@@ -16,8 +16,8 @@
 
 namespace tokstress::net {
 
-/// Owned by exactly one worker (one `io_context`, single-threaded, so no locking is needed - see
-/// docs/design.md 2.5). Keeps `HttpClient`s alive across requests; `max_connections == 0` means
+/// Owned by exactly one worker (one `io_context`, single-threaded, so no locking is needed).
+/// Keeps `HttpClient`s alive across requests; `max_connections == 0` means
 /// unlimited (a new connection opens whenever none is idle); otherwise requests beyond the cap
 /// queue in FIFO order.
 class ConnectionPool {

@@ -12,8 +12,7 @@ namespace tokstress::stats {
 
 /// Turns per-request records plus the merged ITL/schedule-delay histograms into a `RunSummary`.
 /// A pure function of its inputs (no I/O, no clock reads), so it is directly unit-testable with
-/// synthetic records - which is how the goodput acceptance criterion is checked without a server
-/// (docs/design.md 2.7, 6).
+/// synthetic records - which is how the goodput acceptance criterion is checked without a server.
 class Aggregator {
 public:
     /// `records` should already be filtered to "measured" (warm-up excluded; truncated requests

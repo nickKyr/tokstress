@@ -54,8 +54,7 @@ RunSummary Aggregator::aggregate(std::span<const RequestRecord> records, const H
     for (const auto& rec : records) {
         if (rec.warmup) {
             // Excluded from every statistic, not just dropped from the latency histograms - a
-            // warm-up request never counts toward total_requests, req/s or goodput either
-            // (docs/design.md 3.1, acceptance criteria: "warm-up requests are excluded").
+            // warm-up request never counts toward total_requests, req/s or goodput either.
             continue;
         }
         summary.total_requests++;

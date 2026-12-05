@@ -18,7 +18,7 @@ using namespace std::chrono_literals;
 
 // Acceptance criterion: measured TTFT/TPOT within 1 ms (p50) of the mock's configured delays. The
 // mock's own send delay is measured separately; a run in which the mock itself was late says
-// nothing about the client and is skipped as invalid (docs/design.md, decision 2).
+// nothing about the client and is skipped as invalid.
 
 namespace {
 
@@ -89,8 +89,7 @@ TEST(AccuracyIntegration, WithinOneMillisecondAt100Streams) {
 
 TEST(AccuracyIntegration, WithinOneMillisecondAt2000StreamsWhenHeavyTestsEnabled) {
     if (std::getenv("TOKSTRESS_HEAVY_TESTS") == nullptr) {
-        GTEST_SKIP() << "set TOKSTRESS_HEAVY_TESTS=1 to run the 2000-stream accuracy case "
-                        "(docs/design.md decision 2)";
+        GTEST_SKIP() << "set TOKSTRESS_HEAVY_TESTS=1 to run the 2000-stream accuracy case";
     }
     mock::MockConfig mock_cfg;
     mock_cfg.ttft = 500ms;

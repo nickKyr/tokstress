@@ -28,7 +28,7 @@ struct PreparedRequest {
 };
 
 /// Generates requests and their bodies ahead of time on its own thread, so that long prompts cost
-/// nothing on the timed path (docs/design.md 2.9). One per worker; `pop()` is called by that
+/// nothing on the timed path. One per worker; `pop()` is called by that
 /// worker's thread only.
 class RequestPreparer {
 public:

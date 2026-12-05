@@ -157,7 +157,7 @@ benchmark:
     paths: [benchmark/results/]
     expire_in: 30 days
 
-# Accuracy criterion (docs/problem_statement.md) in a Release build. Nightly: create a pipeline
+# Accuracy criterion (benchmark/README.md) in a Release build. Nightly: create a pipeline
 # schedule on the default branch. Needs about 8 free cores; on a smaller runner the mock is late and
 # the job fails as invalid rather than passing by skipping.
 accuracy:

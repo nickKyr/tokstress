@@ -10,7 +10,7 @@ namespace tokstress::arrival {
 /// Open-loop Poisson arrivals at `rate_per_s`. Each worker runs an independent
 /// `PoissonArrival(rate_per_s / W)`; the superposition of W independent Poisson processes of
 /// rate rate/W is exactly Poisson(rate), so the global schedule is correct with no cross-thread
-/// coordination (docs/design.md 3.2). Gaps are drawn from `previous_scheduled`, never from
+/// coordination. Gaps are drawn from `previous_scheduled`, never from
 /// `now()`, so a late send does not shift later arrivals - the regression test for coordinated
 /// omission in test_arrival.cpp relies on exactly this.
 class PoissonArrival final : public ArrivalProcess {

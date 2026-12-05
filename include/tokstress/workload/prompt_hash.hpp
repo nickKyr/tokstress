@@ -10,7 +10,7 @@ namespace tokstress::workload {
 
 /// 64-bit FNV-1a over every message's role and content, each followed by a 0 byte so that message
 /// boundaries count. Stable across platforms and runs, unlike `std::hash`: equal hashes mean the
-/// same prompt, within a run or across runs with the same seed (docs/design.md 2.7).
+/// same prompt, within a run or across runs with the same seed.
 [[nodiscard]] inline std::uint64_t prompt_hash(const GeneratedRequest& request) noexcept {
     constexpr std::uint64_t kOffset = 0xCBF29CE484222325U;
     constexpr std::uint64_t kPrime = 0x100000001B3U;

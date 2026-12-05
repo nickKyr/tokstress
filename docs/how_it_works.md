@@ -1,8 +1,8 @@
 # How tokstress works (plain-English guide)
 
 This is a no-jargon walkthrough of what tokstress actually does and how its pieces talk to each
-other. If you already know async networking, read [design.md](design.md) instead - this document
-trades precision for "does this make sense to someone who doesn't."
+other. It trades precision for "does this make sense to someone who doesn't know async
+networking."
 
 ## The one-sentence version
 
@@ -160,7 +160,7 @@ So tokstress ships with its own pretend server - one you can tell "wait exactly 
 fake words 10ms apart, then hang up." Because tokstress knows exactly what the mock will do, it can
 check its own measurements against ground truth: "I told the mock to take 50ms, did tokstress
 *measure* 50ms?" That's how the whole test suite runs without a GPU, and how the "is this client
-accurate" claims in the design doc are actually verified rather than just hoped for.
+accurate" claims are actually verified rather than just hoped for.
 
 ## What happens when something goes wrong
 

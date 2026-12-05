@@ -23,7 +23,7 @@ asio::awaitable<ConnectionPool::Lease> ConnectionPool::acquire(TimePoint deadlin
                         Duration::zero()};
     }
     // At the cap. Latency runs from the scheduled time, so this wait is part of it; it is also
-    // reported on its own (docs/design.md 2.5, 3.2).
+    // reported on its own.
     const TimePoint start = tokstress::now();
     auto waiter =
         std::make_shared<Waiter>(Waiter{asio::steady_timer(executor_, deadline), nullptr});

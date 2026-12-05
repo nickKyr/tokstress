@@ -7,7 +7,7 @@
 namespace tokstress::net {
 
 /// A request ready to serialize onto the wire. Reused across requests on the hot path (cleared
-/// and refilled, not reallocated) - see docs/design.md 2.4/2.5.
+/// and refilled, not reallocated).
 struct HttpRequest {
     std::string method = "POST";
     std::string target;  ///< path + query, e.g. "/v1/chat/completions"

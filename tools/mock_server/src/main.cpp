@@ -9,12 +9,12 @@
 int main(int argc, char** argv) {
     // Writing to a socket whose peer has already reset the connection raises SIGPIPE on BSD/macOS;
     // the default disposition terminates the process outright, bypassing every try/catch. Every
-    // long-running network server needs this - see docs/design.md 2.10.
+    // long-running network server needs this.
     std::signal(SIGPIPE, SIG_IGN);
 
     CLI::App app{
         "tokstress-mock-server: a standalone OpenAI-compatible SSE mock, for manual "
-        "testing against tokstress (see docs/design.md 2.10)"};
+        "testing against tokstress"};
 
     unsigned short port = 0;
     std::int64_t ttft_ms = 50;

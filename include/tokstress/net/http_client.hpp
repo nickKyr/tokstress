@@ -25,7 +25,7 @@ struct HttpOutcome {
 
 /// Called once per raw body chunk (post chunked-decoding), in socket-read-sized pieces - not
 /// per token. SSE assembly, JSON parsing and per-token timestamping all happen in the caller;
-/// `HttpClient` only knows about bytes (docs/design.md 2.5).
+/// `HttpClient` only knows about bytes.
 /// Returns true once the wait for the first token is over; until then `SendDeadlines::first_token`
 /// applies.
 using BodySink = std::function<bool(std::string_view)>;
@@ -39,8 +39,7 @@ struct SendDeadlines {
 
 /// Extension point: how to talk to the server at the transport level. `Http1Client` is the only
 /// implementation today; a future `Http2Client` (multiplexed streams per connection) plugs in
-/// behind this same interface with no change to `ConnectionPool` or `Worker` - see docs/design.md
-/// section 7, decision 3.
+/// behind this same interface with no change to `ConnectionPool` or `Worker`.
 class HttpClient {
 public:
     virtual ~HttpClient() = default;

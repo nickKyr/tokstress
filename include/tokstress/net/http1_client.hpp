@@ -12,10 +12,10 @@
 
 namespace tokstress::net {
 
-/// What a failed TCP connect is reported as (docs/design.md 2.5).
+/// What a failed TCP connect is reported as.
 [[nodiscard]] ErrorKind classify_connect_error(const asio::error_code& ec) noexcept;
 
-/// The only `HttpClient` implementation today (decision 3, docs/design.md section 7): one
+/// The only `HttpClient` implementation today: one
 /// HTTP/1.1 connection, at most one in-flight request (HTTP/1.1 cannot multiplex streams), reused
 /// across calls to `send()` while the server allows keep-alive. Owns a 64 KiB read buffer so
 /// steady-state reads do not allocate.

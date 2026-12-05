@@ -10,7 +10,7 @@
 namespace tokstress::net {
 
 /// Limits how many connects of one worker run at once, pre-warm and reconnects alike, so that
-/// opening many connections does not overrun the server's listen backlog (docs/design.md 2.5).
+/// opening many connections does not overrun the server's listen backlog.
 /// FIFO, single-threaded like the pool that owns it.
 class ConnectLimiter {
 public:

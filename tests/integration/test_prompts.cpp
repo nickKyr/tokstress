@@ -12,7 +12,7 @@
 #include "tokstress/report/reporter.hpp"
 
 // What the server gets to see of the prompts: regression tests for the prompt-cache hits that made
-// TTFT look far too good against a real llama.cpp server (docs/design.md 2.2).
+// TTFT look far too good against a real llama.cpp server.
 
 using namespace tokstress;
 using namespace std::chrono_literals;

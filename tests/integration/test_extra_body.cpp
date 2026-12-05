@@ -8,7 +8,7 @@
 #include "tokstress/engine/engine.hpp"
 #include "tokstress/report/reporter.hpp"
 
-// --extra-body reaches the server in every request, for both API shapes (docs/design.md 2.1).
+// --extra-body reaches the server in every request, for both API shapes.
 
 using namespace tokstress;
 using namespace std::chrono_literals;

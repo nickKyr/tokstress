@@ -9,7 +9,7 @@
 namespace tokstress::engine {
 
 /// How long a closed-loop slot pauses after failed requests: exponential, capped, reset by a
-/// success (docs/design.md 2.9).
+/// success.
 class FailureBackoff {
 public:
     static constexpr Duration kMin = std::chrono::milliseconds(50);

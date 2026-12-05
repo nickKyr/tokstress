@@ -1,5 +1,5 @@
 // simdjson On Demand vs an nlohmann baseline on a real OpenAI chat delta chunk, following the
-// n/threads convention described in benchmark/README.md (docs/design.md 5).
+// n/threads convention described in benchmark/README.md.
 #include <benchmark/benchmark.h>
 
 #include <cstddef>

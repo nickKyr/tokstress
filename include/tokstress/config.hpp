@@ -15,7 +15,7 @@ enum class WorkloadKind { Synthetic, JsonlReplay };
 enum class LengthDistKind { Fixed, Uniform, Normal };
 enum class TokensFrom { UsageWithFallback, UsageStrict };
 
-/// A length distribution for synthetic input/output token counts (see docs/design.md 2.2).
+/// A length distribution for synthetic input/output token counts.
 struct LengthDistribution {
     LengthDistKind kind = LengthDistKind::Fixed;
     double mean = 128.0;  ///< also the fixed value when kind == Fixed, or the low bound mid-point
@@ -37,7 +37,7 @@ struct RunConfig {
     std::string url = "http://localhost:8000/v1";
     std::string model;
     /// JSON object whose members are added to every request body (`--extra-body`); empty == none.
-    /// `validate()` checks it (docs/design.md 2.1).
+    /// `validate()` checks it.
     std::string extra_body;
     /// `--dump-stream`: write each response's raw bytes to `<dir>/<seq>.http`; empty == off.
     std::string dump_stream;
@@ -59,7 +59,7 @@ struct RunConfig {
 
     unsigned workers = 0;  ///< 0 == min(hardware_concurrency, 8), resolved by the engine
     /// Unset == a random seed per run (`resolve_seed()`), so a rerun does not replay the previous
-    /// run's prompts from the server's prompt cache (docs/design.md 2.2).
+    /// run's prompts from the server's prompt cache.
     std::optional<std::uint64_t> seed;
     bool seed_random = false;  ///< set by `resolve_seed()` when it drew `seed`
     bool prewarm_connections = true;

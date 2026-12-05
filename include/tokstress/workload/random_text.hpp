@@ -10,7 +10,7 @@
 namespace tokstress::workload {
 
 /// Short common words, so that a word and its space are about one token of 4 characters (a sizing
-/// heuristic only - docs/design.md 2.2).
+/// heuristic only).
 inline constexpr std::array<std::string_view, 256> kWords = {
     "able", "acid", "age",  "air",  "all",  "and",  "ant",  "any",  "arch", "area", "arm",  "art",
     "ash",  "aunt", "baby", "back", "bag",  "band", "bank", "bar",  "base", "bath", "bay",  "beam",

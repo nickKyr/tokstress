@@ -183,8 +183,7 @@ asio::awaitable<std::optional<ErrorKind>> Http1Client::connect(Duration timeout)
         co_return classify_connect_error(connect_ec);
     }
     // Nagle's algorithm batches small writes, which otherwise adds a few ms of jitter to every
-    // token - unacceptable against the sub-millisecond TTFT/TPOT accuracy target (docs/design.md,
-    // constraints).
+    // token - unacceptable against the sub-millisecond TTFT/TPOT accuracy target.
     {
         asio::error_code nodelay_ec;
         socket.set_option(asio::ip::tcp::no_delay(true), nodelay_ec);

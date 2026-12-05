@@ -10,7 +10,7 @@ namespace tokstress::report {
 [[nodiscard]] std::string format_summary(const stats::RunSummary& summary);
 
 /// Prints the summary table to stdout: TTFT/TPOT/ITL/E2E percentiles, req/s, tok/s, error rate
-/// and goodput - the acceptance-criterion output format (docs/design.md 2.8).
+/// and goodput - the acceptance-criterion output format.
 class StdoutTableReporter final : public Reporter {
 public:
     void on_finish(const stats::RunSummary& summary,

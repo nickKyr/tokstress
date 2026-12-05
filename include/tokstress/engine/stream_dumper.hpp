@@ -12,7 +12,7 @@
 namespace tokstress::engine {
 
 /// `--dump-stream DIR`: writes the raw response bytes of each request to `DIR/<seq>.http` on its
-/// own thread, so that file I/O never runs on a worker's event loop (docs/design.md 2.5). Shared by
+/// own thread, so that file I/O never runs on a worker's event loop. Shared by
 /// all workers.
 class StreamDumper {
 public:

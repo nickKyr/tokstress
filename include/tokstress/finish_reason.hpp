@@ -6,7 +6,7 @@
 namespace tokstress {
 
 /// Why the server ended a successful stream: the OpenAI `finish_reason` field, or inferred from
-/// authoritative `usage` counts when the server never sent one (docs/design.md 2.7).
+/// authoritative `usage` counts when the server never sent one.
 /// Distinguishes "the model stopped early" (`Stop`) from "it hit `max_tokens`" (`Length`).
 enum class FinishReason : std::uint8_t {
     Unknown,  ///< not reported and not inferable (no `usage`, or the request failed)

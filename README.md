@@ -69,16 +69,11 @@ lockstep, and Poisson arrivals that behave like independent users.
 *vLLM 0.34 · Qwen2.5-1.5B-Instruct · Tesla T4 (Kaggle). These are the server's numbers, measured
 with tokstress; your hardware and model will give different ones.*
 
-Full reports, with setup, more charts and commands to reproduce:
+The full report, with setup, more charts and commands to reproduce:
+[vLLM on a free Kaggle T4](docs/examples/vllm-kaggle-t4-2026-12-05.md): capacity sweep (1–128
+users), closed vs open loop, the overload point, block-granular prefix caching.
 
-- [vLLM on a free Kaggle T4](docs/examples/vllm-kaggle-t4-2026-12-05.md): capacity sweep (1–128
-  users), closed vs open loop, the overload point, block-granular prefix caching.
-- [llama.cpp on a Mac](docs/examples/llamacpp-mac-2026-12-04.md): slot limits, a 12.7× TTFT
-  reduction from the prefix cache, failure handling (kill and restart the server mid-run), and the
-  bugs that testing against a real server found.
-
-The full brief is in [docs/problem_statement.md](docs/problem_statement.md), the architecture in
-[docs/design.md](docs/design.md).
+How tokstress works, in plain English: [docs/how_it_works.md](docs/how_it_works.md).
 
 ## Quick start
 
@@ -243,7 +238,7 @@ the file, which wins over the built-in defaults.
 | **retries** | requests resent because a reused keep-alive connection failed before any response byte arrived (usually closed by the server while idle). At most once per request; never after a response byte, a timeout, or on a fresh connection. TTFT and E2E run from the original planned send, not from the retry, so the delay is included. Shown only when non-zero |
 
 All percentiles are mean/p50/p90/p99/max, backed by an HdrHistogram-style histogram (3
-significant figures, 1ns-5min range; see [docs/design.md](docs/design.md) section 4), so reported
+significant figures, 1ns-5min range), so reported
 values are within ~0.1% of the true percentile. Exact per-request values are always available in
 `raw.jsonl`.
 
@@ -448,9 +443,8 @@ tokstress speaks plain OpenAI Chat Completions streaming (SSE, `stream_options.i
 `data: [DONE]`) with no server-specific code path, so this should work unmodified against any
 compliant server. [docs/load_llamacpp_server.md](docs/load_llamacpp_server.md) shows how to start a
 small local llama.cpp server, and [docs/real_llamacpp_tests.md](docs/real_llamacpp_tests.md) is the
-manual test plan with expected results. Results of such runs, including a GPU benchmark, are in
-[docs/examples/](docs/examples/): [vLLM on a Kaggle T4](docs/examples/vllm-kaggle-t4-2026-12-05.md) and
-[llama.cpp on a Mac](docs/examples/llamacpp-mac-2026-12-04.md).
+manual test plan with expected results. Results of a GPU benchmark run are in
+[vLLM on a Kaggle T4](docs/examples/vllm-kaggle-t4-2026-12-05.md).
 
 ## Docker
 
@@ -497,6 +491,10 @@ Stages run in order; `test`, `accuracy`, `docs` and `dist-linux` do not wait for
 - `ci-image` and `docker` need a runner that allows docker-in-docker (privileged).
 - For nightly accuracy checks, create a pipeline schedule on the default branch. `accuracy` needs about
   8 free cores; on a smaller runner it fails as invalid.
+
+## How this was built
+
+tokstress was developed with the assistance of [Claude Code](https://claude.com/claude-code).
 
 ## Contributing
 

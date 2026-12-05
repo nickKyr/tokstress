@@ -48,7 +48,7 @@ StreamEvent OpenAiChatAdapter::parse_event(std::string_view data) const {
     }
 
     // Reused across calls on the same worker thread: amortizes the padding allocation that
-    // simdjson On Demand requires to zero after the end of the document (docs/design.md 2.6, 5).
+    // simdjson On Demand requires to zero after the end of the document.
     thread_local simdjson::ondemand::parser parser;
     thread_local std::string scratch;
     scratch.assign(data);
@@ -63,7 +63,7 @@ StreamEvent OpenAiChatAdapter::parse_event(std::string_view data) const {
     // object when a key isn't found, which corrupts iterator depth if that key is also the last
     // one present (a real OpenAI usage chunk has empty `choices` and only `usage`, so this is not
     // a rare case here). A single linear field scan avoids keyed lookup entirely and is also the
-    // fastest On Demand access pattern (docs/design.md 5).
+    // fastest On Demand access pattern.
     std::string content;
     bool has_content = false;
     UsageFields usage;
@@ -116,7 +116,7 @@ StreamEvent OpenAiChatAdapter::parse_event(std::string_view data) const {
                             continue;
                         }
                         // Reasoning is generated output (`completion_tokens` includes it), so it
-                        // is a token like any other (docs/design.md 2.4).
+                        // is a token like any other.
                         const bool is_token = delta_field.key() == "content" ||
                                               delta_field.key() == "reasoning_content" ||
                                               delta_field.key() == "reasoning";

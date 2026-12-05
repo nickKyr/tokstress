@@ -7,8 +7,8 @@
 
 namespace tokstress::stats {
 
-/// RAII wrapper around HdrHistogram_c (vcpkg port `hdr-histogram`, CC0-1.0; see docs/design.md
-/// section 4). Tracks values from 1 ns to 5 minutes at 3 significant figures, which bounds
+/// RAII wrapper around HdrHistogram_c (vcpkg port `hdr-histogram`, CC0-1.0).
+/// Tracks values from 1 ns to 5 minutes at 3 significant figures, which bounds
 /// percentile error at 0.1% (the documented error bound referenced in the README). Values are
 /// recorded in nanoseconds; callers convert at the edges, never inside the hot loop.
 class Histogram {

@@ -21,7 +21,7 @@
 namespace tokstress::engine {
 
 /// Everything a `Worker` needs that is shared across workers (read-only after construction, or
-/// genuinely atomic - see docs/design.md 2.9).
+/// genuinely atomic).
 struct WorkerSharedState {
     const RunConfig* config = nullptr;
     const backend::BackendAdapter* backend = nullptr;
@@ -31,7 +31,7 @@ struct WorkerSharedState {
 };
 
 /// One shared-nothing worker: one `io_context`, one thread, its own connection pool, workload
-/// source and arrival process (docs/design.md 2.1/2.9). `run()` blocks until the worker's
+/// source and arrival process. `run()` blocks until the worker's
 /// io_context stops (duration elapsed, in-flight requests drained or the drain timeout passed).
 class Worker {
 public:

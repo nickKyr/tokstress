@@ -25,7 +25,7 @@ struct ProgressSnapshot {
 };
 
 /// Extension point: where results go. All default methods are no-ops, so a reporter only
-/// implements what it cares about (docs/design.md 2.8).
+/// implements what it cares about.
 class Reporter {
 public:
     virtual ~Reporter() = default;

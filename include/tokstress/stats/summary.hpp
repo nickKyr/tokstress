@@ -29,7 +29,7 @@ struct RunSummary {
     Percentiles tpot;
     Percentiles itl;
     Percentiles e2e;
-    Percentiles schedule_delay;  ///< client-health signal; see docs/design.md 3.2
+    Percentiles schedule_delay;  ///< client-health signal
 
     /// Time queued for a connection (--max-connections) or to connect (--connect-concurrency), over
     /// all measured requests (zero for those that did not wait). Part of TTFT and E2E.
@@ -68,7 +68,7 @@ struct RunSummary {
     std::optional<double> goodput;
     bool tokens_estimated = false;  ///< true if any measured record fell back to counting deltas
 
-    /// The client sends late enough (p50 > 1 ms) that it is measuring itself (docs/design.md 3.2).
+    /// The client sends late enough (p50 > 1 ms) that it is measuring itself.
     [[nodiscard]] bool sends_late() const noexcept {
         return schedule_delay.count > 0 && schedule_delay.p50 > std::chrono::milliseconds(1);
     }
@@ -88,7 +88,7 @@ struct RunSummary {
     }
 
     /// Cached share of the prompt above which unique prompts cannot explain it: the server had seen
-    /// them before, most likely in a rerun with the same seed (docs/design.md 2.7).
+    /// them before, most likely in a rerun with the same seed.
     static constexpr double kSeenBeforeShare = 0.8;
 
     /// TTFT is optimistic: the server answered most prompts from its cache although they were

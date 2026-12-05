@@ -13,7 +13,7 @@ namespace tokstress::workload {
 /// distinct random prompts of `prefix_tokens` tokens once at construction, from `seed` and the
 /// group alone, so every worker builds the same ones; `next(seq)` assigns
 /// `seq % groups` deterministically, so the acceptance criterion ("identical system prompts
-/// within a group") holds by construction (docs/design.md 2.2).
+/// within a group") holds by construction.
 class SharedPrefixWorkload final : public WorkloadSource {
 public:
     SharedPrefixWorkload(std::unique_ptr<WorkloadSource> inner, std::uint32_t groups,

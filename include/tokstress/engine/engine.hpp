@@ -43,7 +43,7 @@ public:
 
 /// Orchestrates one run: resolves the worker count, builds each worker's `WorkloadSource` and
 /// `ArrivalProcess`, runs them on their own threads, ticks the progress reporter, then merges
-/// results and reports them (docs/design.md 2.9). Assumes `config` has already passed
+/// results and reports them. Assumes `config` has already passed
 /// `tokstress::validate()`.
 class Engine {
 public:

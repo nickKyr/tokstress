@@ -6,8 +6,7 @@
 
 namespace tokstress::report {
 
-/// Writes `<output_dir>/summary.json` - the full `RunSummary`, documented in the README
-/// (docs/design.md 2.8, acceptance criteria).
+/// Writes `<output_dir>/summary.json` - the full `RunSummary`, documented in the README.
 class JsonSummaryReporter final : public Reporter {
 public:
     void on_run_start(const RunConfig& config) override {

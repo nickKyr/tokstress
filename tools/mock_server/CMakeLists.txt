@@ -1,9 +1,9 @@
 # tokstress_mock: an OpenAI-compatible SSE mock server, built as a library so
 # integration tests can embed it in-process (no port races, exact knowledge of
-# its own configured delays - see docs/design.md 2.10). tokstress_mock_server is
-# the standalone CLI for manual testing. It links tokstress::tokstress to reuse
-# Duration/TimePoint (tokstress/time.hpp) and asio - it does not use any of the
-# client/engine functionality, only those shared low-level types.
+# its own configured delays). tokstress_mock_server is the standalone CLI for
+# manual testing. It links tokstress::tokstress to reuse Duration/TimePoint
+# (tokstress/time.hpp) and asio - it does not use any of the client/engine
+# functionality, only those shared low-level types.
 find_package(nlohmann_json CONFIG REQUIRED)
 
 add_library(tokstress_mock src/mock_server.cpp)

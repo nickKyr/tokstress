@@ -13,7 +13,7 @@ namespace tokstress::workload {
 /// `{"messages": [{"role", "content"}, ...]}` or ShareGPT-style
 /// `{"conversations": [{"from", "value"}, ...]}` ("human"/"gpt"/"system" map to
 /// "user"/"assistant"/"system"). A row that fails to parse, or has no usable messages, is
-/// skipped and counted rather than treated as fatal (docs/design.md 2.2, 6).
+/// skipped and counted rather than treated as fatal.
 class JsonlReplayWorkload final : public WorkloadSource {
 public:
     /// Loads the file into memory once. Throws std::runtime_error if it cannot be opened or
@@ -25,8 +25,7 @@ public:
     [[nodiscard]] static Loaded load(const std::string& path);
 
     /// Per-worker instance over rows already loaded (and shared, read-only) by `load()` - so the
-    /// file is parsed once regardless of worker count (docs/design.md 2.2: "Shared immutable
-    /// data... held by shared_ptr<const T>").
+    /// file is parsed once regardless of worker count.
     explicit JsonlReplayWorkload(std::shared_ptr<const std::vector<GeneratedRequest>> rows)
         : rows_(std::move(rows)) {}
 

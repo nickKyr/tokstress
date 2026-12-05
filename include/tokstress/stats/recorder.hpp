@@ -12,7 +12,7 @@
 namespace tokstress::stats {
 
 /// Counters the progress reporter polls at ~10 Hz. Relaxed atomics only: a stale read on a
-/// progress line costs nothing and is never used for correctness (see docs/design.md 2.7).
+/// progress line costs nothing and is never used for correctness.
 /// Padded to a cache line per field group so the worker's hot-path increments never bounce a
 /// cache line shared with the (different-thread) progress reads of *another* worker's counters.
 struct alignas(64) LiveCounters {
@@ -38,7 +38,7 @@ public:
     /// Returns the next record slot, pre-stamped with `seq`/`worker`/`warmup`. A `std::deque`
     /// (not `std::vector`) backs storage so this reference - and any pointer taken into it,
     /// e.g. by `Worker` for drain-time truncation - stays valid for the recorder's whole
-    /// lifetime, even as more records are appended (docs/design.md 2.9).
+    /// lifetime, even as more records are appended.
     [[nodiscard]] RequestRecord& start_record(std::uint64_t seq, std::uint16_t worker,
                                               bool warmup) {
         records_.push_back(RequestRecord{});

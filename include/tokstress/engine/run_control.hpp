@@ -11,7 +11,7 @@
 namespace tokstress::engine {
 
 /// Cross-worker abort switch: trips when no token and no success has arrived for `abort_after`, and
-/// at least `kMinFailures` requests have failed since the last one (docs/design.md 2.9). Checked
+/// at least `kMinFailures` requests have failed since the last one. Checked
 /// whenever a request fails. Relaxed atomics: being off by one request across threads does not
 /// matter here.
 class RunControl {

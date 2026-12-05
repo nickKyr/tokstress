@@ -103,7 +103,7 @@ TEST(PoissonArrival, MeanGapConvergesToExpectedRate) {
 TEST(PoissonArrival, LateSendDoesNotShiftLaterSchedule) {
     // The coordinated-omission regression test: next() must be a pure function of the previous
     // *scheduled* time, so a late send (simulated here by passing a stale `previous_scheduled`)
-    // never drifts the timeline later than it should be (docs/design.md 3.2).
+    // never drifts the timeline later than it should be.
     PoissonArrival a(10.0, 99);
     PoissonArrival b(10.0, 99);
 
@@ -119,7 +119,7 @@ TEST(PoissonArrival, LateSendDoesNotShiftLaterSchedule) {
 
 TEST(PoissonArrival, SuperpositionOfIndependentWorkersApproximatesTotalRate) {
     // W independent Poisson(rate/W) processes should jointly produce ~rate events/s - the
-    // justification for splitting a global rate across workers (docs/design.md 3.2).
+    // justification for splitting a global rate across workers.
     constexpr double total_rate = 100.0;
     constexpr int workers = 4;
     constexpr auto window = std::chrono::seconds(5);

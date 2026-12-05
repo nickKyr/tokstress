@@ -4,6 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-06
+
 ### Added
 
 - `--dump-stream DIR` (YAML `dump_stream`): each response's raw bytes, headers and body as received,
@@ -17,6 +19,38 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - CI job `dist-linux`: a standalone x86-64 Linux binary (built on Ubuntu 22.04, static libstdc++ and
   libgcc, stripped; needs glibc 2.35+) as the artifact `dist/tokstress-linux-x86_64`, on the default
   branch and tags.
+- `docs/examples/vllm-kaggle-t4-2026-12-05.md`: a measured run against vLLM on a Kaggle T4, with
+  charts and the script that draws them (`tools/plot_kaggle_results.py`).
+
+### Changed
+
+- **A response without a single content token is `empty_response`, not a success**, even with
+  `[DONE]` or a `finish_reason`. Such requests had no TTFT and were counted as successes.
+- A stream is complete with `[DONE]`, a `finish_reason` or usage (usage used to be insufficient).
+- Requests send `Accept-Encoding: identity`.
+- `schema_version` in `summary.json` is 5 (adds `extra_body`).
+- CI: the build, test, benchmark, `dist-linux` and `docker` jobs run only when a push changes the
+  sources, tests, benchmarks or build and CI configuration; a push of documentation, figures or
+  `tools/` scripts runs only `pre-commit`. Tags run every job.
+- CI: job retries use the failure reasons that replaced the deprecated `stuck_or_timeout_failure`.
+
+### Removed
+
+- `docs/design.md` and `docs/problem_statement.md`, and the references to them in the README,
+  `docs/how_it_works.md` and code comments. `docs/how_it_works.md` describes how tokstress works;
+  the accuracy criterion is in `benchmark/README.md`.
+
+### Fixed
+
+- A usage object without `prompt_tokens`/`completion_tokens` (e.g. only `input_tokens`) counted as
+  usage of 0 tokens and could overwrite an earlier, correct one.
+- A later chunk with `finish_reason: null` or another reason no longer replaces the first real one.
+- Status lines, headers and chunk framing ending in a bare LF are accepted.
+
+## [0.1.0] - 2026-12-04
+
+### Added
+
 - `--first-byte-timeout` (YAML `first_byte_timeout`, default 30s): time until the first response
   byte, reported as `first_byte_timeout`. This is what `--ttft-timeout` used to bound, except that
   the clock starts at the scheduled time, like TTFT.
@@ -36,7 +70,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `connection_wait_timeout`.
 - `connection_wait_ms` in `raw.jsonl` and `report.csv`; `connection_wait` and
   `connection_waits` in `summary.json`.
-- `schema_version` in `summary.json`, now 5 (files without it are version 1).
+- `schema_version` in `summary.json`, now 4 (files without it are version 1).
 - `seed` and `seed_random` in `summary.json`; the startup line prints the seed (`seed=N (random)`).
 - `prompt_hash` in `raw.jsonl`: a stable 64-bit hash (16 hex digits) of each request's messages, to
   spot a prompt sent twice, within a run or across runs.
@@ -64,10 +98,6 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- **A response without a single content token is `empty_response`, not a success**, even with
-  `[DONE]` or a `finish_reason`. Such requests had no TTFT and were counted as successes.
-- A stream is complete with `[DONE]`, a `finish_reason` or usage (usage used to be insufficient).
-- Requests send `Accept-Encoding: identity`.
 - **Breaking:** the seed is random per run unless `--seed` (YAML `seed`) is given; it used to be 42.
   Pass the printed seed to repeat a run's prompts.
 - `ttft_timeout`, `first_byte_timeout` and `request_timeout` are reported only for requests that were
@@ -99,10 +129,6 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- A usage object without `prompt_tokens`/`completion_tokens` (e.g. only `input_tokens`) counted as
-  usage of 0 tokens and could overwrite an earlier, correct one.
-- A later chunk with `finish_reason: null` or another reason no longer replaces the first real one.
-- Status lines, headers and chunk framing ending in a bare LF are accepted.
 - `Retry-After` dates after 2262 were read as 0 s on Linux (libstdc++ counts `system_clock` in
   nanoseconds, which overflow); they are now capped at 24 h on every platform.
 - The unit test for `--precise-timers` failed on busy or virtualized runners: it checks behaviour now

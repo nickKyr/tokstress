@@ -16,9 +16,9 @@ and `UseRealTime()`. See `bench_sse_parser.cpp`. Benchmarks that also set the co
 Shared CI runners are noisy: compare runs on the same machine, and treat CI numbers as trends.
 
 ## Accuracy criterion
-TTFT/TPOT within 1 ms (p50) at 100 streams and at 2,000 staggered streams, see decision 2 in
-[docs/design.md](../docs/design.md). The 2,000-stream case needs an optimized build; in Debug it is
-skipped as invalid because the mock itself is late:
+TTFT/TPOT within 1 ms (p50) at 100 streams and at 2,000 staggered streams. The
+2,000-stream case needs an optimized build; in Debug it is skipped as invalid because the mock
+itself is late:
 
 ```bash
 cmake --preset dev -B build/accuracy -DCMAKE_BUILD_TYPE=Release

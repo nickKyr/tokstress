@@ -13,7 +13,7 @@ namespace tokstress::report {
 
 /// Live single-line terminal progress at whatever cadence the engine calls `on_progress` (the
 /// engine ticks it at ~10 Hz). Auto-disabled when stdout is not a TTY or `--no-progress` was
-/// given, so piped/CI output stays clean (docs/design.md 2.8).
+/// given, so piped/CI output stays clean.
 class ProgressReporter final : public Reporter {
 public:
     void on_run_start(const RunConfig& config) override;

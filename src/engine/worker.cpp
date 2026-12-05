@@ -185,7 +185,7 @@ asio::awaitable<void> Worker::drive_open_loop() {
         }
 
         // Fire-and-forget: sending never waits for a previous request to complete, which is what
-        // keeps open-loop arrivals free of coordinated omission (docs/design.md 3.2).
+        // keeps open-loop arrivals free of coordinated omission.
         asio::co_spawn(io_context_, execute_one_request(preparer_.pop(), t_next, is_warmup(t_next)),
                        asio::detached);
         t_prev = t_next;
@@ -202,8 +202,8 @@ asio::awaitable<Worker::RequestResult> Worker::execute_one_request(PreparedReque
     in_flight_.push_back(&rec);
     live_.started.fetch_add(1, std::memory_order_relaxed);
 
-    // `drive_open_loop` spawns this detached (sending must never wait on a previous request -
-    // docs/design.md 3.2), which has nowhere to deliver an exception: left uncaught, asio calls
+    // `drive_open_loop` spawns this detached (sending must never wait on a previous request),
+    // which has nowhere to deliver an exception: left uncaught, asio calls
     // std::terminate() over a single bad response instead of just failing that one request.
     try {
         co_await execute_one_request_impl(request, scheduled, warmup, rec, retry_after);
@@ -301,7 +301,7 @@ asio::awaitable<void> Worker::execute_one_request_impl(const PreparedRequest& re
         assembler.feed(chunk, [&](const sse::SseEvent& event) {
             const backend::StreamEvent ev = shared_.backend->parse_event(event.data);
             // The first real finish_reason stays: a router may send another chunk later, from
-            // another backend (docs/design.md 2.4).
+            // another backend.
             if (ev.finish_reason && *ev.finish_reason != FinishReason::Unknown &&
                 !finish_reason_seen) {
                 rec.finish_reason = *ev.finish_reason;
@@ -323,7 +323,7 @@ asio::awaitable<void> Worker::execute_one_request_impl(const PreparedRequest& re
                     shared_.control->on_token(t);
                     if (!usage_received) {
                         // Fallback counting; overwritten by the authoritative count if/when a
-                        // `usage` event arrives (decision 1, docs/design.md).
+                        // `usage` event arrives.
                         rec.output_tokens++;
                         rec.tokens_estimated = true;
                     }
@@ -409,7 +409,7 @@ asio::awaitable<void> Worker::execute_one_request_impl(const PreparedRequest& re
     if (rec.error == ErrorKind::None && first_token_late()) {
         rec.error = ErrorKind::TtftTimeout;  // read before the deadline, parsed just after it
     }
-    // A clean HTTP end is judged by what was recognized in it (docs/design.md 2.5).
+    // A clean HTTP end is judged by what was recognized in it.
     if (rec.error == ErrorKind::None && !first_token_seen) {
         rec.error = ErrorKind::EmptyResponse;
     }

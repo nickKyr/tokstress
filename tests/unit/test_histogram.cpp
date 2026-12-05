@@ -18,7 +18,7 @@ TEST(Histogram, RecordsAndReportsPercentiles) {
     }
     EXPECT_EQ(h.count(), 1000);
     EXPECT_EQ(h.min(), 1);
-    // 3 significant figures bounds the relative error at 0.1% (docs/design.md 4) - allow a
+    // 3 significant figures bounds the relative error at 0.1% - allow a
     // correspondingly small tolerance rather than requiring bit-exact percentiles.
     EXPECT_NEAR(static_cast<double>(h.value_at_percentile(50.0)), 500.0, 500 * 0.001 + 1);
     EXPECT_NEAR(static_cast<double>(h.value_at_percentile(99.0)), 990.0, 990 * 0.001 + 1);

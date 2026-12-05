@@ -3,7 +3,7 @@
 //   - counters "n" and "threads" are set; UseRealTime() so wall-clock time is measured
 //
 // Each thread parses its own independent copy of the stream with its own SseEventAssembler -
-// shared-nothing, per docs/design.md 5 ("per-thread parsers to prove shared-nothing scaling").
+// shared-nothing, to prove that parsing scales across threads.
 #include <benchmark/benchmark.h>
 
 #include <cstddef>

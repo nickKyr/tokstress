@@ -17,7 +17,7 @@
 namespace tokstress::mock {
 
 /// Default delays/behaviour for every request; overridden per request by a `"mock": {...}`
-/// object in the request body (docs/design.md 2.10).
+/// object in the request body.
 struct MockConfig {
     Duration ttft = std::chrono::milliseconds(50);
     Duration itl = std::chrono::milliseconds(10);
@@ -27,7 +27,7 @@ struct MockConfig {
     /// otherwise stay in lockstep, while later responses get exact delays.
     Duration jitter_duration = Duration::zero();
     /// Poll instead of sleeping this long before each token deadline: kernel timers can be 1 ms
-    /// late (docs/design.md 2.10). Zero == plain timers.
+    /// late. Zero == plain timers.
     Duration spin = kDefaultSpin;
     std::uint32_t output_tokens = 16;
     int error_status = 0;  ///< 0 == never inject an HTTP error
@@ -79,13 +79,12 @@ struct MockConfig {
     /// `slow_ttft` instead of `ttft` (`slow_duration == Duration::zero()` disables this). Lets a
     /// test make the server slow only early in a run - matching the client's own time-based
     /// warm-up window directly, so there is no ordering mismatch between "the client's warm-up
-    /// clock" and "the server's request count" the way a count-based ramp would have (see
-    /// docs/design.md 6, "warm-up exclusion" test case).
+    /// clock" and "the server's request count" the way a count-based ramp would have.
     Duration slow_duration = Duration::zero();
     Duration slow_ttft = std::chrono::seconds(1);
 };
 
-/// One accepted request, recorded for test assertions (`GET /__stats`) - docs/design.md 2.10.
+/// One accepted request, recorded for test assertions (`GET /__stats`).
 struct ReceivedRequest {
     std::string model;
     bool has_system_prompt = false;
@@ -107,8 +106,8 @@ struct SendDelay {
 };
 
 /// An OpenAI-compatible SSE mock server, built on the same Asio core as the client, so it can be
-/// embedded in-process by tests (no port races, exact knowledge of its own configured delays -
-/// docs/design.md 2.10). Serves `POST /v1/chat/completions`, `POST /v1/completions`, and
+/// embedded in-process by tests (no port races, exact knowledge of its own configured delays).
+/// Serves `POST /v1/chat/completions`, `POST /v1/completions`, and
 /// `GET /__stats` / `GET /__send_delay` for test assertions.
 class MockServer {
 public:

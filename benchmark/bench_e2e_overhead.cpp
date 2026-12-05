@@ -1,5 +1,5 @@
 // End-to-end self-overhead: measured TTFT vs the in-process mock's configured TTFT, next to the
-// mock's own send delay, so client and mock overhead can be told apart (docs/design.md 5). Each
+// mock's own send delay, so client and mock overhead can be told apart. Each
 // iteration runs a real (short) Engine::run(), so this benchmark is intentionally slow; it still
 // reports via the n/threads convention ("threads" here is the engine's worker count) so analyze.py
 // can report it alongside the micro-benchmarks.

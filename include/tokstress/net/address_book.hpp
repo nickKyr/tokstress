@@ -16,7 +16,7 @@ namespace tokstress::net {
 /// The server's addresses, resolved once at startup and shared by all workers, so that DNS is never
 /// part of a measured request. After `kFailuresBeforeRefresh` connect failures in a row it resolves
 /// again in the background (the server may have moved); connects never wait for that. Only touched
-/// when connecting, hence the plain mutex (docs/design.md 2.5). Must be owned by a `shared_ptr`.
+/// when connecting, hence the plain mutex. Must be owned by a `shared_ptr`.
 class AddressBook : public std::enable_shared_from_this<AddressBook> {
 public:
     using Addresses = std::vector<asio::ip::tcp::endpoint>;

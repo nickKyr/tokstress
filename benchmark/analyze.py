@@ -18,7 +18,7 @@ from pathlib import Path
 UNIT_TO_MS = {"ns": 1e-6, "us": 1e-3, "ms": 1.0, "s": 1e3}
 MAX_OVERHEAD_MS = 1.0
 MAX_MOCK_DELAY_MS = 0.2
-# The acceptance loads (docs/problem_statement.md) and their req/s limit; others are trends.
+# The accuracy-criterion loads (benchmark/README.md) and their req/s limit; others are trends.
 CRITERION = {("BM_E2eOverhead", 100): None, ("BM_E2eOverheadPaced", 2000): 3000.0}
 
 Key = tuple[str, int, int]

@@ -4,8 +4,8 @@
 
 namespace tokstress {
 
-/// All run timing uses the monotonic steady clock; never wall clock, per the measurement
-/// correctness constraint in docs/problem_statement.md.
+/// All run timing uses the monotonic steady clock; never wall clock, which can jump
+/// mid-run (NTP adjustments) and corrupt latencies.
 using Clock = std::chrono::steady_clock;
 using TimePoint = Clock::time_point;
 using Duration = std::chrono::nanoseconds;

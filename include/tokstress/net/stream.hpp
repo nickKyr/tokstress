@@ -13,8 +13,8 @@ namespace tokstress::net {
 using IoResult = std::pair<asio::error_code, std::size_t>;
 
 /// Type-erases "a byte stream that might be TLS" behind one interface, so `Http1Client` writes
-/// its read/write loop once regardless of scheme. A future `Http2Client` (docs/design.md 7,
-/// decision 3) would implement the same seam one level up, over whichever `IStream` it opens.
+/// its read/write loop once regardless of scheme. A future `Http2Client` would
+/// implement the same seam one level up, over whichever `IStream` it opens.
 class IStream {
 public:
     virtual ~IStream() = default;

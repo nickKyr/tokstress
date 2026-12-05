@@ -82,7 +82,7 @@ PreparedRequest RequestPreparer::prepare() {
         out.prefix_group = req.prefix_group;
         out.prompt_hash = workload::prompt_hash(req);
         const bool request_usage = true;  // always requested; strict/fallback differ in how a miss
-                                          // is handled, not in whether we ask (decision 1)
+                                          // is handled, not in whether we ask
         backend_.build_request(req, config_.model, config_.api_key, request_usage, out.http);
         if (!extra_members_.empty()) {
             // No key in common (validate()), so merging is adding the members before the '}'.

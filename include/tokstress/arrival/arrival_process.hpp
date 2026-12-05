@@ -6,7 +6,7 @@ namespace tokstress::arrival {
 
 /// Extension point: when to send. `next()` takes the *previous scheduled* time, never `now()`
 /// and never a completion time - that signature is what makes coordinated omission structurally
-/// impossible to reintroduce by accident (docs/design.md 2.3, 3.2).
+/// impossible to reintroduce by accident.
 class ArrivalProcess {
 public:
     virtual ~ArrivalProcess() = default;

@@ -5,8 +5,7 @@
 namespace tokstress::backend {
 
 /// Legacy OpenAI Completions streaming format: `POST {base}/completions`, a flat `prompt`
-/// string instead of a messages array, `choices[].text` deltas instead of `delta.content`
-/// (docs/design.md 2.4).
+/// string instead of a messages array, `choices[].text` deltas instead of `delta.content`.
 class OpenAiCompletionsAdapter final : public BackendAdapter {
 public:
     void build_request(const workload::GeneratedRequest& req, const std::string& model,

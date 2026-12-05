@@ -11,8 +11,7 @@ struct ChatMessage {
     std::string content;
 };
 
-/// One request's payload, produced by a `WorkloadSource` and consumed by a `BackendAdapter`
-/// (docs/design.md 2.2).
+/// One request's payload, produced by a `WorkloadSource` and consumed by a `BackendAdapter`.
 struct GeneratedRequest {
     std::vector<ChatMessage> messages;
     std::uint32_t max_output_tokens = 128;
@@ -20,7 +19,7 @@ struct GeneratedRequest {
 };
 
 /// Extension point: what to send. Implementations are called from the worker thread that will
-/// send the request, so each worker owns its own instance (docs/design.md 2.2).
+/// send the request, so each worker owns its own instance.
 class WorkloadSource {
 public:
     virtual ~WorkloadSource() = default;

@@ -18,7 +18,7 @@ namespace {
 /// Parses `--config <path>` ahead of everything else, by scanning argv directly, so a YAML
 /// config can be loaded into `cfg` *before* CLI11 binds the rest of the flags onto it - that
 /// ordering is what makes "YAML < CLI flags" precedence hold regardless of flag order on the
-/// command line (docs/design.md 2.1).
+/// command line.
 [[nodiscard]] std::string extract_config_path(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
@@ -90,7 +90,7 @@ int main(int argc, char** argv) {
     }
 
     CLI::App app{"tokstress: a streaming load tester for OpenAI-compatible LLM inference servers"};
-    app.set_version_flag("--version", std::string("tokstress 0.1.0"));
+    app.set_version_flag("--version", std::string("tokstress 0.1.1"));
 
     std::string config_path_dummy;  // documented in --help; actually consumed above
     app.add_option("--config", config_path_dummy, "YAML run configuration file");

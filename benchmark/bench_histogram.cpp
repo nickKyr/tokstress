@@ -1,4 +1,4 @@
-// Record cost and shared-nothing scaling across per-worker histograms (docs/design.md 5).
+// Record cost and shared-nothing scaling across per-worker histograms.
 #include <benchmark/benchmark.h>
 
 #include <cstddef>

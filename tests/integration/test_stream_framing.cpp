@@ -16,7 +16,7 @@
 
 // What reaches the server and what the client makes of a response, over a real socket: the mock
 // sends exact bytes (`raw_response`), so framing, line endings, encodings and real captured
-// streams can be replayed (docs/design.md 2.5).
+// streams can be replayed.
 
 using namespace tokstress;
 using namespace std::chrono_literals;
