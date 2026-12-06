@@ -17,7 +17,7 @@ endif()
 # `tokstress --version` prints it.
 project(
   tokstress
-  VERSION 0.1.1
+  VERSION 0.1.2
   DESCRIPTION "Load tester for LLM inference servers"
   LANGUAGES CXX)
 

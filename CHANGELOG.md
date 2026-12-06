@@ -4,6 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-06
+
 ### Added
 
 - Python wheels with the native executable only, installed as a script, so that `pip install
@@ -17,6 +19,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - The version is set only in `CMakeLists.txt`: `tokstress --version` and the wheel read it from
   there, and `vcpkg.json` no longer has one.
+
+### Fixed
+
+- `PoissonRateIntegration.HoldsTargetRateAgainstASlowServer` failed by chance in about 1 run in 6:
+  since the seed became random per run, its Poisson arrival count varied, and the tolerance was
+  1.4 sigma. Integration tests now run with a fixed seed (`test::kTestSeed`), and the rate check
+  allows 4 sigma of the Poisson spread.
 
 ## [0.1.1] - 2026-12-06
 
@@ -60,10 +69,6 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   usage of 0 tokens and could overwrite an earlier, correct one.
 - A later chunk with `finish_reason: null` or another reason no longer replaces the first real one.
 - Status lines, headers and chunk framing ending in a bare LF are accepted.
-- `PoissonRateIntegration.HoldsTargetRateAgainstASlowServer` failed by chance in about 1 run in 6:
-  since the seed became random per run, its Poisson arrival count varied, and the tolerance was
-  1.4 sigma. Integration tests now run with a fixed seed (`test::kTestSeed`), and the rate check
-  allows 4 sigma of the Poisson spread.
 
 ## [0.1.0] - 2026-12-04
 
