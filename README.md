@@ -504,7 +504,7 @@ an open merge request gets only the merge request pipeline).
 | `package` | `docker` | builds and pushes the tokstress image (`latest` on the default branch) | default branch if code changed, and tags; manual on merge requests |
 | `package` | `dist-linux` | standalone Linux binary (Ubuntu 22.04, static libstdc++/libgcc, stripped) as the artifact `dist/tokstress-linux-x86_64` | default branch if code changed, and tags |
 | `package` | `wheel-linux` | the Python wheel `py3-none-manylinux_2_28_x86_64`, built in the manylinux image and checked with auditwheel | tags; manual on the default branch |
-| `package` | `wheel-test` | installs the wheel in a clean venv, checks `--version`, runs 5 s against the mock server | after `wheel-linux` |
+| `package` | `wheel-test` | installs the wheel in a clean venv, checks `--version`, runs 5 s against the mock server | tags (after `wheel-linux`); manual on the default branch, run it after `wheel-linux` |
 | `publish` | `publish-testpypi` | uploads the wheel to TestPyPI (trusted publishing) | manual, tags and default branch |
 | `publish` | `publish-pypi` | uploads the wheel to PyPI (trusted publishing) | manual, tags |
 

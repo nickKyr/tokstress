@@ -7,7 +7,7 @@ every Python version (`py3-none-<platform>`). There is no sdist.
 
 | Platform | Wheel tag | Built by |
 |---|---|---|
-| Linux x86-64, glibc 2.28+ | `py3-none-manylinux_2_28_x86_64` | CI job `wheel-linux` (tags; manual on `main`) |
+| Linux x86-64, glibc 2.28+ | `py3-none-manylinux_2_28_x86_64` | CI job `wheel-linux` (tags; manual on `main`, then run `wheel-test`) |
 | macOS arm64, 11.0+ | `py3-none-macosx_11_0_arm64` | `./packaging/build-macos-wheel.sh` on a Mac |
 
 `pyproject.toml` drives the build with scikit-build-core, using the same `CMakeLists.txt` as every

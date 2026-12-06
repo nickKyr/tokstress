@@ -355,10 +355,15 @@ wheel-test:
   stage: package
   image: python:3.12-slim
   needs: [wheel-linux]
+  # On the default branch it is manual like wheel-linux: GitLab does not wait for a manual job that
+  # may fail, so an automatic wheel-test would start at once, without a wheel.
   rules:
     - if: $CI_COMMIT_TAG
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH   # waits for the manual wheel-linux
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
+      allow_failure: true
   script:
+    - ls dist/tokstress-*.whl || { echo "no wheel in dist/, run wheel-linux first"; exit 1; }
     - python -m venv /tmp/venv
     - /tmp/venv/bin/pip install --quiet dist/*.whl
     - head -c 4 /tmp/venv/bin/tokstress | grep -q ELF   # the executable itself, not a Python shim
