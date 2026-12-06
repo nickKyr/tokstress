@@ -332,8 +332,10 @@ wheel-linux:
       prefix: vcpkg-manylinux
     paths: [.cache/vcpkg-archives-manylinux]
   before_script:
-    # OpenSSL's build needs these Perl modules; vcpkg needs zip/unzip.
-    - dnf install -y -q zip unzip perl-IPC-Cmd perl-FindBin perl-Time-Piece > /dev/null
+    # vcpkg needs zip/unzip; OpenSSL's build needs Perl with its standard modules. On EL8 (this
+    # image) the `perl` package brings all of them; FindBin is not a package of its own there.
+    - dnf install -y -q zip unzip perl > /dev/null
+    - perl -MIPC::Cmd -MFindBin -MTime::Piece -MFile::Compare -MFile::Copy -e 1
     - export PATH="$PYBIN:$PATH"
     - python -m pip install --quiet "cmake>=3.25,<4" ninja build auditwheel
     - git clone --quiet https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
