@@ -213,6 +213,7 @@ TEST(Prompts, TheSeedIsRandomUnlessGivenAndAGivenOneRepeatsThePrompts) {
     server.start();
     RunConfig cfg = test::config_for(server);
     cfg.duration = 200ms;
+    cfg.seed.reset();  // the CLI default: a random seed per run
 
     const auto [random_a, summary_a] = run_with_hashes(cfg);
     const auto [random_b, summary_b] = run_with_hashes(cfg);

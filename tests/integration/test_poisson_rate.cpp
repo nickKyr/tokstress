@@ -1,5 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <chrono>
+#include <cmath>
+
 #include "test_helpers.hpp"
 #include "tokstress/engine/engine.hpp"
 #include "tokstress/report/reporter.hpp"
@@ -28,9 +31,14 @@ TEST(PoissonRateIntegration, HoldsTargetRateAgainstASlowServer) {
     report::Reporter null_reporter;
     const auto summary = engine.run(null_reporter);
 
-    const double observed_rate = static_cast<double>(summary.total_requests) /
-                                 std::chrono::duration<double>(cfg.duration).count();
-    EXPECT_NEAR(observed_rate, 20.0, 2.0)
+    // The number of Poisson arrivals in the window is itself Poisson(rate * window), so even a
+    // perfect client's rate has a standard deviation of sqrt(rate * window) / window (1.4 req/s
+    // here). 4 sigma fails a correct client 1 time in ~16,000 whatever the seed, and still catches
+    // one that waits for the slow server: 4 workers x 1 request per 350 ms is ~11 req/s.
+    const double window_s = std::chrono::duration<double>(cfg.duration).count();
+    const double observed_rate = static_cast<double>(summary.total_requests) / window_s;
+    const double sigma = std::sqrt(cfg.rate_per_s * window_s) / window_s;
+    EXPECT_NEAR(observed_rate, cfg.rate_per_s, 4.0 * sigma)
         << "observed " << observed_rate << " req/s; schedule must hold even though the mock is "
         << "slower than the inter-arrival gap";
     // schedule_delay should stay small: the client is not falling behind its own schedule, even
