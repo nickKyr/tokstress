@@ -30,11 +30,11 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://gitlab.com/NikolausK/tokstress"
-Documentation = "https://gitlab.com/NikolausK/tokstress/-/blob/main/README.md"
-Source = "https://gitlab.com/NikolausK/tokstress"
-Issues = "https://gitlab.com/NikolausK/tokstress/-/issues"
-Changelog = "https://gitlab.com/NikolausK/tokstress/-/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/nickKyr/tokstress"
+Documentation = "https://github.com/nickKyr/tokstress#readme"
+Source = "https://github.com/nickKyr/tokstress"
+Issues = "https://github.com/nickKyr/tokstress/issues"
+Changelog = "https://github.com/nickKyr/tokstress/blob/main/CHANGELOG.md"
 
 [tool.scikit-build]
 minimum-version = "build-system.requires"

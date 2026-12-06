@@ -1,0 +1,28 @@
+name: Set up vcpkg
+description: >-
+  Clones and bootstraps vcpkg (VCPKG_ROOT, as the CMake presets expect) and restores its binary
+  cache, so dependencies are built once per toolchain and vcpkg.json.
+inputs:
+  cache-key:
+    description: The toolchain (image, compiler, build type), so that caches of different ones never mix
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Clone and bootstrap vcpkg
+      shell: bash
+      run: |
+        echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg" >> "$GITHUB_ENV"
+        echo "VCPKG_DEFAULT_BINARY_CACHE=$RUNNER_TEMP/vcpkg-archives" >> "$GITHUB_ENV"
+        mkdir -p "$RUNNER_TEMP/vcpkg-archives"
+        # Blobless: the history is needed for vcpkg.json's builtin-baseline, the file contents
+        # only for the ports actually built.
+        git clone --quiet --filter=blob:none https://github.com/microsoft/vcpkg.git "$RUNNER_TEMP/vcpkg"
+        "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+    - name: Restore vcpkg's binary cache
+      uses: actions/cache@v6
+      with:
+        # The path as the job sees it: in a container job `runner.temp` is the host's path.
+        path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+        key: vcpkg-${{ inputs.cache-key }}-${{ hashFiles('vcpkg.json') }}
+        restore-keys: vcpkg-${{ inputs.cache-key }}-

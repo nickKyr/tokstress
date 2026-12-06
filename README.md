@@ -1,7 +1,7 @@
 # tokstress
 
-[![pipeline status](https://gitlab.com/NikolausK/tokstress/badges/main/pipeline.svg)](https://gitlab.com/NikolausK/tokstress/-/commits/main)
-[![coverage report](https://gitlab.com/NikolausK/tokstress/badges/main/coverage.svg)](https://gitlab.com/NikolausK/tokstress/-/commits/main)
+[![CI](https://github.com/nickKyr/tokstress/actions/workflows/ci.yml/badge.svg)](https://github.com/nickKyr/tokstress/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/tokstress)](https://pypi.org/project/tokstress/)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-blue)
 
 A high-performance **C++20 load tester for LLM inference servers**. Point it at any
@@ -64,7 +64,7 @@ the example reports below.
 Same server, same model, same GPU, measured two ways: closed-loop users that finish and restart in
 lockstep, and Poisson arrivals that behave like independent users.
 
-![Same request rate, very different TTFT](docs/examples/images/ttft_closed_vs_open.png)
+![Same request rate, very different TTFT](https://raw.githubusercontent.com/nickKyr/tokstress/main/docs/examples/images/ttft_closed_vs_open.png)
 
 *vLLM 0.34 · Qwen2.5-1.5B-Instruct · Tesla T4 (Kaggle). These are the server's numbers, measured
 with tokstress; your hardware and model will give different ones.*
@@ -88,10 +88,9 @@ The wheels hold only the native executable (Linux x86-64 with glibc 2.28+, macOS
 `tokstress` runs at full speed whatever Python is installed. Other ways:
 
 - **Linux binary**, no Python needed: download
-  [`tokstress-linux-x86_64`](https://gitlab.com/NikolausK/tokstress/-/jobs/artifacts/main/raw/dist/tokstress-linux-x86_64?job=dist-linux)
-  (see [Linux binary](#linux-binary)).
-- **Docker**: `docker run --rm registry.gitlab.com/nikolausk/tokstress:latest --help` (see
-  [Docker](#docker)).
+  [`tokstress-linux-x86_64`](https://github.com/nickKyr/tokstress/releases/latest/download/tokstress-linux-x86_64)
+  from the latest [release](https://github.com/nickKyr/tokstress/releases) (see [Linux binary](#linux-binary)).
+- **Docker**: build the image yourself (see [Docker](#docker)).
 - **From source**: as below. How the wheels are built and published: [packaging/README.md](packaging/README.md).
 
 ### Build from source
@@ -120,12 +119,13 @@ export TOKSTRESS_API_KEY=sk-...            # or OPENAI_API_KEY
 
 ## Linux binary
 
-Pipelines on the default branch and on tags publish a standalone x86-64 Linux binary as the artifact
-`dist/tokstress-linux-x86_64` of the `dist-linux` job (kept until deleted). It is built on Ubuntu
-22.04 with libstdc++ and libgcc linked statically, so it needs only glibc 2.35 or newer: Ubuntu 22.04+,
-Debian 12+, RHEL/Rocky 10, and similar.
+Every [release](https://github.com/nickKyr/tokstress/releases) has a standalone x86-64 Linux
+binary, `tokstress-linux-x86_64`. It is built on Ubuntu 22.04 with libstdc++ and libgcc linked
+statically, so it needs only glibc 2.35 or newer: Ubuntu 22.04+, Debian 12+, RHEL/Rocky 10, and
+similar.
 
 ```bash
+curl -LO https://github.com/nickKyr/tokstress/releases/latest/download/tokstress-linux-x86_64
 chmod +x tokstress-linux-x86_64
 ./tokstress-linux-x86_64 --help
 ```
@@ -484,41 +484,37 @@ benchmark/                      Google Benchmark micro-benchmarks + end-to-end s
 docs/                             guides, example results, PlantUML diagrams
 packaging/                          Python wheels: macOS build script, vcpkg triplet, publishing
 scripts/                            bootstrap and helper scripts
+.github/                            GitHub Actions workflows
 ```
 
 ## CI pipeline
 
-Defined in [.gitlab-ci.yml](.gitlab-ci.yml); runs for branches, tags and merge requests (a branch with
-an open merge request gets only the merge request pipeline).
+GitHub Actions, in [.github/workflows/](.github/workflows/). Pushes to `main`, pull requests and
+`v*` tags start them; GitHub's runners are free for public repositories.
 
-| Stage | Job | What it does | When |
+| Workflow | Job | What it does | When |
 |---|---|---|---|
-| `.pre` | `ci-image` | builds and pushes the image the C++ jobs run in (`ci/Dockerfile`) | default branch, if `ci/Dockerfile` changed |
-| `lint` | `pre-commit` | formatting and lint checks, as in the commit hook | always |
-| `lint` | `hadolint` | checks both Dockerfiles (exceptions in `.hadolint.yaml`) | if a Dockerfile changed; tags |
-| `build` | `build` | Release build with GCC | if code changed (`.code-paths`); tags |
-| `test` | `test` | Debug build with coverage, all tests including the slow ones; JUnit and coverage reports | if code changed; tags |
-| `benchmark` | `benchmark` | benchmarks, `overhead.md` as an artifact | default branch if code changed, and tags; manual on merge requests |
-| `benchmark` | `accuracy` | the 1 ms accuracy criterion at 100 and 2,000 streams | scheduled pipelines; otherwise manual |
-| `docs` | `docs` | renders the PlantUML diagrams to SVG | if a diagram changed; tags |
-| `package` | `docker` | builds and pushes the tokstress image (`latest` on the default branch) | default branch if code changed, and tags; manual on merge requests |
-| `package` | `dist-linux` | standalone Linux binary (Ubuntu 22.04, static libstdc++/libgcc, stripped) as the artifact `dist/tokstress-linux-x86_64` | default branch if code changed, and tags |
-| `package` | `wheel-linux` | the Python wheel `py3-none-manylinux_2_28_x86_64`, built in the manylinux image and checked with auditwheel | tags; manual on the default branch |
-| `package` | `wheel-test` | installs the wheel in a clean venv, checks `--version`, runs 5 s against the mock server | tags (after `wheel-linux`); manual on the default branch, run it after `wheel-linux` |
-| `publish` | `publish-testpypi` | uploads the wheel to TestPyPI (trusted publishing) | manual, tags and default branch |
-| `publish` | `publish-pypi` | uploads the wheel to PyPI (trusted publishing) | manual, tags |
+| `Lint` | `pre-commit` | formatting and lint checks, as in the commit hook | every push and pull request |
+| `Lint` | `hadolint` | checks the Dockerfile (exceptions in `.hadolint.yaml`) | every push and pull request |
+| `CI` | `build` | Release build with GCC | if the code or build changed (the `paths` list in `ci.yml`); tags |
+| `CI` | `test` | Debug build with coverage, all tests including the slow ones; JUnit and coverage reports, coverage in the run's summary | same |
+| `CI` | `benchmark` | benchmarks; `overhead.md` in the run's summary and as an artifact | same, except pull requests |
+| `Docs` | `diagrams` | renders the PlantUML diagrams to SVG | if a diagram changed |
+| `Accuracy` | `accuracy` | the 1 ms accuracy criterion at 100 and 2,000 streams | by hand (Actions > Accuracy > Run workflow) |
+| `Release` | `wheel-linux`, `wheel-test-linux` | the wheel `py3-none-manylinux_2_28_x86_64` (manylinux image, auditwheel), then installed in a clean venv and run against the mock server | `v*` tags; by hand as a rehearsal |
+| `Release` | `wheel-macos` | the wheel `py3-none-macosx_11_0_arm64` on GitHub's arm64 macOS runner, tested the same way | same |
+| `Release` | `dist-linux` | the standalone Linux binary (Ubuntu 22.04, static libstdc++/libgcc, stripped) | same |
+| `Release` | `publish-testpypi` | uploads the wheels to TestPyPI (trusted publishing) | same |
+| `Release` | `publish-pypi` | uploads the wheels to PyPI (trusted publishing), after approval | `v*` tags |
+| `Release` | `github-release` | the GitHub Release: changelog section, wheels and Linux binary | `v*` tags |
 
-A push that changes only documentation, figures or `tools/` scripts runs just `pre-commit`. Stages
-run in order; `test`, `accuracy`, `docs`, `dist-linux` and `wheel-linux` do not wait for earlier
-ones. Setup:
+A push that changes only documentation, figures or `tools/` scripts runs just `Lint`. Setup:
 
-- The C++ jobs need the image named by `CI_IMAGE` in the project's registry. Bump its tag when you
-  change `ci/Dockerfile`.
-- `ci-image` and `docker` need a runner that allows docker-in-docker (privileged).
-- For nightly accuracy checks, create a pipeline schedule on the default branch. `accuracy` needs about
-  8 free cores; on a smaller runner it fails as invalid.
-- Publishing to PyPI needs a one-time trusted-publisher setup on PyPI and TestPyPI; see
-  [packaging/README.md](packaging/README.md#one-time-setup-on-pypi).
+- The C++ jobs build vcpkg's dependencies once per toolchain and keep them in the Actions cache.
+- `accuracy` needs about 8 free cores; on GitHub's 4-core standard runners it reports the run as
+  invalid. Run it on a larger runner for a meaningful result.
+- Publishing needs a one-time setup on PyPI, TestPyPI and GitHub; see
+  [packaging/README.md](packaging/README.md#one-time-setup).
 
 ## How this was built
 

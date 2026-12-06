@@ -7,8 +7,12 @@ every Python version (`py3-none-<platform>`). There is no sdist.
 
 | Platform | Wheel tag | Built by |
 |---|---|---|
-| Linux x86-64, glibc 2.28+ | `py3-none-manylinux_2_28_x86_64` | CI job `wheel-linux` (tags; manual on `main`, then run `wheel-test`) |
-| macOS arm64, 11.0+ | `py3-none-macosx_11_0_arm64` | `./packaging/build-macos-wheel.sh` on a Mac |
+| Linux x86-64, glibc 2.28+ | `py3-none-manylinux_2_28_x86_64` | `wheel-linux` in `.github/workflows/release.yml` (manylinux image, auditwheel) |
+| macOS arm64, 11.0+ | `py3-none-macosx_11_0_arm64` | `wheel-macos` in the same workflow, on GitHub's arm64 macOS runner, with `build-macos-wheel.sh` |
+
+Both wheels go through `smoke-test-wheel.sh` before anything is published: installed in a fresh
+venv, the `tokstress` on `PATH` must be the native executable, `--version` must match the wheel's
+version, and a 5-second run against the mock server must succeed without errors.
 
 `pyproject.toml` drives the build with scikit-build-core, using the same `CMakeLists.txt` as every
 other build (Release; on Linux, libstdc++ and libgcc linked statically). vcpkg's dependencies are
@@ -21,13 +25,16 @@ version is read from there (`[tool.scikit-build.metadata.version]`), `tokstress 
 it, and a test checks that the two agree. To release, change it there, add the section to
 `CHANGELOG.md`, commit, and tag `vx.y.z`.
 
-## Building the macOS wheel
+## Building a wheel locally
+
+CI builds both wheels; to build the macOS one on a Mac (arm64):
 
 ```bash
 ./packaging/build-macos-wheel.sh
+./packaging/smoke-test-wheel.sh dist/tokstress-*-macosx_*.whl build/wheel/tools/mock_server/tokstress_mock_server
 ```
 
-It needs the Xcode command line tools, `uv` (`brew install uv`) and `VCPKG_ROOT`. It builds
+The build script needs the Xcode command line tools, `uv` (`brew install uv`) and `VCPKG_ROOT`. It builds
 `dist/tokstress-<version>-py3-none-macosx_11_0_arm64.whl`, checks with delocate that the executable
 needs no library outside macOS, then installs the wheel in a throwaway environment and runs
 `tokstress --version`. vcpkg's libraries are built for macOS 11.0 with the triplet in
@@ -35,50 +42,62 @@ needs no library outside macOS, then installs the wheel in a throwaway environme
 
 ## Publishing
 
-CI's `publish-testpypi` and `publish-pypi` jobs upload the Linux wheel with PyPI's trusted
-publishing: the job gets an OIDC token from GitLab (`id_tokens`), and twine exchanges it for a
-short-lived upload token. No password or API token is stored in GitLab. Both jobs are manual and
-run only after `wheel-test` passed; `publish-pypi` exists only in tag pipelines, `publish-testpypi`
-in tag and `main` pipelines (it skips files already uploaded, since a version can be uploaded only
-once).
+The `Release` workflow (`.github/workflows/release.yml`) runs on every `v*` tag:
 
-### One-time setup on PyPI
+1. `wheel-linux` + `wheel-test-linux`, `wheel-macos` (built and smoke-tested) and `dist-linux` (the
+   standalone binary). For a tag, `wheel-linux` also checks that the tag is `v` + the version in
+   `CMakeLists.txt`.
+2. `publish-testpypi` uploads both wheels to TestPyPI.
+3. `publish-pypi` uploads them to PyPI, once you approve it (the `pypi` environment's required
+   reviewer).
+4. `github-release` creates the GitHub Release with the version's `CHANGELOG.md` section, both wheels
+   and the Linux binary.
 
-Do this on both <https://pypi.org> and <https://test.pypi.org>; they are separate sites with
-separate accounts.
+Uploads use PyPI's trusted publishing: the job gets an OIDC token from GitHub (`id-token: write`)
+and exchanges it for a short-lived upload token, so no password or API token is stored anywhere.
+Started by hand (Actions > Release > Run workflow), the workflow is a rehearsal: it builds and tests
+everything and uploads to TestPyPI only (files already there are skipped, since a version can be
+uploaded only once).
 
-1. Create an account and enable two-factor authentication.
-2. The project does not exist yet, so add a *pending* publisher: account menu > **Publishing** >
-   **Add a new pending publisher** > **GitLab**, with:
+### One-time setup
 
-   | Field | PyPI | TestPyPI |
-   |---|---|---|
-   | PyPI project name | `tokstress` | `tokstress` |
-   | Namespace | `NikolausK` | `NikolausK` |
-   | Project name | `tokstress` | `tokstress` |
-   | Top-level pipeline file path | `.gitlab-ci.yml` | `.gitlab-ci.yml` |
-   | Environment name | `pypi` | `testpypi` |
+**PyPI** (<https://pypi.org>) and **TestPyPI** (<https://test.pypi.org>) are separate sites with
+separate accounts; both need two-factor authentication. Add a GitHub trusted publisher on each:
 
-   The environment must match the job's `environment:` exactly. A pending publisher does not
-   reserve the name: if someone else registers `tokstress` first, it is void. After the first
-   upload it becomes the project's normal publisher (project > **Manage** > **Publishing**).
-3. On GitLab, protect the release tags (**Settings > Repository > Protected tags**, e.g. `v*`, for
-   Maintainers), since any tag pipeline can run `publish-pypi`.
+- If the project does not exist there yet: account menu > **Publishing** > **Add a new pending
+  publisher** > **GitHub**.
+- If it exists (TestPyPI has `tokstress` from an earlier upload): the project > **Manage** >
+  **Publishing** > **GitHub**. Remove publishers that are no longer used, such as a GitLab one.
 
-Trusted publishing works only for GitLab.com, not for self-managed GitLab instances.
+| Field | PyPI | TestPyPI |
+|---|---|---|
+| PyPI project name (pending publisher only) | `tokstress` | `tokstress` |
+| Owner | `nickKyr` | `nickKyr` |
+| Repository name | `tokstress` | `tokstress` |
+| Workflow name | `release.yml` | `release.yml` |
+| Environment name | `pypi` | `testpypi` |
+
+The environment must match the job's `environment:` exactly. A pending publisher does not reserve
+the name: if someone else registers `tokstress` first, it is void.
+
+**GitHub** (repository **Settings**):
+
+1. **Environments** > **New environment** `pypi`: tick **Required reviewers** and add yourself, so
+   each PyPI upload waits for your approval; under **Deployment branches and tags** choose
+   **Selected branches and tags** and add the tag rule `v*`. Create `testpypi` too (no reviewer
+   needed).
+2. **Rules** > **Rulesets** > **New tag ruleset**: target tags matching `v*`, restrict creations,
+   updates and deletions, with yourself (Repository admin) in the bypass list. Only you can then
+   push a release tag.
+3. **Actions** > **General** > **Workflow permissions**: **Read repository contents** (the default);
+   the workflows ask for more only where they need it.
 
 ### A release
 
-1. Push the tag; the pipeline builds and tests the wheel.
-2. Run `publish-testpypi`, then check: `uvx --index-url https://test.pypi.org/simple/ tokstress --version`.
-3. Run `publish-pypi`.
-4. Upload the macOS wheel to the same release from your Mac. Trusted publishing works only from CI,
-   so this needs an API token scoped to the `tokstress` project (PyPI > **Account settings** > **API
-   tokens**), entered at twine's prompt (user `__token__`) or kept in the system keyring:
-
-   ```bash
-   ./packaging/build-macos-wheel.sh
-   uvx twine upload dist/tokstress-*-macosx_*.whl
-   ```
-
-   Until it is uploaded, `pip install tokstress` on a Mac finds no wheel for that version.
+1. Set the version in `CMakeLists.txt`, add its section to `CHANGELOG.md` (rename `[Unreleased]`),
+   commit and push.
+2. Tag and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+3. Watch Actions > Release. When it waits at `publish-pypi`, check TestPyPI if you like
+   (`uvx --index-url https://test.pypi.org/simple/ tokstress==X.Y.Z --version`), then **Review
+   deployments** > **Approve**.
+4. Check: `uvx --refresh tokstress --version` and <https://github.com/nickKyr/tokstress/releases>.

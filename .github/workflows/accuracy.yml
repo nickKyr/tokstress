@@ -1,0 +1,51 @@
+# The accuracy criterion (benchmark/README.md) in a Release build: TTFT/TPOT within 1 ms (p50) at 100
+# and 2,000 streams. Started by hand (Actions > Accuracy > Run workflow): it needs about 8 free
+# cores, and GitHub's standard runners for public repositories have 4, on which the run is
+# reported as invalid (the mock itself is late) rather than passed. To run it nightly on a larger
+# runner, add a `schedule:` trigger and change `runs-on`.
+name: Accuracy
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  accuracy:
+    runs-on: ubuntu-24.04
+    env:
+      TOKSTRESS_HEAVY_TESTS: "1"
+      TOKSTRESS_REQUIRE_VALID: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get install -y -qq ninja-build > /dev/null
+      - uses: ./.github/actions/setup-vcpkg
+        with:
+          cache-key: ubuntu-24.04-accuracy
+      - name: Build (Release, with tests and benchmarks)
+        run: |
+          cmake --preset dev -B build/accuracy -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/accuracy --target tokstress_tests tokstress_bench
+      # The report comes first, so that it is published even if the criterion is missed. Criterion
+      # loads only: ten rounds of the trend loads would use up the ephemeral ports (TIME_WAIT).
+      - name: Overhead report
+        run: |
+          ulimit -n 65536 || ulimit -n "$(ulimit -Hn)"   # 2,000 streams, both ends in one process
+          mkdir -p accuracy
+          ./build/accuracy/benchmark/tokstress_bench \
+            --benchmark_filter='E2eOverhead/100/|E2eOverheadPaced' --benchmark_repetitions=10 \
+            --benchmark_out_format=json --benchmark_out=accuracy/raw.json
+          python3 benchmark/analyze.py accuracy/raw.json --out accuracy
+          cat accuracy/overhead.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Accuracy tests
+        run: |
+          ulimit -n 65536 || ulimit -n "$(ulimit -Hn)"
+          ./build/accuracy/tests/tokstress_tests --gtest_filter='AccuracyIntegration.*' \
+            --gtest_output=xml:accuracy/junit.xml
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: accuracy
+          path: accuracy/
+          retention-days: 90

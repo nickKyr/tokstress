@@ -1,0 +1,30 @@
+# Renders the PlantUML diagrams to SVG (artifact `diagrams`) when they change.
+name: Docs
+
+on:
+  push:
+    branches: [main]
+    paths: &diagram-paths
+      - "docs/diagrams/**"
+      - ".github/workflows/docs.yml"
+  pull_request:
+    paths: *diagram-paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagrams:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get install -y -qq --no-install-recommends plantuml > /dev/null
+      - run: |
+          mkdir -p public/diagrams
+          plantuml -tsvg -o "$PWD/public/diagrams" docs/diagrams/*.puml
+      - uses: actions/upload-artifact@v7
+        with:
+          name: diagrams
+          path: public/diagrams/
+          retention-days: 30

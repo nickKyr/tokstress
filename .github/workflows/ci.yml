@@ -1,0 +1,101 @@
+# Build, test with coverage, and benchmarks. Runs when a push or pull request changes what the C++
+# build, tests or benchmarks use (documentation, figures and tools/*.py do not), and on every tag.
+# This is an allow-list on purpose: a build input missing here means a change goes untested.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]  # path filters do not apply to tags: a tag always runs everything
+    paths: &code-paths
+      - "src/**"
+      - "include/**"
+      - "tests/**"
+      - "benchmark/**"
+      - "tools/mock_server/**"
+      - "CMakeLists.txt"
+      - "CMakePresets.json"
+      - "vcpkg.json"
+      - ".clang-format"
+      - ".clang-tidy"
+      - ".github/workflows/ci.yml"
+      - ".github/actions/**"
+  pull_request:
+    paths: *code-paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Release build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get install -y -qq ninja-build > /dev/null
+      - uses: ./.github/actions/setup-vcpkg
+        with:
+          cache-key: ubuntu-24.04-release
+      - run: cmake --preset release
+      - run: cmake --build --preset release
+
+  test:
+    name: Tests + coverage
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get install -y -qq ninja-build gcovr > /dev/null
+      - uses: ./.github/actions/setup-vcpkg
+        with:
+          cache-key: ubuntu-24.04-coverage
+      - run: cmake --preset coverage
+      - run: cmake --build --preset coverage
+      - name: All tests, including the slow ones
+        run: ctest --preset coverage --output-junit junit.xml
+      - name: Coverage
+        if: ${{ !cancelled() }}
+        run: |
+          gcovr --root . --filter src/ --filter include/ --print-summary --xml coverage.xml \
+            build/coverage | tee coverage.txt
+          echo "### Coverage" >> "$GITHUB_STEP_SUMMARY"
+          sed 's/^/    /' coverage.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: test-reports
+          path: |
+            build/coverage/junit.xml
+            coverage.xml
+          retention-days: 30
+
+  benchmark:
+    name: Benchmarks
+    # On main and tags (and by hand); not on pull requests.
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get install -y -qq ninja-build > /dev/null
+      - uses: ./.github/actions/setup-vcpkg
+        with:
+          cache-key: ubuntu-24.04-bench
+      - run: cmake --preset bench
+      - run: cmake --build --preset bench
+      - name: Run
+        run: |
+          mkdir -p benchmark/results
+          ./build/bench/benchmark/tokstress_bench \
+            --benchmark_format=json --benchmark_out=benchmark/results/raw.json \
+            --benchmark_repetitions=3 --benchmark_report_aggregates_only=true
+          python3 benchmark/analyze.py benchmark/results/raw.json --out benchmark/results
+          cat benchmark/results/overhead.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: benchmark-results
+          path: benchmark/results/
+          retention-days: 30

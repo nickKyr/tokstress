@@ -10,18 +10,31 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Python wheels with the native executable only, installed as a script, so that `pip install
   tokstress`, `pipx install tokstress` and `uvx tokstress` run it from `PATH` with no Python shim:
-  `py3-none-manylinux_2_28_x86_64` from the CI job `wheel-linux` (built in the manylinux image,
-  checked with auditwheel, tested by `wheel-test`) and `py3-none-macosx_11_0_arm64` from
-  `packaging/build-macos-wheel.sh`. Manual CI jobs `publish-testpypi` and `publish-pypi` upload with
-  PyPI trusted publishing. See `packaging/README.md`.
+  `py3-none-manylinux_2_28_x86_64` (built in the manylinux image, checked with auditwheel) and
+  `py3-none-macosx_11_0_arm64`. Each is installed in a fresh venv and run against the mock server
+  before it is published. See `packaging/README.md`.
+- The `Release` workflow: on a `v*` tag it builds and tests both wheels and the Linux binary,
+  publishes the wheels to TestPyPI and, after approval, PyPI (trusted publishing, no stored token),
+  and creates a GitHub Release with the changelog section, the wheels and the Linux binary.
 
 ### Changed
 
 - The version is set only in `CMakeLists.txt`: `tokstress --version` and the wheel read it from
   there, and `vcpkg.json` no longer has one.
+- The project moved to GitHub (<https://github.com/nickKyr/tokstress>), and CI from GitLab CI to
+  GitHub Actions (`.github/workflows/`). The standalone Linux binary is attached to each GitHub
+  Release instead of being a CI artifact. The GitLab project is a mirror without CI.
+
+### Removed
+
+- The Docker image in the GitLab container registry; build it from the `Dockerfile` instead. The CI
+  image (`ci/Dockerfile`): the GitHub runners have the toolchain.
 
 ### Fixed
 
+- The `dist-linux` check that the binary does not link libstdc++, libgcc or OpenSSL dynamically
+  could not fail (a `!` command does not stop a shell with `set -e`).
+- `tools/mock_server/` was missing from the paths that start the build and test jobs.
 - `PoissonRateIntegration.HoldsTargetRateAgainstASlowServer` failed by chance in about 1 run in 6:
   since the seed became random per run, its Poisson arrival count varied, and the tolerance was
   1.4 sigma. Integration tests now run with a fixed seed (`test::kTestSeed`), and the rate check
