@@ -1,7 +1,7 @@
 # tokstress
 
 [![CI](https://github.com/nickKyr/tokstress/actions/workflows/ci.yml/badge.svg)](https://github.com/nickKyr/tokstress/actions/workflows/ci.yml)
-[![PyPI](https://img.shields.io/pypi/v/tokstress)](https://pypi.org/project/tokstress/)
+[![PyPI](https://img.shields.io/pypi/v/tokstress?style=flat)](https://pypi.org/project/tokstress/)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-blue)
 
 A high-performance **C++20 load tester for LLM inference servers**. Point it at any
