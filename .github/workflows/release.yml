@@ -76,7 +76,7 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.2
       - uses: ./.github/actions/setup-vcpkg
         with:
           cache-key: macos-15-arm64-wheel
