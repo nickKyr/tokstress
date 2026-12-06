@@ -77,6 +77,25 @@ How tokstress works, in plain English: [docs/how_it_works.md](docs/how_it_works.
 
 ## Quick start
 
+### Install
+
+```bash
+pip install tokstress              # or: pipx install tokstress
+uvx tokstress --help               # run without installing
+```
+
+The wheels hold only the native executable (Linux x86-64 with glibc 2.28+, macOS arm64 11.0+), so
+`tokstress` runs at full speed whatever Python is installed. Other ways:
+
+- **Linux binary**, no Python needed: download
+  [`tokstress-linux-x86_64`](https://gitlab.com/NikolausK/tokstress/-/jobs/artifacts/main/raw/dist/tokstress-linux-x86_64?job=dist-linux)
+  (see [Linux binary](#linux-binary)).
+- **Docker**: `docker run --rm registry.gitlab.com/nikolausk/tokstress:latest --help` (see
+  [Docker](#docker)).
+- **From source**: as below. How the wheels are built and published: [packaging/README.md](packaging/README.md).
+
+### Build from source
+
 ```bash
 ./scripts/bootstrap.sh          # local toolchain + git hooks, no sudo needed
 source .venv/bin/activate       # cmake, ninja, clang-format, gcovr, pre-commit
@@ -462,7 +481,8 @@ tools/mock_server/         OpenAI-compatible SSE mock (library + standalone CLI)
 tests/unit/                 GoogleTest unit tests (no network)
 tests/integration/            GoogleTest integration tests, against the embedded mock server
 benchmark/                      Google Benchmark micro-benchmarks + end-to-end self-overhead
-docs/                             problem statement, design, PlantUML diagrams
+docs/                             guides, example results, PlantUML diagrams
+packaging/                          Python wheels: macOS build script, vcpkg triplet, publishing
 scripts/                            bootstrap and helper scripts
 ```
 
@@ -475,22 +495,30 @@ an open merge request gets only the merge request pipeline).
 |---|---|---|---|
 | `.pre` | `ci-image` | builds and pushes the image the C++ jobs run in (`ci/Dockerfile`) | default branch, if `ci/Dockerfile` changed |
 | `lint` | `pre-commit` | formatting and lint checks, as in the commit hook | always |
-| `lint` | `hadolint` | checks both Dockerfiles (exceptions in `.hadolint.yaml`) | always |
-| `build` | `build` | Release build with GCC | always |
-| `test` | `test` | Debug build with coverage, all tests including the slow ones; JUnit and coverage reports | always |
-| `benchmark` | `benchmark` | benchmarks, `overhead.md` as an artifact | default branch and tags; manual on merge requests |
+| `lint` | `hadolint` | checks both Dockerfiles (exceptions in `.hadolint.yaml`) | if a Dockerfile changed; tags |
+| `build` | `build` | Release build with GCC | if code changed (`.code-paths`); tags |
+| `test` | `test` | Debug build with coverage, all tests including the slow ones; JUnit and coverage reports | if code changed; tags |
+| `benchmark` | `benchmark` | benchmarks, `overhead.md` as an artifact | default branch if code changed, and tags; manual on merge requests |
 | `benchmark` | `accuracy` | the 1 ms accuracy criterion at 100 and 2,000 streams | scheduled pipelines; otherwise manual |
-| `docs` | `docs` | renders the PlantUML diagrams to SVG | always |
-| `package` | `docker` | builds and pushes the tokstress image (`latest` on the default branch) | default branch and tags; manual on merge requests |
-| `package` | `dist-linux` | standalone Linux binary (Ubuntu 22.04, static libstdc++/libgcc, stripped) as the artifact `dist/tokstress-linux-x86_64` | default branch and tags |
+| `docs` | `docs` | renders the PlantUML diagrams to SVG | if a diagram changed; tags |
+| `package` | `docker` | builds and pushes the tokstress image (`latest` on the default branch) | default branch if code changed, and tags; manual on merge requests |
+| `package` | `dist-linux` | standalone Linux binary (Ubuntu 22.04, static libstdc++/libgcc, stripped) as the artifact `dist/tokstress-linux-x86_64` | default branch if code changed, and tags |
+| `package` | `wheel-linux` | the Python wheel `py3-none-manylinux_2_28_x86_64`, built in the manylinux image and checked with auditwheel | tags; manual on the default branch |
+| `package` | `wheel-test` | installs the wheel in a clean venv, checks `--version`, runs 5 s against the mock server | after `wheel-linux` |
+| `publish` | `publish-testpypi` | uploads the wheel to TestPyPI (trusted publishing) | manual, tags and default branch |
+| `publish` | `publish-pypi` | uploads the wheel to PyPI (trusted publishing) | manual, tags |
 
-Stages run in order; `test`, `accuracy`, `docs` and `dist-linux` do not wait for earlier ones. Setup:
+A push that changes only documentation, figures or `tools/` scripts runs just `pre-commit`. Stages
+run in order; `test`, `accuracy`, `docs`, `dist-linux` and `wheel-linux` do not wait for earlier
+ones. Setup:
 
 - The C++ jobs need the image named by `CI_IMAGE` in the project's registry. Bump its tag when you
   change `ci/Dockerfile`.
 - `ci-image` and `docker` need a runner that allows docker-in-docker (privileged).
 - For nightly accuracy checks, create a pipeline schedule on the default branch. `accuracy` needs about
   8 free cores; on a smaller runner it fails as invalid.
+- Publishing to PyPI needs a one-time trusted-publisher setup on PyPI and TestPyPI; see
+  [packaging/README.md](packaging/README.md#one-time-setup-on-pypi).
 
 ## How this was built
 

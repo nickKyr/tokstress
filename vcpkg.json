@@ -1,7 +1,6 @@
 {
   "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
   "name": "tokstress",
-  "version": "0.1.1",
   "description": "Load tester for LLM inference servers",
   "dependencies": [
     "asio",

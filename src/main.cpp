@@ -90,7 +90,7 @@ int main(int argc, char** argv) {
     }
 
     CLI::App app{"tokstress: a streaming load tester for OpenAI-compatible LLM inference servers"};
-    app.set_version_flag("--version", std::string("tokstress 0.1.1"));
+    app.set_version_flag("--version", std::string("tokstress ") + TOKSTRESS_VERSION);
 
     std::string config_path_dummy;  // documented in --help; actually consumed above
     app.add_option("--config", config_path_dummy, "YAML run configuration file");

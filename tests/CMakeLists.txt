@@ -48,7 +48,8 @@ target_link_libraries(
 target_compile_definitions(
   tokstress_tests
   PRIVATE TOKSTRESS_CLI_PATH="$<TARGET_FILE:tokstress_cli>"
-          TOKSTRESS_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+          TOKSTRESS_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
+          TOKSTRESS_EXPECTED_VERSION="${PROJECT_VERSION}")
 add_dependencies(tokstress_tests tokstress_cli)
 
 # Tests that take about 1.4 s or more. The pre-push hook skips them (ctest -LE

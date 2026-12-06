@@ -1,4 +1,4 @@
-# Pipeline: lint -> build -> test -> benchmark -> docs -> package
+# Pipeline: lint -> build -> test -> benchmark -> docs -> package -> publish
 # Badges in README.md read the pipeline status and the coverage value reported by the `test` job.
 variables:
   CI_IMAGE: $CI_REGISTRY_IMAGE/ci:2      # bump to ci:3 when you change ci/Dockerfile
@@ -18,7 +18,7 @@ ci-image:
     - docker build -t "$CI_IMAGE" ci/
     - docker push "$CI_IMAGE"
 
-stages: [lint, build, test, benchmark, docs, package]
+stages: [lint, build, test, benchmark, docs, package, publish]
 
 workflow:
   rules:
@@ -295,3 +295,120 @@ docker:
       if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ]; then
         docker tag "$IMAGE" "$CI_REGISTRY_IMAGE:latest" && docker push "$CI_REGISTRY_IMAGE:latest"
       fi
+
+# ------------------------------------------------------------------ package (Python wheels)
+# The executable as a binary wheel, py3-none-manylinux_2_28_x86_64 (pyproject.toml): pip installs it
+# as a script on PATH, with no Python code. Built in the manylinux image (glibc 2.28, its GCC
+# toolset), vcpkg's dependencies built there too and cached; auditwheel then checks that the wheel
+# needs nothing beyond the manylinux_2_28 policy. The macOS wheel is built locally:
+# packaging/build-macos-wheel.sh.
+.on-tag-or-manual-on-main:
+  rules:
+    - if: $CI_COMMIT_TAG
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
+      allow_failure: true
+
+wheel-linux:
+  stage: package
+  extends: .on-tag-or-manual-on-main
+  image: quay.io/pypa/manylinux_2_28_x86_64
+  needs: []
+  variables:
+    PYBIN: /opt/python/cp312-cp312/bin
+    VCPKG_ROOT: /opt/vcpkg
+    VCPKG_DEFAULT_BINARY_CACHE: $CI_PROJECT_DIR/.cache/vcpkg-archives-manylinux
+  retry:
+    max: 2
+    when:
+      - runner_system_failure
+      - stuck_pending_with_matching_runners   # these four replace stuck_or_timeout_failure
+      - stuck_pending_no_matching_runners
+      - no_updates_running
+      - no_updates_canceling
+  cache:
+    key:
+      files: [vcpkg.json]
+      prefix: vcpkg-manylinux
+    paths: [.cache/vcpkg-archives-manylinux]
+  before_script:
+    # OpenSSL's build needs these Perl modules; vcpkg needs zip/unzip.
+    - dnf install -y -q zip unzip perl-IPC-Cmd perl-FindBin perl-Time-Piece > /dev/null
+    - export PATH="$PYBIN:$PATH"
+    - python -m pip install --quiet "cmake>=3.25,<4" ninja build auditwheel
+    - git clone --quiet https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
+    - "$VCPKG_ROOT/bootstrap-vcpkg.sh -disableMetrics"
+    - mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+  script:
+    - python -m build --wheel --outdir wheelhouse .
+    - auditwheel show wheelhouse/*.whl
+    - auditwheel repair --plat manylinux_2_28_x86_64 --only-plat --wheel-dir dist wheelhouse/*.whl
+    - ls dist/tokstress-*-py3-none-manylinux_2_28_x86_64.whl   # fails unless the tag is exactly this
+    - mkdir -p test-tools && cp build/wheel/tools/mock_server/tokstress_mock_server test-tools/
+  artifacts:
+    name: tokstress-wheel-$CI_COMMIT_REF_SLUG
+    paths: [dist/*.whl, test-tools/]
+    expire_in: 90 days
+
+# Installs the wheel as a user would, in a clean Python image, and runs it for 5 s against the mock.
+wheel-test:
+  stage: package
+  image: python:3.12-slim
+  needs: [wheel-linux]
+  rules:
+    - if: $CI_COMMIT_TAG
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH   # waits for the manual wheel-linux
+  script:
+    - python -m venv /tmp/venv
+    - /tmp/venv/bin/pip install --quiet dist/*.whl
+    - head -c 4 /tmp/venv/bin/tokstress | grep -q ELF   # the executable itself, not a Python shim
+    - version=$(basename dist/tokstress-*.whl | cut -d- -f2)
+    - /tmp/venv/bin/tokstress --version
+    - test "$(/tmp/venv/bin/tokstress --version)" = "tokstress $version"
+    - ./test-tools/tokstress_mock_server --port 18080 --ttft-ms 20 --itl-ms 5 > mock.log 2>&1 &
+    - for i in $(seq 50); do grep -q "listening on" mock.log && break; sleep 0.1; done
+    - >-
+      /tmp/venv/bin/tokstress --url http://127.0.0.1:18080/v1 --model mock --concurrency 4
+      --duration 5s --warmup 0s --no-progress --output-dir run
+    - >-
+      python -c "import json; s = json.load(open('run/summary.json'));
+      assert s['total_requests'] > 0 and s['error_rate'] == 0, s"
+
+# ------------------------------------------------------------------ publish (PyPI)
+# Trusted publishing: GitLab's OIDC token (id_tokens) is exchanged by twine for a short-lived PyPI
+# token; no password or API token is stored. Set up on PyPI and TestPyPI as in packaging/README.md,
+# with these job environments. Manual, and only after wheel-test passed.
+.publish:
+  stage: publish
+  image: python:3.12-slim
+  needs: [wheel-linux, wheel-test]
+  before_script:
+    - python -m pip install --quiet --upgrade twine
+    - twine --version
+    - twine check --strict dist/*.whl
+
+publish-testpypi:
+  extends: .publish
+  rules:
+    - if: $CI_COMMIT_TAG || $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
+      allow_failure: true
+  environment: testpypi
+  id_tokens:
+    TESTPYPI_ID_TOKEN:
+      aud: testpypi
+  script:
+    - twine upload --repository testpypi --skip-existing dist/*.whl
+
+publish-pypi:
+  extends: .publish
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: manual
+      allow_failure: true
+  environment: pypi
+  id_tokens:
+    PYPI_ID_TOKEN:
+      aud: pypi
+  script:
+    - twine upload dist/*.whl

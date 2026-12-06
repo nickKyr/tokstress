@@ -1,5 +1,20 @@
 cmake_minimum_required(VERSION 3.25)
 
+# Wheel builds (scikit-build-core, see pyproject.toml) run CMake without a
+# preset: take vcpkg's toolchain from VCPKG_ROOT as the presets do, and offer
+# the wheel triplets in packaging/.
+if(SKBUILD)
+  if(NOT DEFINED CMAKE_TOOLCHAIN_FILE AND DEFINED ENV{VCPKG_ROOT})
+    set(CMAKE_TOOLCHAIN_FILE
+        "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake"
+        CACHE FILEPATH "vcpkg toolchain")
+  endif()
+  list(APPEND VCPKG_OVERLAY_TRIPLETS
+       "${CMAKE_CURRENT_SOURCE_DIR}/packaging/vcpkg-triplets")
+endif()
+
+# The one place for the version: pyproject.toml reads it from here, and
+# `tokstress --version` prints it.
 project(
   tokstress
   VERSION 0.1.1
@@ -102,8 +117,17 @@ add_executable(tokstress_cli src/main.cpp)
 set_target_properties(tokstress_cli PROPERTIES OUTPUT_NAME tokstress)
 target_link_libraries(tokstress_cli PRIVATE tokstress CLI11::CLI11
                                             project_warnings)
+target_compile_definitions(tokstress_cli
+                           PRIVATE TOKSTRESS_VERSION="${PROJECT_VERSION}")
 
-install(TARGETS tokstress_cli RUNTIME DESTINATION bin)
+if(SKBUILD)
+  # The wheel holds only the executable, as a script, so that pip puts it on
+  # PATH.
+  install(TARGETS tokstress_cli RUNTIME DESTINATION "${SKBUILD_SCRIPTS_DIR}"
+                                        COMPONENT cli)
+else()
+  install(TARGETS tokstress_cli RUNTIME DESTINATION bin COMPONENT cli)
+endif()
 
 # ---------------------------------------------------------------- mock server
 # (tests/benchmarks)

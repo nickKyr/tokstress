@@ -42,9 +42,14 @@ TEST(CliSubprocess, HelpExitsZero) {
     std::filesystem::remove(log);
 }
 
-TEST(CliSubprocess, VersionExitsZero) {
+TEST(CliSubprocess, VersionPrintsTheProjectVersion) {
     const std::string log = temp_log_path();
     EXPECT_EQ(run_cli("--version", log), 0);
+    std::ifstream file(log);
+    std::string first_line;
+    std::getline(file, first_line);
+    // project(VERSION) in CMakeLists.txt, which the wheel's version is read from too.
+    EXPECT_EQ(first_line, std::string("tokstress ") + TOKSTRESS_EXPECTED_VERSION);
     std::filesystem::remove(log);
 }
 

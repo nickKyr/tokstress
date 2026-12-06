@@ -1,0 +1,71 @@
+# Binary wheels of the tokstress executable (like ruff or cmake): the wheel installs the executable
+# itself as a script, so `pip install tokstress` puts `tokstress` on PATH with no Python shim and no
+# Python API. Built by scikit-build-core from the CMake build; see packaging/README.md.
+[build-system]
+requires = ["scikit-build-core>=0.11"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "tokstress"
+dynamic = ["version"]
+description = "Streaming load tester for OpenAI-compatible LLM inference servers: TTFT, TPOT, ITL and goodput"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.8"
+authors = [{ name = "Nikos Kyriazis" }]
+keywords = ["llm", "load-testing", "benchmark", "inference", "openai", "vllm", "llama.cpp", "ttft"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Science/Research",
+  "Intended Audience :: System Administrators",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: C++",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+  "Topic :: Software Development :: Testing :: Traffic Generation",
+  "Topic :: System :: Benchmark",
+]
+
+[project.urls]
+Homepage = "https://gitlab.com/NikolausK/tokstress"
+Documentation = "https://gitlab.com/NikolausK/tokstress/-/blob/main/README.md"
+Source = "https://gitlab.com/NikolausK/tokstress"
+Issues = "https://gitlab.com/NikolausK/tokstress/-/issues"
+Changelog = "https://gitlab.com/NikolausK/tokstress/-/blob/main/CHANGELOG.md"
+
+[tool.scikit-build]
+minimum-version = "build-system.requires"
+build-dir = "build/wheel"
+cmake.version = ">=3.25"
+cmake.build-type = "Release"
+# The mock server is built too, for the wheel smoke test in CI; only the `cli` component is installed.
+build.targets = ["tokstress_cli", "tokstress_mock_server"]
+install.components = ["cli"]
+install.strip = true
+wheel.packages = []
+wheel.py-api = "py3"  # py3-none-<platform>: one wheel per platform, whatever the Python version
+
+[tool.scikit-build.cmake.define]
+# Warnings fail the build and test jobs; a new compiler's warning should not block a release.
+WARNINGS_AS_ERRORS = "OFF"
+
+# The version comes from project(... VERSION x.y.z) in CMakeLists.txt, which also feeds
+# `tokstress --version`.
+[tool.scikit-build.metadata.version]
+provider = "scikit_build_core.metadata.regex"
+input = "CMakeLists.txt"
+regex = 'project\([^)]*VERSION\s+(?P<value>[0-9]+\.[0-9]+\.[0-9]+)'
+
+# Linux: libstdc++ and libgcc linked in, so the wheel needs only glibc (manylinux_2_28).
+[[tool.scikit-build.overrides]]
+if.platform-system = "linux"
+cmake.define.CMAKE_EXE_LINKER_FLAGS = "-static-libstdc++ -static-libgcc"
+
+# macOS arm64: vcpkg's libraries built for the wheel's minimum macOS, not the build machine's.
+[[tool.scikit-build.overrides]]
+if.platform-system = "darwin"
+if.platform-machine = "arm64"
+cmake.define.VCPKG_TARGET_TRIPLET = "arm64-osx-wheel"

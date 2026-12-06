@@ -4,6 +4,20 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Python wheels with the native executable only, installed as a script, so that `pip install
+  tokstress`, `pipx install tokstress` and `uvx tokstress` run it from `PATH` with no Python shim:
+  `py3-none-manylinux_2_28_x86_64` from the CI job `wheel-linux` (built in the manylinux image,
+  checked with auditwheel, tested by `wheel-test`) and `py3-none-macosx_11_0_arm64` from
+  `packaging/build-macos-wheel.sh`. Manual CI jobs `publish-testpypi` and `publish-pypi` upload with
+  PyPI trusted publishing. See `packaging/README.md`.
+
+### Changed
+
+- The version is set only in `CMakeLists.txt`: `tokstress --version` and the wheel read it from
+  there, and `vcpkg.json` no longer has one.
+
 ## [0.1.1] - 2026-12-06
 
 ### Added
