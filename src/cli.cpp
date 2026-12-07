@@ -22,8 +22,8 @@ public:
     explicit ConfigFile(const CLI::App& app) : app_(app) {}
 
     std::vector<CLI::ConfigItem> from_config(std::istream& input) const override {
-        auto items = CLI::ConfigTOML::from_config(input);
-        for (const auto& item : items) {
+        auto parsed = CLI::ConfigTOML::from_config(input);
+        for (const auto& item : parsed) {
             if (!item.parents.empty()) {
                 throw CLI::ConfigError("config file: tables such as [" + item.parents.front() +
                                        "] are not supported; the keys are the flag names, e.g. "
@@ -43,7 +43,7 @@ public:
                                             : ""));
             }
         }
-        return items;
+        return parsed;
     }
 
 private:
