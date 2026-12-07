@@ -4,6 +4,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- The README's links to other files of the repository are absolute GitHub URLs, so that they also
+  work on the PyPI page, which resolves relative links against pypi.org.
+
+### Removed
+
+- `docs/how_it_works.md`, the plain-English walkthrough, and the README's link to it.
+
 ## [0.2.0] - 2026-12-07
 
 ### Added

@@ -56,7 +56,7 @@ consistency checks on real servers:
 | Little's law (completed req/s × mean latency ≈ requests in flight) | within ~7% in every closed-loop run |
 
 The mock-server numbers come from a Release build on macOS (method and caveats in
-[benchmark/results/overhead.md](benchmark/results/overhead.md)); the real-server numbers come from
+[benchmark/results/overhead.md](https://github.com/nickKyr/tokstress/blob/main/benchmark/results/overhead.md)); the real-server numbers come from
 the example reports below.
 
 ## Example results
@@ -70,10 +70,8 @@ lockstep, and Poisson arrivals that behave like independent users.
 with tokstress; your hardware and model will give different ones.*
 
 The full report, with setup, more charts and commands to reproduce:
-[vLLM on a free Kaggle T4](docs/examples/vllm-kaggle-t4-2026-12-05.md): capacity sweep (1–128
+[vLLM on a free Kaggle T4](https://github.com/nickKyr/tokstress/blob/main/docs/examples/vllm-kaggle-t4-2026-12-05.md): capacity sweep (1–128
 users), closed vs open loop, the overload point, block-granular prefix caching.
-
-How tokstress works, in plain English: [docs/how_it_works.md](docs/how_it_works.md).
 
 ## Quick start
 
@@ -93,7 +91,7 @@ The wheels hold only the native executable (Linux x86-64 with glibc 2.28+, macOS
   from the latest [release](https://github.com/nickKyr/tokstress/releases) (see
   [Standalone binaries](#standalone-binaries)).
 - **Docker**: build the image yourself (see [Docker](#docker)).
-- **From source**: as below. How the wheels are built and published: [packaging/README.md](packaging/README.md).
+- **From source**: as below. How the wheels are built and published: [packaging/README.md](https://github.com/nickKyr/tokstress/blob/main/packaging/README.md).
 
 ### Build from source
 
@@ -581,7 +579,7 @@ Four benchmark families, all following the n/threads convention below:
 - `BM_E2eOverhead` / `BM_E2eOverheadPaced` - the number the accuracy criteria depend on: client-added TTFT vs. the
   in-process mock's configured TTFT, at increasing concurrency, next to the mock's own send delay
   (if that exceeds 0.2 ms p50, the run says nothing about the client). Slow (runs a real `Engine::run()`
-  per data point); see [benchmark/results/overhead.md](benchmark/results/overhead.md) for the
+  per data point); see [benchmark/results/overhead.md](https://github.com/nickKyr/tokstress/blob/main/benchmark/results/overhead.md) for the
   latest numbers.
 
 CI runs the same steps (see [CI pipeline](#ci-pipeline)) and keeps the results as job artifacts. The
@@ -599,10 +597,10 @@ The acceptance criteria require a documented manual run against a real vLLM or l
 
 tokstress speaks plain OpenAI Chat Completions streaming (SSE, `stream_options.include_usage`,
 `data: [DONE]`) with no server-specific code path, so this should work unmodified against any
-compliant server. [docs/load_llamacpp_server.md](docs/load_llamacpp_server.md) shows how to start a
-small local llama.cpp server, and [docs/real_llamacpp_tests.md](docs/real_llamacpp_tests.md) is the
+compliant server. [docs/load_llamacpp_server.md](https://github.com/nickKyr/tokstress/blob/main/docs/load_llamacpp_server.md) shows how to start a
+small local llama.cpp server, and [docs/real_llamacpp_tests.md](https://github.com/nickKyr/tokstress/blob/main/docs/real_llamacpp_tests.md) is the
 manual test plan with expected results. Results of a GPU benchmark run are in
-[vLLM on a Kaggle T4](docs/examples/vllm-kaggle-t4-2026-12-05.md).
+[vLLM on a Kaggle T4](https://github.com/nickKyr/tokstress/blob/main/docs/examples/vllm-kaggle-t4-2026-12-05.md).
 
 ## Docker
 
@@ -628,7 +626,7 @@ scripts/                            bootstrap and helper scripts
 
 ## CI pipeline
 
-GitHub Actions, in [.github/workflows/](.github/workflows/). Pushes to `main`, pull requests and
+GitHub Actions, in [.github/workflows/](https://github.com/nickKyr/tokstress/tree/main/.github/workflows/). Pushes to `main`, pull requests and
 `v*` tags start them; GitHub's runners are free for public repositories.
 
 | Workflow | Job | What it does | When |
@@ -655,7 +653,7 @@ A push that changes only documentation, figures or `tools/` scripts runs just `L
 - `accuracy` needs about 8 free cores; on GitHub's 4-core standard runners it reports the run as
   invalid. Run it on a larger runner for a meaningful result.
 - Publishing needs a one-time setup on PyPI, TestPyPI and GitHub; see
-  [packaging/README.md](packaging/README.md#one-time-setup).
+  [packaging/README.md](https://github.com/nickKyr/tokstress/blob/main/packaging/README.md#one-time-setup).
 
 ## How this was built
 
