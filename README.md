@@ -14,7 +14,7 @@ worker thread drives thousands of concurrent streams from a single machine while
 a millisecond to the latencies it reports. It ships as one standalone binary, with no Python or
 other runtime to install.
 
-**Contents:** [Why tokstress](#why-tokstress) · [How accurate is it?](#how-accurate-is-it) · [Example results](#example-results) · [Quick start](#quick-start) · [Linux binary](#linux-binary) · [Example output](#example-output) · [CLI reference](#cli-reference) · [How to read the metrics](#how-to-read-the-metrics) · [Load modes](#load-modes) · [more…](#benchmarks)
+**Contents:** [Why tokstress](#why-tokstress) · [How accurate is it?](#how-accurate-is-it) · [Example results](#example-results) · [Quick start](#quick-start) · [Standalone binaries](#standalone-binaries) · [Example output](#example-output) · [CLI reference](#cli-reference) · [How to read the metrics](#how-to-read-the-metrics) · [Load modes](#load-modes) · [more…](#benchmarks)
 
 ## Why tokstress
 
@@ -87,9 +87,11 @@ uvx tokstress --help               # run without installing
 The wheels hold only the native executable (Linux x86-64 with glibc 2.28+, macOS arm64 11.0+), so
 `tokstress` runs at full speed whatever Python is installed. Other ways:
 
-- **Linux binary**, no Python needed: download
+- **Standalone binary**, no Python needed: download
   [`tokstress-linux-x86_64`](https://github.com/nickKyr/tokstress/releases/latest/download/tokstress-linux-x86_64)
-  from the latest [release](https://github.com/nickKyr/tokstress/releases) (see [Linux binary](#linux-binary)).
+  or [`tokstress-macos-arm64`](https://github.com/nickKyr/tokstress/releases/latest/download/tokstress-macos-arm64)
+  from the latest [release](https://github.com/nickKyr/tokstress/releases) (see
+  [Standalone binaries](#standalone-binaries)).
 - **Docker**: build the image yourself (see [Docker](#docker)).
 - **From source**: as below. How the wheels are built and published: [packaging/README.md](packaging/README.md).
 
@@ -117,13 +119,17 @@ export TOKSTRESS_API_KEY=sk-...            # or OPENAI_API_KEY
     --concurrency 64 --duration 60s --slo-ttft 500ms --slo-tpot 50ms
 ```
 
-## Linux binary
+## Standalone binaries
 
-Every [release](https://github.com/nickKyr/tokstress/releases) has a standalone x86-64 Linux
-binary, `tokstress-linux-x86_64`: the executable of the Linux wheel, built in the manylinux_2_28
-image with libstdc++, libgcc and OpenSSL linked statically. It needs only glibc 2.28 or newer, e.g.
-RHEL/Rocky/AlmaLinux 8+, Debian 10+, Ubuntu 20.04+, and is tested on AlmaLinux 8 before each
-release. `tokstress-linux-x86_64.sha256` next to it is its checksum.
+Every [release](https://github.com/nickKyr/tokstress/releases) has the wheels' executables as
+standalone binaries, each with its SHA-256 next to it (`<name>.sha256`). They are the same programs
+`pip install tokstress` installs, and are run against the mock server before each release.
+
+### Linux
+
+`tokstress-linux-x86_64`: the executable of the Linux wheel, built in the manylinux_2_28 image with
+libstdc++, libgcc and OpenSSL linked statically. It needs only glibc 2.28 or newer, e.g.
+RHEL/Rocky/AlmaLinux 8+, Debian 10+, Ubuntu 20.04+, and is tested on AlmaLinux 8.
 
 ```bash
 curl -LO https://github.com/nickKyr/tokstress/releases/latest/download/tokstress-linux-x86_64
@@ -131,6 +137,31 @@ curl -LO https://github.com/nickKyr/tokstress/releases/latest/download/tokstress
 sha256sum -c tokstress-linux-x86_64.sha256
 chmod +x tokstress-linux-x86_64
 ./tokstress-linux-x86_64 --help
+```
+
+### macOS
+
+On macOS, prefer `pipx install tokstress` or `uvx tokstress` (see [Install](#install)): no download
+to unblock, and updates with the package manager. The alternative is `tokstress-macos-arm64`, the
+executable of the macOS wheel, for Apple silicon with macOS 11.0 (Big Sur) or newer, the wheel's
+`macosx_11_0_arm64` tag. vcpkg's libraries are linked statically, so it needs only macOS's own
+libSystem and libc++.
+
+The binary is not signed or notarized, so macOS blocks it if it was downloaded by a browser, which
+marks the file as quarantined. `curl` does not set that flag, so download it with `curl`:
+
+```bash
+curl -LO https://github.com/nickKyr/tokstress/releases/latest/download/tokstress-macos-arm64
+curl -LO https://github.com/nickKyr/tokstress/releases/latest/download/tokstress-macos-arm64.sha256
+shasum -a 256 -c tokstress-macos-arm64.sha256
+chmod +x tokstress-macos-arm64
+./tokstress-macos-arm64 --help
+```
+
+If you downloaded it with a browser, remove the quarantine flag first:
+
+```bash
+xattr -d com.apple.quarantine tokstress-macos-arm64
 ```
 
 ## Example output
@@ -612,10 +643,11 @@ GitHub Actions, in [.github/workflows/](.github/workflows/). Pushes to `main`, p
 | `Accuracy` | `accuracy` | the 1 ms accuracy criterion at 100 and 2,000 streams | by hand (Actions > Accuracy > Run workflow) |
 | `Release` | `wheel-linux`, `wheel-test-linux` | the wheel `py3-none-manylinux_2_28_x86_64` (manylinux image, auditwheel), then installed in a clean venv and run against the mock server | `v*` tags; by hand as a rehearsal |
 | `Release` | `wheel-macos` | the wheel `py3-none-macosx_11_0_arm64` on GitHub's arm64 macOS runner, tested the same way | same |
+| `Release` | `binary-test-macos` | the standalone macOS binary, extracted from the macOS wheel in `wheel-macos` (checked: no bundled libraries, only libSystem and libc++ linked), run on a fresh macOS runner against the mock server | same |
 | `Release` | `binary-test-linux` | the standalone Linux binary, extracted from the Linux wheel in `wheel-linux` (checked: no bundled libraries, glibc the only shared dependency), run on AlmaLinux 8 (glibc 2.28) against the mock server | same |
 | `Release` | `publish-testpypi` | uploads the wheels to TestPyPI (trusted publishing) | same |
 | `Release` | `publish-pypi` | uploads the wheels to PyPI (trusted publishing), after approval | `v*` tags |
-| `Release` | `github-release` | the GitHub Release: changelog section, wheels and Linux binary | `v*` tags |
+| `Release` | `github-release` | the GitHub Release: changelog section, wheels, and the Linux and macOS binaries with their SHA-256 | `v*` tags |
 
 A push that changes only documentation, figures or `tools/` scripts runs just `Lint`. Setup:
 

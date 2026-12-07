@@ -44,15 +44,17 @@ needs no library outside macOS, then installs the wheel in a throwaway environme
 
 The `Release` workflow (`.github/workflows/release.yml`) runs on every `v*` tag:
 
-1. `wheel-linux` + `wheel-test-linux`, `wheel-macos` (built and smoke-tested). `wheel-linux` also
-   extracts the standalone binary `tokstress-linux-x86_64` from the repaired wheel (with its
-   SHA-256), and `binary-test-linux` runs it on AlmaLinux 8, glibc 2.28. For a tag, `wheel-linux`
-   also checks that the tag is `v` + the version in `CMakeLists.txt`.
+1. `wheel-linux` + `wheel-test-linux`, `wheel-macos` (built and smoke-tested). Each also extracts
+   its wheel's executable as a standalone binary with its SHA-256 (`extract-binary.sh`:
+   `tokstress-linux-x86_64`, `tokstress-macos-arm64`), and `binary-test-linux` (AlmaLinux 8, glibc
+   2.28) and `binary-test-macos` run them against the mock server (`smoke-test-binary.sh`). For a
+   tag, `wheel-linux` also checks that the tag is `v` + the version in `CMakeLists.txt`.
 2. `publish-testpypi` uploads both wheels to TestPyPI.
 3. `publish-pypi` uploads them to PyPI, once you approve it (the `pypi` environment's required
    reviewer).
-4. `github-release` creates the GitHub Release with the version's `CHANGELOG.md` section, both wheels
-   and the Linux binary.
+4. `github-release` creates the GitHub Release with the version's `CHANGELOG.md` section, both wheels,
+   and both standalone binaries with their `.sha256` files. It runs only after both binary tests
+   passed, as does `publish-pypi`.
 
 Uploads use PyPI's trusted publishing: the job gets an OIDC token from GitHub (`id-token: write`)
 and exchanges it for a short-lived upload token, so no password or API token is stored anywhere.

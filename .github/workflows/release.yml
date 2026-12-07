@@ -1,5 +1,5 @@
-# Release: on a `v*` tag, build and test the wheels and the standalone Linux binary (the Linux
-# wheel's executable), publish the wheels to TestPyPI and then PyPI (trusted publishing: no stored
+# Release: on a `v*` tag, build and test the wheels and the standalone Linux and macOS binaries
+# (the wheels' executables), publish the wheels to TestPyPI and then PyPI (trusted publishing: no stored
 # token), and create the GitHub Release with the changelog section and all files. Started by hand on a branch (Actions > Release >
 # Run workflow), it builds and tests everything and uploads to TestPyPI only: a rehearsal.
 # Setup on PyPI and GitHub: packaging/README.md.
@@ -50,39 +50,7 @@ jobs:
           name: wheel-linux
           path: dist/*.whl
       - name: Extract the standalone binary from the wheel
-        run: |
-          set -o pipefail
-          shopt -s nullglob
-          wheels=(dist/*.whl)
-          if [[ ${#wheels[@]} -ne 1 ]]; then
-            echo "expected exactly one wheel in dist/, found ${#wheels[@]}: ${wheels[*]}" >&2
-            exit 1
-          fi
-          wheel=${wheels[0]}
-          members=$(unzip -Z1 "$wheel")
-          # auditwheel bundles the shared libraries a wheel needs in <name>.libs/; the binary on
-          # its own could not find them.
-          if grep -E '^[^/]+\.libs/' <<< "$members"; then
-            echo "$wheel bundles the shared libraries above: the lone binary would not run" >&2
-            exit 1
-          fi
-          binary=$(grep -E '^[^/]+\.data/scripts/tokstress$' <<< "$members" || true)
-          count=$(grep -c . <<< "$binary" || true)
-          if [[ $count -ne 1 ]]; then
-            echo "expected exactly one *.data/scripts/tokstress in $wheel, found $count" >&2
-            exit 1
-          fi
-          mkdir -p release
-          unzip -p "$wheel" "$binary" > release/tokstress-linux-x86_64
-          chmod +x release/tokstress-linux-x86_64
-          ldd release/tokstress-linux-x86_64     # glibc only: no libstdc++, libgcc_s or OpenSSL
-          if ldd release/tokstress-linux-x86_64 | grep -E 'libstdc\+\+|libgcc_s|libssl|libcrypto'; then
-            echo "links a library that should be static" >&2
-            exit 1
-          fi
-          ./release/tokstress-linux-x86_64 --version
-          (cd release && sha256sum tokstress-linux-x86_64 > tokstress-linux-x86_64.sha256)
-          cat release/tokstress-linux-x86_64.sha256
+        run: packaging/extract-binary.sh release/tokstress-linux-x86_64 dist/*.whl
       - uses: actions/upload-artifact@v7
         with:
           name: binary-linux
@@ -111,6 +79,8 @@ jobs:
       - run: packaging/smoke-test-wheel.sh dist/tokstress-*.whl test-tools/tokstress_mock_server
 
   # py3-none-macosx_11_0_arm64 on GitHub's arm64 macOS runner, with the same script as locally.
+  # Its executable (vcpkg's libraries static; only libSystem and libc++ linked) is also the
+  # standalone macOS binary.
   wheel-macos:
     runs-on: macos-15
     steps:
@@ -127,6 +97,18 @@ jobs:
         with:
           name: wheel-macos
           path: dist/*.whl
+      - name: Extract the standalone binary from the wheel
+        run: >-
+          packaging/extract-binary.sh release/tokstress-macos-arm64
+          dist/tokstress-*-macosx_*_arm64.whl
+      - uses: actions/upload-artifact@v7
+        with:
+          name: binary-macos
+          path: release/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mock-server-macos
+          path: build/wheel/tools/mock_server/tokstress_mock_server
 
   # The standalone binary on the oldest glibc it is built for (2.28, AlmaLinux 8): --version and a
   # 5-second run against the mock server, without Python or anything else installed.
@@ -135,6 +117,9 @@ jobs:
     runs-on: ubuntu-24.04
     container: almalinux:8
     steps:
+      # Without git, checkout downloads a tarball: tar is not in every minimal image.
+      - run: command -v tar > /dev/null || dnf install -y -q tar > /dev/null
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           name: binary-linux
@@ -148,21 +133,29 @@ jobs:
           (cd release && sha256sum -c tokstress-linux-x86_64.sha256)
           chmod +x release/tokstress-linux-x86_64 test-tools/tokstress_mock_server  # artifacts lose the mode
           ldd --version | head -n 1
-          ./release/tokstress-linux-x86_64 --version
+          packaging/smoke-test-binary.sh release/tokstress-linux-x86_64 test-tools/tokstress_mock_server
 
-          ./test-tools/tokstress_mock_server --port 18080 --ttft-ms 20 --itl-ms 5 > mock.log 2>&1 &
-          mock_pid=$!
-          for _ in $(seq 50); do
-            grep -q "listening on" mock.log && break
-            sleep 0.1
-          done
-          ./release/tokstress-linux-x86_64 --url http://127.0.0.1:18080/v1 --model mock \
-            --concurrency 4 --duration 5s --warmup 0s --no-progress --output-dir run
-          kill "$mock_pid"
-
-          # No Python here: check the summary's fields as written ("error_count": 0,).
-          grep -E '"total_requests": [1-9][0-9]*,' run/summary.json
-          grep -E '"error_count": 0,' run/summary.json
+  # The standalone macOS binary as downloaded from the release, on a fresh macOS runner: checksum,
+  # --version and a 5-second run against the mock server.
+  binary-test-macos:
+    needs: wheel-macos
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: binary-macos
+          path: release
+      - uses: actions/download-artifact@v8
+        with:
+          name: mock-server-macos
+          path: test-tools
+      - name: Run on macOS
+        run: |
+          (cd release && shasum -a 256 -c tokstress-macos-arm64.sha256)
+          chmod +x release/tokstress-macos-arm64 test-tools/tokstress_mock_server  # artifacts lose the mode
+          sw_vers
+          packaging/smoke-test-binary.sh release/tokstress-macos-arm64 test-tools/tokstress_mock_server
 
   publish-testpypi:
     needs: [wheel-test-linux, wheel-macos]
@@ -186,7 +179,7 @@ jobs:
   # Only for tags. Give the `pypi` environment a required reviewer to approve each upload.
   publish-pypi:
     if: github.ref_type == 'tag'
-    needs: [publish-testpypi, binary-test-linux]
+    needs: [publish-testpypi, binary-test-linux, binary-test-macos]
     runs-on: ubuntu-24.04
     environment:
       name: pypi
@@ -203,7 +196,7 @@ jobs:
 
   github-release:
     if: github.ref_type == 'tag'
-    needs: [publish-pypi, binary-test-linux]
+    needs: [publish-pypi, binary-test-linux, binary-test-macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write   # create the release
@@ -216,8 +209,9 @@ jobs:
           merge-multiple: true
       - uses: actions/download-artifact@v8
         with:
-          name: binary-linux
+          pattern: binary-*
           path: dist
+          merge-multiple: true
       - name: Create the release from the changelog section
         env:
           GH_TOKEN: ${{ github.token }}

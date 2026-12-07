@@ -14,7 +14,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `--progress` and `--prewarm` flags, the settings behind `--no-progress` and `--no-prewarm`: a
   config file says `progress = false` and `prewarm = false`.
 - CI: a `clang-tidy` job, report only for now: findings by check in the run's summary.
-- `tokstress-linux-x86_64.sha256`, the release binary's checksum, next to it in each release.
+- `tokstress-macos-arm64`, a standalone binary for Apple silicon with macOS 11.0 or newer, in each
+  GitHub release: the macOS wheel's executable, which links only libSystem and libc++, tested on a
+  fresh macOS runner against the mock server before the release. It is not signed: download it with
+  `curl`, or remove the quarantine flag of a browser download (see "Standalone binaries" in the
+  README). `pipx install tokstress` or `uvx tokstress` remain the recommended way on macOS.
+- `.sha256` checksum files next to both release binaries.
 
 ### Changed
 
