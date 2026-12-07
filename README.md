@@ -157,6 +157,7 @@ Plus, in `--output-dir` (default `results/`):
 | `summary.json` | the same numbers as the stdout table, as JSON; `schema_version` (currently 5) changes whenever the layout does. `successful_requests_per_s` counts successful requests, `attempted_requests_per_s` all measured ones, `timed_out` those that hit a time limit, `seed` the seed the run used (`seed_random` if it was drawn), `prompts_seen_before` whether the cache warning below was printed, `extra_body` the `--extra-body` object (`null` without) |
 | `raw.jsonl` | one JSON object per request (including warm-up/truncated ones, flagged - not omitted), with `max_output_tokens`, `finish_reason`, `retries`, `prompt_hash` (16 hex digits, the same for the same messages, in any run) and, if reported, `cached_prompt_tokens` |
 | `report.csv` | the same per-request data as `raw.jsonl`, for spreadsheets |
+| `config.toml` | the run's settings as a config file, with the seed it used and never the API key: `tokstress --config results/config.toml` repeats the run (see [Config files](#config-files)) |
 
 ## CLI reference
 
@@ -172,7 +173,10 @@ connection:
                                stream, stream_options or max_tokens
   --dump-stream DIR            write each response's raw bytes to DIR/<seq>.http (see
                                "Diagnosing a server")
-  --config PATH               YAML config file; CLI flags override it (see below)
+  --config FILE               TOML file of settings, keys named as the flags; flags given on the
+                                 command line win over it (see "Config files")
+  --write-config FILE         write the settings (flags, --config file, defaults) to FILE as a
+                                 config file, and exit without running
 
 load:
   --mode MODE                 closed_loop (default) | poisson | constant_rate
@@ -206,7 +210,7 @@ workload:
 SLOs and reporting:
   --slo-ttft / --slo-tpot / --slo-e2e DUR    goodput thresholds, e.g. --slo-ttft 500ms
   --tokens-from MODE                           usage (default, falls back) | usage_strict
-  --output-dir DIR                              where summary.json/raw.jsonl/report.csv go
+  --output-dir DIR                              where summary.json/raw.jsonl/report.csv/config.toml go
   --no-progress                                  disable the live progress line ([elapsed / warmup+duration],
                                                  plus "drain t / timeout" only while draining)
 
@@ -214,7 +218,7 @@ timeouts and failure handling (for all of these durations, 0 = no limit; a run w
 finish then never ends if --drain-timeout is 0, too):
   --abort-after DUR           abort if no token and no success arrived for this long and at least
                                  3 requests failed since then (default 10s); partial
-                                 results are kept, exit code 1
+                                 results are kept, exit code 1 (see "Exit codes")
   --no-prewarm                do not open connections up front; also skips the startup check that
                                  fails the run if no connection can be opened
   --connect-timeout DUR       DNS lookup at startup; each TCP connect and TLS handshake, with the wait
@@ -233,9 +237,112 @@ At startup tokstress warns if the longest output of the workload, at a conservat
 exceed `--request-timeout`.
 
 The API key is **never** a flag: set `$TOKSTRESS_API_KEY` (preferred) or `$OPENAI_API_KEY`; it is
-redacted in every log line. A `--config run.yaml` file may set any of the above (using the same
-names, snake_case, e.g. `concurrency: 64`) except `api_key`; explicit CLI flags always win over
-the file, which wins over the built-in defaults.
+redacted in every log line.
+
+### Config files
+
+`--config FILE` reads settings from a [TOML](https://toml.io)-style file. Its keys are the long flag
+names without the dashes (`concurrency = 64`, `slo-ttft = "500ms"`), so any setting in
+`tokstress --help` can go in the file. The on/off flags are written as their setting: `--no-progress` on the
+command line is `progress = false` in a file, `--no-prewarm` is `prewarm = false`. Each setting
+comes from its flag if given, else from the file, else from the default, wherever `--config` is on
+the command line:
+
+```bash
+tokstress --config tokstress.toml --rate 40     # the file, but 40 requests/second
+```
+
+A full file, with every setting:
+
+```toml
+# tokstress.toml: run with `tokstress --config tokstress.toml`. Every key is a long flag name
+# without the dashes; a key left out keeps its default. Values below are the defaults, except
+# url, model, extra-body, mode, rate, duration, warmup and the SLOs.
+
+# Server
+url = "http://localhost:8080/v1"
+model = "qwen3-8b"
+backend = "openai_chat"            # or "openai_completions"
+extra-body = '{"chat_template_kwargs": {"enable_thinking": false}}'   # a JSON object, as a string
+dump-stream = ""                   # a directory, to save raw responses; "" = off
+
+# Load
+mode = "poisson"                   # "closed_loop", "poisson" or "constant_rate"
+concurrency = 32                   # closed_loop only
+rate = 20                          # requests/second, poisson and constant_rate only
+duration = "60s"                   # durations: "500ms", "30s", "2m", "1h"; a bare number is seconds
+warmup = "10s"
+precise-timers = false
+workers = 0                        # 0 = min(hardware_concurrency, 8)
+max-connections = 0                # 0 = unlimited
+# connect-concurrency = 16         # default max(8, workers)
+max-idle = "3s"
+pin-threads = false
+# seed = 42                        # default: random per run
+
+# Workload
+workload = "synthetic"             # or "jsonl", with dataset = "path.jsonl"
+input-dist = "fixed"               # "fixed", "uniform" or "normal"
+input-mean = 128
+input-spread = 0
+input-min = 1
+input-max = 4096
+output-dist = "fixed"
+output-mean = 128
+output-spread = 0
+output-min = 1
+output-max = 4096
+prefix-groups = 0
+prefix-tokens = 512
+
+# SLOs and output
+slo-ttft = "500ms"                 # leave out for no threshold
+slo-tpot = "50ms"
+# slo-e2e = "10s"
+tokens-from = "usage"              # or "usage_strict"
+output-dir = "results"
+progress = true
+
+# Timeouts and failure handling (0 = no limit)
+abort-after = "10s"
+prewarm = true
+connect-timeout = "10s"
+first-byte-timeout = "30s"
+ttft-timeout = "30s"
+request-timeout = "600s"
+drain-timeout = "30s"
+```
+
+Strings, durations and choices are quoted; numbers and `true`/`false` are not. `extra-body` is a JSON
+object written as a string: single quotes (a TOML literal string) keep the JSON as typed. The file
+is flat: tables such as `[slo]` are rejected, and so is an unknown key (`pin_threads` gets a hint
+to use `pin-threads`). The API key is rejected too: it comes from the environment only.
+
+The file is read by [CLI11](https://github.com/CLIUtils/CLI11)'s config reader, which understands the
+TOML used here (`key = value`, comments, quoted strings, numbers, booleans) but is not a strict TOML
+parser: it may accept a malformed value as a string instead of reporting it, for `--url` and the other
+validated settings an invalid configuration, for the rest the setting's own error. Keep to the forms
+in the example above.
+
+`--write-config FILE` writes the settings this command line would run with, from the flags, the
+`--config` file and the defaults, as a config file with every setting and its description, and exits
+without running. A setting with no value (no SLO, a random seed) is written as `""`. It is a good way
+to start a file. Every run also writes its settings to `config.toml` in `--output-dir`, with the seed
+it used, so a run can be repeated from its results:
+
+```bash
+tokstress --url http://localhost:8080/v1 --model qwen3-8b --mode poisson --rate 20 \
+    --write-config tokstress.toml
+tokstress --config tokstress.toml       # the same run
+```
+
+### Exit codes
+
+| code | meaning |
+|---|---|
+| 0 | the run finished (some requests may have failed: see the summary), or `--help`, `--version`, `--write-config` |
+| 1 | the run failed: aborted by `--abort-after`, no connection could be opened at startup, the host could not be resolved, every request failed, or an output file could not be written |
+| 2 | nothing ran: a bad flag or value, a bad config file, or an invalid configuration (e.g. no `--model`) |
 
 ## How to read the metrics
 
@@ -396,13 +503,11 @@ code 1. Its top-level fields are added to the body tokstress builds. The fields 
 (`model`, `messages` or `prompt`, `stream`, `stream_options`, `max_tokens`) are rejected rather than
 overridden, because changing them would break streaming, the workload's lengths or token counting: use
 `--model`, the workload options and `--tokens-from` instead. The startup line prints the fields that are
-sent, and `summary.json` repeats them as `extra_body` (`null` without). In a YAML config,
-`extra_body` is a JSON string or a mapping:
+sent, and `summary.json` repeats them as `extra_body` (`null` without). In a config file,
+`extra-body` is the same JSON object as a string:
 
-```yaml
-extra_body:
-  chat_template_kwargs:
-    enable_thinking: false
+```toml
+extra-body = '{"chat_template_kwargs": {"enable_thinking": false}}'
 ```
 
 The fields are added when requests are prepared, off the timed path, so they cost no latency.
@@ -498,6 +603,7 @@ GitHub Actions, in [.github/workflows/](.github/workflows/). Pushes to `main`, p
 | `Lint` | `hadolint` | checks the Dockerfile (exceptions in `.hadolint.yaml`) | every push and pull request |
 | `CI` | `build` | Release build with GCC | if the code or build changed (the `paths` list in `ci.yml`); tags |
 | `CI` | `test` | Debug build with coverage, all tests including the slow ones; JUnit and coverage reports, coverage in the run's summary | same |
+| `CI` | `clang-tidy` | clang-tidy over `src/` and the mock server with the checks in `.clang-tidy`; findings by check in the run's summary and as an artifact. Report only: it never fails the workflow | same |
 | `CI` | `benchmark` | benchmarks; `overhead.md` in the run's summary and as an artifact | same, except pull requests |
 | `Docs` | `diagrams` | renders the PlantUML diagrams to SVG | if a diagram changed |
 | `Accuracy` | `accuracy` | the 1 ms accuracy criterion at 100 and 2,000 streams | by hand (Actions > Accuracy > Run workflow) |

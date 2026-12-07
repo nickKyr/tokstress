@@ -105,7 +105,7 @@ Engine::Engine(RunConfig config) : config_(std::move(config)) {
     resolve_seed(config_);
     if (!config_.extra_body.empty()) {
         if (auto error = extra_body_error(config_.extra_body)) {
-            throw StartupError("extra_body: " + *error);
+            throw StartupError("--extra-body: " + *error);
         }
     }
     if (config_.backend == BackendKind::OpenAiCompletions) {

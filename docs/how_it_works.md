@@ -60,7 +60,8 @@ offset and checking it still reassembles identically every time.
 Here's who does what, in the order they'd introduce themselves if tokstress were a team:
 
 - **CLI** (`tokstress --url ... --concurrency 32 ...`) - reads what you typed, figures out the
-  full set of settings (merging in a YAML file if you gave one), and hands that to the Engine.
+  full set of settings (merging in a TOML config file if you gave one), and hands that to the
+  Engine.
 - **Engine** - the foreman. Works out how many worker threads tokstress itself should use
   (`--workers`, default: one per CPU core, capped at 8), splits the requested load among them,
   builds everything each worker needs, starts them, watches the progress, and once they're all

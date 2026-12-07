@@ -22,6 +22,8 @@ struct LengthDistribution {
     double spread = 0.0;  ///< uniform: half-width; normal: std-dev; fixed: unused
     std::uint32_t min_tokens = 1;
     std::uint32_t max_tokens = 4096;
+
+    bool operator==(const LengthDistribution&) const = default;
 };
 
 /// SLO thresholds; a request must meet every configured one to count toward goodput.
@@ -31,13 +33,15 @@ struct Slo {
     std::optional<Duration> e2e;
 
     [[nodiscard]] bool any() const noexcept { return ttft || tpot || e2e; }
+
+    bool operator==(const Slo&) const = default;
 };
 
 struct RunConfig {
     std::string url = "http://localhost:8000/v1";
     std::string model;
     /// JSON object whose members are added to every request body (`--extra-body`); empty == none.
-    /// `validate()` checks it.
+    /// `validate()` checks it. In a config file it is a JSON string: `extra-body = '{"a":1}'`.
     std::string extra_body;
     /// `--dump-stream`: write each response's raw bytes to `<dir>/<seq>.http`; empty == off.
     std::string dump_stream;
@@ -86,14 +90,15 @@ struct RunConfig {
 
     std::string output_dir = "results";
     bool progress = true;  ///< live terminal progress; auto-disabled when stdout is not a TTY
+
+    bool operator==(const RunConfig&) const = default;
 };
 
 /// Parses a duration like "30s", "500ms", "2m", "1h"; bare integers are seconds.
 [[nodiscard]] std::optional<Duration> parse_duration(std::string_view text);
 
-/// Loads a YAML run configuration file into `cfg`, overwriting only the keys present in the
-/// file. Returns an error message on failure (bad path, bad YAML, unknown key), empty on success.
-[[nodiscard]] std::optional<std::string> load_yaml_config(const std::string& path, RunConfig& cfg);
+/// Writes a duration so that `parse_duration` reads it back exactly: "30s", "500ms", "0.25ms".
+[[nodiscard]] std::string format_duration(Duration d);
 
 /// Reads the API key from $TOKSTRESS_API_KEY, falling back to $OPENAI_API_KEY. Empty if neither
 /// is set - that is not itself a validation error (some mock/local servers need no key).

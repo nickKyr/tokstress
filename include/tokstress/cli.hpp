@@ -1,0 +1,47 @@
+#pragma once
+
+#include <string>
+#include <variant>
+
+#include "tokstress/config.hpp"
+
+namespace tokstress {
+
+/// The exit codes of the tokstress command.
+namespace exit_code {
+inline constexpr int kSuccess = 0;
+/// The run failed: aborted, no connection at startup, every request failed, an output unwritable.
+inline constexpr int kFailure = 1;
+/// Nothing ran: a bad flag, a bad config file or an invalid configuration.
+inline constexpr int kUsage = 2;
+}  // namespace exit_code
+
+/// The command line, parsed. Each setting comes from its flag if given, else from the `--config`
+/// file if it has the key, else from the `RunConfig` default. A config file is TOML whose keys
+/// are the long flag names without the dashes (`concurrency = 64`, `slo-ttft = "500ms"`).
+/// `config.api_key` stays empty: the key comes from the environment only, and a config file that
+/// sets it is rejected.
+struct CommandLine {
+    RunConfig config;
+    /// `--write-config FILE`: write `config_file(config)` there instead of running; empty == run.
+    std::string write_config;
+};
+
+/// Parsing stopped instead: `--help` or `--version` (`exit_code::kSuccess`) or an error
+/// (`exit_code::kUsage`). `output` is the text to print, on stdout if it is a success, else on
+/// stderr.
+struct CommandLineExit {
+    int exit_code = 0;
+    std::string output;
+};
+
+/// Defines every flag (the only list of settings besides `RunConfig` itself) and parses `argv`
+/// and the `--config` file onto a default `RunConfig`.
+[[nodiscard]] std::variant<CommandLine, CommandLineExit> parse_command_line(
+    int argc, const char* const* argv);
+
+/// Every setting of `config` as a config file that reproduces it when given to `--config`, with
+/// each setting's description. Never the API key. An unset setting (no SLO, no seed) is `""`.
+[[nodiscard]] std::string config_file(const RunConfig& config);
+
+}  // namespace tokstress

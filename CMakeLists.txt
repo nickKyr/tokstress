@@ -65,7 +65,6 @@ find_package(asio CONFIG REQUIRED)
 find_package(OpenSSL REQUIRED)
 find_package(simdjson CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
-find_package(yaml-cpp CONFIG REQUIRED)
 find_package(fmt CONFIG REQUIRED)
 find_package(hdr_histogram CONFIG REQUIRED)
 find_package(CLI11 CONFIG REQUIRED)
@@ -74,6 +73,7 @@ find_package(CLI11 CONFIG REQUIRED)
 add_library(
   tokstress
   src/config.cpp
+  src/cli.cpp
   src/net/http_request.cpp
   src/net/retry_after.cpp
   src/net/http1_client.cpp
@@ -109,16 +109,17 @@ target_link_libraries(
     OpenSSL::SSL
     OpenSSL::Crypto
     $<IF:$<TARGET_EXISTS:hdr_histogram::hdr_histogram>,hdr_histogram::hdr_histogram,hdr_histogram::hdr_histogram_static>
-  PRIVATE simdjson::simdjson nlohmann_json::nlohmann_json yaml-cpp::yaml-cpp
-          fmt::fmt project_warnings)
+  PRIVATE simdjson::simdjson nlohmann_json::nlohmann_json CLI11::CLI11 fmt::fmt
+          project_warnings)
+# The one place for the version: pyproject.toml reads it from project(), and
+# `tokstress --version` and written config files print it.
+target_compile_definitions(tokstress
+                           PRIVATE TOKSTRESS_VERSION="${PROJECT_VERSION}")
 
 # ---------------------------------------------------------------- CLI
 add_executable(tokstress_cli src/main.cpp)
 set_target_properties(tokstress_cli PROPERTIES OUTPUT_NAME tokstress)
-target_link_libraries(tokstress_cli PRIVATE tokstress CLI11::CLI11
-                                            project_warnings)
-target_compile_definitions(tokstress_cli
-                           PRIVATE TOKSTRESS_VERSION="${PROJECT_VERSION}")
+target_link_libraries(tokstress_cli PRIVATE tokstress project_warnings)
 
 if(SKBUILD)
   # The wheel holds only the executable, as a script, so that pip puts it on

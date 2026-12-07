@@ -6,10 +6,10 @@ skinparam shadowing false
 
 actor "ML platform engineer" as user
 
-component "tokstress CLI\n(src/main.cpp)" as cli
+component "tokstress CLI\n(src/main.cpp, src/cli.cpp)" as cli
 
 package "tokstress library" {
-  component "config\nRunConfig, YAML + flags, SLOs" as config
+  component "config\nRunConfig, validation, SLOs" as config
   component "Engine\nrun timeline, drain" as engine
   component "Worker\n1 io_context, no sharing" as worker
 
@@ -31,16 +31,16 @@ package "third party" {
   component "simdjson" as simdjson
   component "nlohmann-json" as njson
   component "hdr_histogram" as hdr
-  component "cli11 / yaml-cpp / fmt" as misc
+  component "cli11 / fmt" as misc
 }
 
 component "mock server\ntools/mock_server (lib + CLI)" as mock
 component "inference server\nvLLM | SGLang | llama.cpp | TGI" as server
 
-user --> cli : flags, YAML
+user --> cli : flags, TOML config file
 cli --> config
 cli --> engine : RunConfig
-cli ..> misc : CLI11, fmt
+cli ..> misc : CLI11 (flags and config file)
 
 engine --> worker : spawn W
 engine --> stats : merge, summarise
@@ -56,7 +56,6 @@ net --> sse : feed(bytes)
 net ..> asio
 net ..> ssl
 backend ..> simdjson : delta parsing (hot path)
-config ..> misc : yaml-cpp
 reporter ..> njson : summary.json / raw.jsonl
 stats ..> hdr
 

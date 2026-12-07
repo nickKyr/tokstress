@@ -5,6 +5,8 @@
 #   ./tools/real_server_check.sh 2 6        # only tests 2 and 6
 #   ./tools/real_server_check.sh 9          # only the shared-prefix pair
 # Tests 7 and 8 pause and ask you to stop/restart llama-server.
+# Each run prints tokstress's exit code: 0 finished, 1 the run failed (abort, no connection),
+# 2 a usage or configuration error.
 set -uo pipefail   # no -e: some tests are expected to exit non-zero
 
 cd "$(dirname "$0")/.."

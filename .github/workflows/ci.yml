@@ -73,6 +73,44 @@ jobs:
             coverage.xml
           retention-days: 30
 
+  # clang-tidy over the library, the CLI and the mock server, with the checks in .clang-tidy. Report
+  # only for now: the findings are in the job summary and the `clang-tidy` artifact, and the job
+  # never fails the workflow.
+  clang-tidy:
+    name: clang-tidy (report only)
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get install -y -qq ninja-build clang-tidy-18 > /dev/null
+      - uses: ./.github/actions/setup-vcpkg
+        with:
+          cache-key: ubuntu-24.04-release
+      - name: Configure (for compile_commands.json and the dependencies' headers)
+        run: cmake --preset release
+      - name: Run clang-tidy
+        run: |
+          run-clang-tidy-18 -p build/release -quiet -j "$(nproc)" \
+            'src/.*\.cpp$' 'tools/mock_server/src/.*\.cpp$' > clang-tidy.log 2>&1 || true
+          # A header's warnings repeat in every file that includes it: count each once.
+          grep -E '^/.*: (warning|error): ' clang-tidy.log | sort -u > findings.txt || true
+          {
+            echo "### clang-tidy: $(wc -l < findings.txt) findings (report only)"
+            echo
+            echo '| count | check |'
+            echo '|---:|---|'
+            sed -nE 's/.*\[([^],]+)[^]]*\]$/\1/p' findings.txt | sort | uniq -c | sort -rn |
+              awk '{print "| " $1 " | `" $2 "` |"}'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: clang-tidy
+          path: |
+            clang-tidy.log
+            findings.txt
+          retention-days: 30
+
   benchmark:
     name: Benchmarks
     # On main and tags (and by hand); not on pull requests.

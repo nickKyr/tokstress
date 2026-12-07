@@ -4,6 +4,39 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `--write-config FILE` writes the settings a command line would run with (flags, `--config` file
+  and defaults) as a config file with every setting and its description, and exits without
+  running: a way to start a file.
+- Every run writes its settings to `config.toml` in `--output-dir`, with the seed it used and never
+  the API key: `--config results/config.toml` repeats the run.
+- `--progress` and `--prewarm` flags, the settings behind `--no-progress` and `--no-prewarm`: a
+  config file says `progress = false` and `prewarm = false`.
+- CI: a `clang-tidy` job, report only for now: findings by check in the run's summary.
+
+### Changed
+
+- **Breaking:** config files are TOML-style (read by CLI11, not a strict TOML parser) instead of
+  YAML, and their keys are the long flag names: `--config run.toml` with `concurrency = 64`, `slo-ttft = "500ms"`, `input-mean = 256`.
+  The YAML names that differed from the flags are gone (`input_tokens.mode` and its other members,
+  `slo.ttft`, `prewarm_connections`, `dump_stream` and the other snake_case keys). `extra-body` is
+  a JSON string (`extra-body = '{"top_k": 20}'`), no longer a mapping. Tables and unknown keys are
+  rejected, with a hint for a snake_case key; the API key is still rejected and comes from the
+  environment only. Precedence is unchanged: flags, then the file, then the defaults. See "Config
+  files" in the README.
+- Every flag is defined once, in `src/cli.cpp`, which parses the flags and the config file with
+  CLI11; `--help` lists the settings in groups, with their defaults.
+- **Breaking:** exit codes. 0: the run finished. 1: the run failed (aborted, no connection at
+  startup, every request failed). 2: nothing ran, because of a bad flag, a bad config file or an
+  invalid configuration. An invalid configuration used to exit with 1, and a bad flag with CLI11's
+  codes (100 and up). See "Exit codes" in the README.
+- Validation messages name the flag (`--input-min must be <= --input-max`).
+
+### Removed
+
+- The YAML loader, and with it the yaml-cpp dependency.
+
 ## [0.1.2] - 2026-12-06
 
 ### Added

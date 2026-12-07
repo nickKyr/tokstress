@@ -16,9 +16,11 @@
 
 namespace {
 
-[[nodiscard]] int run_cli(const std::string& args, const std::string& log_path) {
+/// Runs the CLI with `args`, and `env` (`NAME=value ...`) added to its environment.
+[[nodiscard]] int run_cli(const std::string& args, const std::string& log_path,
+                          const std::string& env = "") {
     const std::string command =
-        std::string("\"") + TOKSTRESS_CLI_PATH + "\" " + args + " > \"" + log_path + "\" 2>&1";
+        env + " \"" + TOKSTRESS_CLI_PATH + "\" " + args + " > \"" + log_path + "\" 2>&1";
     const int status = std::system(command.c_str());
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
@@ -53,9 +55,9 @@ TEST(CliSubprocess, VersionPrintsTheProjectVersion) {
     std::filesystem::remove(log);
 }
 
-TEST(CliSubprocess, MissingModelFailsValidationWithExitOne) {
+TEST(CliSubprocess, MissingModelFailsValidationWithExitTwo) {
     const std::string log = temp_log_path();
-    EXPECT_EQ(run_cli("--url http://localhost:1", log), 1);
+    EXPECT_EQ(run_cli("--url http://localhost:1", log), 2);
     std::ifstream file(log);
     const std::string contents((std::istreambuf_iterator<char>(file)),
                                std::istreambuf_iterator<char>());
@@ -124,25 +126,25 @@ TEST(CliSubprocess, RealRunAgainstMockExitsZeroAndWritesOutputs) {
     std::filesystem::remove(log);
 }
 
-TEST(CliSubprocess, YamlConfigIsOverriddenByExplicitCliFlags) {
+TEST(CliSubprocess, ConfigFileIsOverriddenByExplicitCliFlags) {
     tokstress::mock::MockConfig mock_cfg;
     mock_cfg.ttft = std::chrono::milliseconds(5);
     mock_cfg.output_tokens = 2;
     tokstress::mock::MockServer server(mock_cfg);
     server.start();
 
-    const std::string yaml_path = (std::filesystem::temp_directory_path() /
-                                   ("tokstress_cli_cfg_" + std::to_string(::getpid()) + ".yaml"))
-                                      .string();
+    const std::string config_path = (std::filesystem::temp_directory_path() /
+                                     ("tokstress_cli_cfg_" + std::to_string(::getpid()) + ".toml"))
+                                        .string();
     {
-        std::ofstream yaml(yaml_path);
-        yaml << "model: from-yaml\nconcurrency: 1\n";
+        std::ofstream file(config_path);
+        file << "model = \"from-file\"\nconcurrency = 1\n";
     }
     const std::string out_dir = (std::filesystem::temp_directory_path() /
                                  ("tokstress_cli_out2_" + std::to_string(::getpid())))
                                     .string();
     const std::string log = temp_log_path();
-    const std::string args = "--config " + yaml_path + " --url " + server.base_url() +
+    const std::string args = "--config " + config_path + " --url " + server.base_url() +
                              "/v1 --model from-cli --concurrency 4 --duration 300ms "
                              "--no-progress --output-dir " +
                              out_dir;
@@ -152,10 +154,33 @@ TEST(CliSubprocess, YamlConfigIsOverriddenByExplicitCliFlags) {
     const std::string contents((std::istreambuf_iterator<char>(file)),
                                std::istreambuf_iterator<char>());
     EXPECT_NE(contents.find("model=from-cli"), std::string::npos)
-        << "the CLI flag must win over the YAML file's value";
+        << "the CLI flag must win over the config file's value";
 
-    std::filesystem::remove(yaml_path);
+    std::filesystem::remove(config_path);
     std::filesystem::remove_all(out_dir);
+    std::filesystem::remove(log);
+}
+
+TEST(CliSubprocess, WriteConfigWritesTheSettingsAndDoesNotRun) {
+    const std::string config_path =
+        (std::filesystem::temp_directory_path() /
+         ("tokstress_cli_written_" + std::to_string(::getpid()) + ".toml"))
+            .string();
+    const std::string log = temp_log_path();
+    // Nothing listens on port 1: a run would fail; writing the config must not start one.
+    EXPECT_EQ(
+        run_cli("--url http://127.0.0.1:1/v1 --concurrency 3 --write-config " + config_path, log),
+        0);
+    std::ifstream file(config_path);
+    const std::string written((std::istreambuf_iterator<char>(file)),
+                              std::istreambuf_iterator<char>());
+    EXPECT_NE(written.find("\nconcurrency=3\n"), std::string::npos) << written;
+    std::ifstream log_file(log);
+    const std::string output((std::istreambuf_iterator<char>(log_file)),
+                             std::istreambuf_iterator<char>());
+    EXPECT_NE(output.find("--model must not be empty"), std::string::npos)
+        << "notes what a run still needs: " << output;
+    std::filesystem::remove(config_path);
     std::filesystem::remove(log);
 }
 
@@ -197,15 +222,60 @@ TEST(CliSubprocess, ExtraBodyIsSentPrintedAndWrittenToTheSummary) {
     std::filesystem::remove(log);
 }
 
-TEST(CliSubprocess, InvalidExtraBodyFailsValidationWithExitOne) {
+TEST(CliSubprocess, InvalidExtraBodyFailsValidationWithExitTwo) {
     const std::string log = temp_log_path();
     EXPECT_EQ(
-        run_cli(R"(--url http://localhost:1 --model m --extra-body '{"stream": false}')", log), 1);
+        run_cli(R"(--url http://localhost:1 --model m --extra-body '{"stream": false}')", log), 2);
     std::ifstream file(log);
     const std::string contents((std::istreambuf_iterator<char>(file)),
                                std::istreambuf_iterator<char>());
-    EXPECT_NE(contents.find("extra_body: sets stream, which tokstress sets itself"),
+    EXPECT_NE(contents.find("--extra-body: sets stream, which tokstress sets itself"),
               std::string::npos)
         << contents;
+    std::filesystem::remove(log);
+}
+
+TEST(CliSubprocess, BadFlagsAndConfigFilesExitTwo) {
+    const std::string log = temp_log_path();
+    EXPECT_EQ(run_cli("--model m --duration soon", log), 2);
+    EXPECT_EQ(run_cli("--model m --no-such-flag", log), 2);
+    EXPECT_EQ(run_cli("--model m --config /no/such/tokstress.toml", log), 2);
+    std::filesystem::remove(log);
+}
+
+TEST(CliSubprocess, TheRunsConfigIsWrittenAndTheApiKeyIsInNoConfigFile) {
+    tokstress::mock::MockConfig mock_cfg;
+    mock_cfg.ttft = std::chrono::milliseconds(5);
+    mock_cfg.output_tokens = 2;
+    tokstress::mock::MockServer server(mock_cfg);
+    server.start();
+    const auto dir = std::filesystem::temp_directory_path() /
+                     ("tokstress_cli_key_" + std::to_string(::getpid()));
+    const std::string out_dir = (dir / "out").string();
+    const std::string written = (dir / "written.toml").string();
+    std::filesystem::create_directories(dir);
+    const std::string log = temp_log_path();
+    const std::string key = "TOKSTRESS_API_KEY=sk-secret-key-in-the-env";
+    const std::string args = "--url " + server.base_url() +
+                             "/v1 --model m --concurrency 2 --duration 300ms --no-progress "
+                             "--output-dir " +
+                             out_dir;
+    EXPECT_EQ(run_cli(args, log, key), 0);
+    EXPECT_EQ(run_cli(args + " --write-config " + written, log, key), 0);
+
+    const auto read = [](const std::string& path) {
+        std::ifstream file(path);
+        return std::string((std::istreambuf_iterator<char>(file)),
+                           std::istreambuf_iterator<char>());
+    };
+    const std::string run_config = read(out_dir + "/config.toml");
+    EXPECT_NE(run_config.find("\nconcurrency=2\n"), std::string::npos) << run_config;
+    EXPECT_EQ(run_config.find("\nseed=\"\""), std::string::npos)
+        << "the run's seed, random or not, is written: " << run_config;
+    for (const auto& text : {run_config, read(written)}) {
+        ASSERT_FALSE(text.empty());
+        EXPECT_EQ(text.find("sk-secret-key-in-the-env"), std::string::npos) << text;
+    }
+    std::filesystem::remove_all(dir);
     std::filesystem::remove(log);
 }
