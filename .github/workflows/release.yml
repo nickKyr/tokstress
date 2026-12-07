@@ -1,6 +1,6 @@
-# Release: on a `v*` tag, build and test the wheels and the standalone Linux binary, publish the
-# wheels to TestPyPI and then PyPI (trusted publishing: no stored token), and create the GitHub
-# Release with the changelog section and all files. Started by hand on a branch (Actions > Release >
+# Release: on a `v*` tag, build and test the wheels and the standalone Linux binary (the Linux
+# wheel's executable), publish the wheels to TestPyPI and then PyPI (trusted publishing: no stored
+# token), and create the GitHub Release with the changelog section and all files. Started by hand on a branch (Actions > Release >
 # Run workflow), it builds and tests everything and uploads to TestPyPI only: a rehearsal.
 # Setup on PyPI and GitHub: packaging/README.md.
 name: Release
@@ -16,6 +16,7 @@ permissions:
 jobs:
   # py3-none-manylinux_2_28_x86_64, built in the manylinux image (glibc 2.28, its GCC toolset) with
   # vcpkg's dependencies built there too; auditwheel checks it needs nothing beyond that policy.
+  # Its executable (libstdc++ and libgcc static, stripped) is also the standalone Linux binary.
   wheel-linux:
     runs-on: ubuntu-24.04
     container: quay.io/pypa/manylinux_2_28_x86_64
@@ -48,6 +49,44 @@ jobs:
         with:
           name: wheel-linux
           path: dist/*.whl
+      - name: Extract the standalone binary from the wheel
+        run: |
+          set -o pipefail
+          shopt -s nullglob
+          wheels=(dist/*.whl)
+          if [[ ${#wheels[@]} -ne 1 ]]; then
+            echo "expected exactly one wheel in dist/, found ${#wheels[@]}: ${wheels[*]}" >&2
+            exit 1
+          fi
+          wheel=${wheels[0]}
+          members=$(unzip -Z1 "$wheel")
+          # auditwheel bundles the shared libraries a wheel needs in <name>.libs/; the binary on
+          # its own could not find them.
+          if grep -E '^[^/]+\.libs/' <<< "$members"; then
+            echo "$wheel bundles the shared libraries above: the lone binary would not run" >&2
+            exit 1
+          fi
+          binary=$(grep -E '^[^/]+\.data/scripts/tokstress$' <<< "$members" || true)
+          count=$(grep -c . <<< "$binary" || true)
+          if [[ $count -ne 1 ]]; then
+            echo "expected exactly one *.data/scripts/tokstress in $wheel, found $count" >&2
+            exit 1
+          fi
+          mkdir -p release
+          unzip -p "$wheel" "$binary" > release/tokstress-linux-x86_64
+          chmod +x release/tokstress-linux-x86_64
+          ldd release/tokstress-linux-x86_64     # glibc only: no libstdc++, libgcc_s or OpenSSL
+          if ldd release/tokstress-linux-x86_64 | grep -E 'libstdc\+\+|libgcc_s|libssl|libcrypto'; then
+            echo "links a library that should be static" >&2
+            exit 1
+          fi
+          ./release/tokstress-linux-x86_64 --version
+          (cd release && sha256sum tokstress-linux-x86_64 > tokstress-linux-x86_64.sha256)
+          cat release/tokstress-linux-x86_64.sha256
+      - uses: actions/upload-artifact@v7
+        with:
+          name: binary-linux
+          path: release/
       - uses: actions/upload-artifact@v7
         with:
           name: mock-server-linux
@@ -89,46 +128,41 @@ jobs:
           name: wheel-macos
           path: dist/*.whl
 
-  # A standalone x86-64 Linux binary: built on Ubuntu 22.04 (glibc 2.35) with libstdc++ and libgcc
-  # linked statically and vcpkg's libraries static, so glibc is its only runtime dependency. CMake
-  # 3.22 and GCC 11 of 22.04 are too old for the presets and C++20 calendar types: CMake comes from
-  # pip, GCC 12 from the distribution.
-  dist-linux:
+  # The standalone binary on the oldest glibc it is built for (2.28, AlmaLinux 8): --version and a
+  # 5-second run against the mock server, without Python or anything else installed.
+  binary-test-linux:
+    needs: wheel-linux
     runs-on: ubuntu-24.04
-    container: ubuntu:22.04
-    env:
-      DEBIAN_FRONTEND: noninteractive
-      CC: gcc-12
-      CXX: g++-12
+    container: almalinux:8
     steps:
-      - name: Tools
-        run: |
-          apt-get update -qq
-          apt-get install -y -qq --no-install-recommends build-essential gcc-12 g++-12 git curl \
-            zip unzip tar pkg-config ca-certificates python3-pip file > /dev/null
-          pip3 install --quiet "cmake>=3.25,<4" ninja
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-vcpkg
+      - uses: actions/download-artifact@v8
         with:
-          cache-key: ubuntu-22.04-gcc12-static
-      - run: cmake --preset release -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc"
-      - run: cmake --build --preset release --target tokstress_cli
-      - name: Strip and check
-        run: |
-          mkdir -p dist
-          strip --strip-all -o dist/tokstress-linux-x86_64 build/release/tokstress
-          ldd --version | head -1
-          file dist/tokstress-linux-x86_64
-          ldd dist/tokstress-linux-x86_64            # glibc only: no libstdc++, libgcc_s or OpenSSL
-          if ldd dist/tokstress-linux-x86_64 | grep -E 'libstdc\+\+|libgcc_s|libssl|libcrypto'; then
-            echo "links a library that should be static" >&2
-            exit 1
-          fi
-          ./dist/tokstress-linux-x86_64 --help > /dev/null
-      - uses: actions/upload-artifact@v7
+          name: binary-linux
+          path: release
+      - uses: actions/download-artifact@v8
         with:
-          name: dist-linux
-          path: dist/tokstress-linux-x86_64
+          name: mock-server-linux
+          path: test-tools
+      - name: Run on glibc 2.28
+        run: |
+          (cd release && sha256sum -c tokstress-linux-x86_64.sha256)
+          chmod +x release/tokstress-linux-x86_64 test-tools/tokstress_mock_server  # artifacts lose the mode
+          ldd --version | head -n 1
+          ./release/tokstress-linux-x86_64 --version
+
+          ./test-tools/tokstress_mock_server --port 18080 --ttft-ms 20 --itl-ms 5 > mock.log 2>&1 &
+          mock_pid=$!
+          for _ in $(seq 50); do
+            grep -q "listening on" mock.log && break
+            sleep 0.1
+          done
+          ./release/tokstress-linux-x86_64 --url http://127.0.0.1:18080/v1 --model mock \
+            --concurrency 4 --duration 5s --warmup 0s --no-progress --output-dir run
+          kill "$mock_pid"
+
+          # No Python here: check the summary's fields as written ("error_count": 0,).
+          grep -E '"total_requests": [1-9][0-9]*,' run/summary.json
+          grep -E '"error_count": 0,' run/summary.json
 
   publish-testpypi:
     needs: [wheel-test-linux, wheel-macos]
@@ -152,7 +186,7 @@ jobs:
   # Only for tags. Give the `pypi` environment a required reviewer to approve each upload.
   publish-pypi:
     if: github.ref_type == 'tag'
-    needs: [publish-testpypi, dist-linux]
+    needs: [publish-testpypi, binary-test-linux]
     runs-on: ubuntu-24.04
     environment:
       name: pypi
@@ -169,7 +203,7 @@ jobs:
 
   github-release:
     if: github.ref_type == 'tag'
-    needs: publish-pypi
+    needs: [publish-pypi, binary-test-linux]
     runs-on: ubuntu-24.04
     permissions:
       contents: write   # create the release
@@ -182,7 +216,7 @@ jobs:
           merge-multiple: true
       - uses: actions/download-artifact@v8
         with:
-          name: dist-linux
+          name: binary-linux
           path: dist
       - name: Create the release from the changelog section
         env:

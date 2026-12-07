@@ -120,12 +120,15 @@ export TOKSTRESS_API_KEY=sk-...            # or OPENAI_API_KEY
 ## Linux binary
 
 Every [release](https://github.com/nickKyr/tokstress/releases) has a standalone x86-64 Linux
-binary, `tokstress-linux-x86_64`. It is built on Ubuntu 22.04 with libstdc++ and libgcc linked
-statically, so it needs only glibc 2.35 or newer: Ubuntu 22.04+, Debian 12+, RHEL/Rocky 10, and
-similar.
+binary, `tokstress-linux-x86_64`: the executable of the Linux wheel, built in the manylinux_2_28
+image with libstdc++, libgcc and OpenSSL linked statically. It needs only glibc 2.28 or newer, e.g.
+RHEL/Rocky/AlmaLinux 8+, Debian 10+, Ubuntu 20.04+, and is tested on AlmaLinux 8 before each
+release. `tokstress-linux-x86_64.sha256` next to it is its checksum.
 
 ```bash
 curl -LO https://github.com/nickKyr/tokstress/releases/latest/download/tokstress-linux-x86_64
+curl -LO https://github.com/nickKyr/tokstress/releases/latest/download/tokstress-linux-x86_64.sha256
+sha256sum -c tokstress-linux-x86_64.sha256
 chmod +x tokstress-linux-x86_64
 ./tokstress-linux-x86_64 --help
 ```
@@ -609,7 +612,7 @@ GitHub Actions, in [.github/workflows/](.github/workflows/). Pushes to `main`, p
 | `Accuracy` | `accuracy` | the 1 ms accuracy criterion at 100 and 2,000 streams | by hand (Actions > Accuracy > Run workflow) |
 | `Release` | `wheel-linux`, `wheel-test-linux` | the wheel `py3-none-manylinux_2_28_x86_64` (manylinux image, auditwheel), then installed in a clean venv and run against the mock server | `v*` tags; by hand as a rehearsal |
 | `Release` | `wheel-macos` | the wheel `py3-none-macosx_11_0_arm64` on GitHub's arm64 macOS runner, tested the same way | same |
-| `Release` | `dist-linux` | the standalone Linux binary (Ubuntu 22.04, static libstdc++/libgcc, stripped) | same |
+| `Release` | `binary-test-linux` | the standalone Linux binary, extracted from the Linux wheel in `wheel-linux` (checked: no bundled libraries, glibc the only shared dependency), run on AlmaLinux 8 (glibc 2.28) against the mock server | same |
 | `Release` | `publish-testpypi` | uploads the wheels to TestPyPI (trusted publishing) | same |
 | `Release` | `publish-pypi` | uploads the wheels to PyPI (trusted publishing), after approval | `v*` tags |
 | `Release` | `github-release` | the GitHub Release: changelog section, wheels and Linux binary | `v*` tags |

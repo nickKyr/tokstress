@@ -44,9 +44,10 @@ needs no library outside macOS, then installs the wheel in a throwaway environme
 
 The `Release` workflow (`.github/workflows/release.yml`) runs on every `v*` tag:
 
-1. `wheel-linux` + `wheel-test-linux`, `wheel-macos` (built and smoke-tested) and `dist-linux` (the
-   standalone binary). For a tag, `wheel-linux` also checks that the tag is `v` + the version in
-   `CMakeLists.txt`.
+1. `wheel-linux` + `wheel-test-linux`, `wheel-macos` (built and smoke-tested). `wheel-linux` also
+   extracts the standalone binary `tokstress-linux-x86_64` from the repaired wheel (with its
+   SHA-256), and `binary-test-linux` runs it on AlmaLinux 8, glibc 2.28. For a tag, `wheel-linux`
+   also checks that the tag is `v` + the version in `CMakeLists.txt`.
 2. `publish-testpypi` uploads both wheels to TestPyPI.
 3. `publish-pypi` uploads them to PyPI, once you approve it (the `pypi` environment's required
    reviewer).

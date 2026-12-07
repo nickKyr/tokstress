@@ -14,6 +14,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `--progress` and `--prewarm` flags, the settings behind `--no-progress` and `--no-prewarm`: a
   config file says `progress = false` and `prewarm = false`.
 - CI: a `clang-tidy` job, report only for now: findings by check in the run's summary.
+- `tokstress-linux-x86_64.sha256`, the release binary's checksum, next to it in each release.
 
 ### Changed
 
@@ -32,6 +33,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   invalid configuration. An invalid configuration used to exit with 1, and a bad flag with CLI11's
   codes (100 and up). See "Exit codes" in the README.
 - Validation messages name the flag (`--input-min must be <= --input-max`).
+- The standalone Linux binary `tokstress-linux-x86_64` is the Linux wheel's executable, built in the
+  manylinux_2_28 image, so it needs glibc 2.28 or newer (RHEL/Rocky/AlmaLinux 8+, Debian 10+, Ubuntu
+  20.04+) instead of 2.35. The release workflow no longer builds it a second time on Ubuntu 22.04
+  (the `dist-linux` job is gone); a new `binary-test-linux` job runs it on AlmaLinux 8 against the
+  mock server before the release.
 
 ### Removed
 
