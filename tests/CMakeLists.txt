@@ -40,7 +40,8 @@ add_executable(
   integration/test_stream_framing.cpp
   unit/test_stream_fixture.cpp
   integration/test_shared_prefix.cpp
-  integration/test_cli_subprocess.cpp)
+  integration/test_cli_subprocess.cpp
+  integration/test_tls.cpp)
 target_link_libraries(
   tokstress_tests PRIVATE tokstress::mock GTest::gtest_main
                           nlohmann_json::nlohmann_json project_warnings)

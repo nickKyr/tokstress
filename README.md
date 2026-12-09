@@ -271,6 +271,11 @@ exceed `--request-timeout`.
 The API key is **never** a flag: set `$TOKSTRESS_API_KEY` (preferred) or `$OPENAI_API_KEY`; it is
 redacted in every log line.
 
+With an `https://` URL, the server's certificate must chain to a CA the system trusts and be for the
+host in the URL (one of its DNS names, or its IP address for an IP URL); otherwise every connection
+fails as `connect_failed`. Self-signed certificates are not accepted: use `http://` for a local
+server.
+
 ### Config files
 
 `--config FILE` reads settings from a [TOML](https://toml.io)-style file. Its keys are the long flag

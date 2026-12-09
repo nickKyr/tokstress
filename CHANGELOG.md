@@ -4,6 +4,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Security:** HTTPS connections check that the server's certificate is for the host in `--url`.
+  Before, any certificate that chained to a trusted CA was accepted, for any site, so a
+  man-in-the-middle with a valid certificate of its own could read the prompts and the API key.
+  A server whose certificate does not match its URL now fails to connect (`connect_failed`).
+
 ## [0.2.1] - 2026-12-07
 
 ### Changed

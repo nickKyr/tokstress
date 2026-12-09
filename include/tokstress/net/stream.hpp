@@ -60,11 +60,19 @@ public:
     TlsStream(asio::ip::tcp::socket socket, asio::ssl::context& ctx)
         : stream_(std::move(socket), ctx) {}
 
+    /// Fails unless the server's certificate chains to a trusted CA (the context's `verify_peer`)
+    /// and is for `sni_host`: one of its DNS names, or its IP address for an IP literal.
     asio::awaitable<asio::error_code> async_handshake(const std::string& sni_host) override {
         // SNI must be set before the handshake so virtual-hosted servers present the right cert.
         // Spelled out because the SSL_set_tlsext_host_name() macro contains an old-style cast.
         ::SSL_ctrl(stream_.native_handle(), SSL_CTRL_SET_TLSEXT_HOSTNAME, TLSEXT_NAMETYPE_host_name,
                    const_cast<char*>(sni_host.c_str()));
+        // A valid chain alone is not enough: any CA-signed certificate, for any site, has one.
+        asio::error_code verify_ec;
+        stream_.set_verify_callback(asio::ssl::host_name_verification(sni_host), verify_ec);
+        if (verify_ec) {
+            co_return verify_ec;
+        }
         const auto [ec] = co_await stream_.async_handshake(asio::ssl::stream_base::client,
                                                            asio::as_tuple(asio::use_awaitable));
         co_return ec;
