@@ -4,6 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-09
+
 ### Fixed
 
 - **Security:** HTTPS connections check that the server's certificate is for the host in `--url`.
