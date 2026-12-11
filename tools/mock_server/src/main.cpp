@@ -29,6 +29,7 @@ int main(int argc, char** argv) {
     bool no_usage = false;
     std::int64_t ttft_jitter_ms = 0;
     std::int64_t spin_us = 2000;
+    std::uint32_t max_parallel = 0;
 
     app.add_option("--port", port, "TCP port to listen on (0 = pick an ephemeral port)");
     app.add_option("--ttft-ms", ttft_ms, "delay before the first content token");
@@ -46,6 +47,9 @@ int main(int argc, char** argv) {
                    "close keep-alive connections idle for this long (0 = never)");
     app.add_option("--end-stream-after-tokens", end_stream_after_tokens,
                    "end the stream cleanly but without [DONE] after this many tokens (0 = never)");
+    app.add_option("--max-parallel", max_parallel,
+                   "generate at most this many responses at once; the rest wait their turn, so "
+                   "TTFT grows with the load, like llama.cpp's --parallel (0 = unlimited)");
     app.add_flag("--stall", stall, "never respond (for timeout testing)");
     app.add_flag("--no-usage", no_usage, "omit the `usage` field from the final chunk");
 
@@ -64,6 +68,7 @@ int main(int argc, char** argv) {
     cfg.idle_timeout = std::chrono::milliseconds(idle_timeout_ms);
     cfg.end_stream_after_tokens = end_stream_after_tokens;
     cfg.include_usage = !no_usage;
+    cfg.max_parallel = max_parallel;
 
     tokstress::mock::MockServer server(cfg);
     server.start(port);

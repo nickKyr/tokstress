@@ -4,6 +4,24 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Sweep mode** (`--sweep`): one complete run per load level, from low to high, stopping at the
+  knee. The level is `--concurrency` in closed loop and `--rate` in open loop, given as a list
+  (`1,4,16`) or a range (`1:1024:x2` doubles, `2:10:+2` adds). With SLOs, a level passes if its
+  goodput is at least `--sweep-min-goodput` (default 0.9); without, if it raises output tok/s by at
+  least `--sweep-plateau` (default 5%). The sweep also stops when a level fails, is aborted,
+  saturates the client or cannot start. It reports the knee (always one of the listed levels: the
+  limit lies between it and the next) or says that every level passed, plus the throughput peak.
+  Each level writes its usual files to `step-NN-...` and uses its own seed, so no level is served
+  from another's prompt cache; the sweep writes `sweep.json` and `sweep.csv`. It warns before
+  starting if the highest level needs more connections than `ulimit -n` allows. See "Sweep mode" in
+  the README.
+- `tools/plot_sweep.py`: charts a sweep (throughput, TTFT, goodput per level, with the knee) from
+  its `sweep.json`. First real-server sweep: `docs/examples/llamacpp-sweep-mac-2026-12-10.md`.
+- Mock server: `--max-parallel N` (`MockConfig::max_parallel`) generates at most N responses at
+  once and queues the rest, like llama.cpp's `--parallel`, so its TTFT grows with the load.
+
 ## [0.2.2] - 2026-12-09
 
 ### Fixed

@@ -222,6 +222,18 @@ void add_settings(CLI::App& app, RunConfig& cfg) {
                  "PRNG seed (default: random per run); the same seed sends the same prompts, "
                  "which the server may still have cached");
 
+    app.option_defaults()->group("Sweep");
+    app.add_option("--sweep", cfg.sweep.levels,
+                   "one run per load level, low to high, stopping at the knee: --concurrency in "
+                   "closed loop, --rate in open loop; a list (1,4,16) or a range (1:1024:x2 "
+                   "doubles, 2:10:+2 adds)")
+        ->type_name("LEVELS");
+    app.add_option("--sweep-min-goodput", cfg.sweep.min_goodput,
+                   "with an SLO: a level passes if its goodput is at least this (0-1)");
+    app.add_option("--sweep-plateau", cfg.sweep.plateau,
+                   "without an SLO: a level passes if it raises output tok/s by at least this "
+                   "share over the previous one (0 = off: every level runs, no knee)");
+
     app.option_defaults()->group("Workload");
     add_choice<WorkloadKind>(
         app, "--workload", cfg.workload,

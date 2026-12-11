@@ -3,28 +3,9 @@
 #include <filesystem>
 #include <fstream>
 
+#include "csv_field.hpp"
+
 namespace tokstress::report {
-
-namespace {
-
-/// Quotes a field only if it needs it (contains a comma, quote or newline), per RFC 4180.
-std::string csv_field(std::string_view s) {
-    if (s.find_first_of(",\"\n") == std::string_view::npos) {
-        return std::string(s);
-    }
-    std::string out = "\"";
-    for (char c : s) {
-        if (c == '"') {
-            out += "\"\"";
-        } else {
-            out += c;
-        }
-    }
-    out += "\"";
-    return out;
-}
-
-}  // namespace
 
 void CsvReporter::on_finish(const stats::RunSummary& /*summary*/,
                             std::span<const stats::RequestRecord> records) {

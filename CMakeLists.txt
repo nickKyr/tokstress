@@ -91,11 +91,14 @@ add_library(
   src/engine/stream_dumper.cpp
   src/engine/worker.cpp
   src/engine/engine.cpp
+  src/engine/sweep_runner.cpp
   src/report/stdout_table_reporter.cpp
   src/report/json_summary_reporter.cpp
   src/report/jsonl_raw_reporter.cpp
   src/report/csv_reporter.cpp
-  src/report/progress_reporter.cpp)
+  src/report/progress_reporter.cpp
+  src/report/run_reporter.cpp
+  src/report/sweep_report.cpp)
 add_library(tokstress::tokstress ALIAS tokstress)
 target_include_directories(
   tokstress PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>

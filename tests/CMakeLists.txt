@@ -19,6 +19,8 @@ add_executable(
   unit/test_request_preparer.cpp
   unit/test_thread_affinity.cpp
   unit/test_event_loop.cpp
+  unit/test_sweep_runner.cpp
+  unit/test_sweep_report.cpp
   integration/test_closed_loop.cpp
   integration/test_poisson_rate.cpp
   integration/test_slo_goodput.cpp
@@ -41,7 +43,8 @@ add_executable(
   unit/test_stream_fixture.cpp
   integration/test_shared_prefix.cpp
   integration/test_cli_subprocess.cpp
-  integration/test_tls.cpp)
+  integration/test_tls.cpp
+  integration/test_sweep.cpp)
 target_link_libraries(
   tokstress_tests PRIVATE tokstress::mock GTest::gtest_main
                           nlohmann_json::nlohmann_json project_warnings)
@@ -65,6 +68,7 @@ set(slow_tests
     AbortAfter.TokensAreSignsOfLife
     ArrivalSpacing.*
     CliSubprocess.AbortAfterExitsOneWithAClearErrorAndPartialResults
+    CliSubprocess.SweepWritesEveryStepAndTheSweepFilesAndExitsZero
     ClosedLoopBackoff.BrokenStreams
     ClosedLoopBackoff.HttpErrors
     ClosedLoopBackoff.OpenLoopKeepsItsSchedule
@@ -75,6 +79,7 @@ set(slow_tests
     DeadServer.ClosedLoopSlotsBackOffAfterConnectFailures
     Drain.StuckRequestsAreTruncatedInEveryMode
     MaxConnections.NeverSentIsConnectionWaitTimeoutWhicheverLimitFires
+    MockMaxParallel.*
     MaxConnections.WaitIsPartOfTtftAndReportedSeparately
     PoissonRateIntegration.*
     PreciseTimers.*
@@ -85,6 +90,7 @@ set(slow_tests
     Reconnect.ServerThatHangsUpDoesNotCauseAHotLoop
     RequestTimeout.StallInEveryResponsePhase
     StaleConnection.IdleCloseIsRetriedOnAFreshConnection
+    SweepAgainstFourSlots.*
     TokenLabFixture.SameEventsWhereverTheReadsEnd
     WarmupExclusionIntegration.SlowWarmupDoesNotAffectMeasuredStatistics)
 list(JOIN slow_tests ":" slow_filter)

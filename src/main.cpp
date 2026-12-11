@@ -3,18 +3,17 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <variant>
+#include <vector>
 
 #include "tokstress/cli.hpp"
 #include "tokstress/config.hpp"
 #include "tokstress/engine/engine.hpp"
-#include "tokstress/report/csv_reporter.hpp"
-#include "tokstress/report/json_summary_reporter.hpp"
-#include "tokstress/report/jsonl_raw_reporter.hpp"
-#include "tokstress/report/multi_reporter.hpp"
-#include "tokstress/report/progress_reporter.hpp"
-#include "tokstress/report/stdout_table_reporter.hpp"
+#include "tokstress/engine/sweep_runner.hpp"
+#include "tokstress/report/run_reporter.hpp"
+#include "tokstress/report/sweep_report.hpp"
 
 namespace {
 
@@ -41,6 +40,104 @@ namespace {
         std::cerr << "  note: a run needs this fixed: " << problem << '\n';
     }
     return tokstress::exit_code::kSuccess;
+}
+
+/// Writes the run's settings, with the seed it uses, to `<output_dir>/config.toml`, so that
+/// `--config` on it repeats the run, then runs it. Throws if config.toml cannot be written.
+[[nodiscard]] tokstress::stats::RunSummary run_once(const tokstress::RunConfig& cfg,
+                                                    tokstress::report::Reporter& reporter) {
+    std::filesystem::create_directories(cfg.output_dir);
+    if (!write_config_file(cfg, std::filesystem::path(cfg.output_dir) / "config.toml")) {
+        throw std::runtime_error("cannot write the run's config.toml");
+    }
+    tokstress::engine::Engine engine(cfg);
+    return engine.run(reporter);
+}
+
+/// A single run: the summary table and the files in --output-dir.
+[[nodiscard]] int run_single(const tokstress::RunConfig& cfg) {
+    using namespace tokstress;
+    auto reporter = report::make_run_reporter(/*summary_table=*/true);
+    const auto summary = run_once(cfg, reporter);
+    if (summary.abort_reason) {
+        std::cerr << "error: run aborted: " << *summary.abort_reason << '\n';
+        return exit_code::kFailure;
+    }
+    const bool all_failed =
+        summary.total_requests > 0 && summary.error_count() == summary.total_requests;
+    return all_failed ? exit_code::kFailure : exit_code::kSuccess;
+}
+
+/// What the sweep will do, and warnings that are better seen before it starts.
+void print_sweep_plan(const tokstress::RunConfig& cfg, const std::vector<double>& levels) {
+    using namespace tokstress;
+    const std::string_view name = engine::level_name(cfg);
+    std::string listed;
+    for (const double level : levels) {
+        listed += (listed.empty() ? "" : ", ") + format_level(level);
+    }
+    const auto per_step = cfg.warmup + cfg.duration;
+    std::cerr << "tokstress: sweep: " << levels.size() << " levels of " << name << " (" << listed
+              << "), each " << format_duration(per_step) << " plus up to "
+              << format_duration(cfg.drain_timeout) << " drain; at most "
+              << format_duration(per_step * static_cast<long>(levels.size()))
+              << " plus drain if every level runs\n";
+    switch (engine::knee_basis(cfg)) {
+        case engine::KneeBasis::Slo:
+            std::cerr << "tokstress: sweep: a level passes with goodput >= "
+                      << cfg.sweep.min_goodput * 100.0 << "%\n";
+            break;
+        case engine::KneeBasis::Throughput:
+            std::cerr << "tokstress: warning: no --slo-* set, so the knee is where output tok/s "
+                         "grows by less than "
+                      << cfg.sweep.plateau * 100.0
+                      << "% (--sweep-plateau); set SLOs to find the knee by latency\n";
+            break;
+        case engine::KneeBasis::None:
+            std::cerr << "tokstress: warning: no --slo-* set and --sweep-plateau is 0: every "
+                         "level runs and there is no knee\n";
+            break;
+    }
+    const RunConfig defaults;
+    const bool closed = cfg.mode == LoadMode::ClosedLoop;
+    if (closed ? cfg.concurrency != defaults.concurrency : cfg.rate_per_s != defaults.rate_per_s) {
+        std::cerr << "tokstress: note: --" << (closed ? "concurrency" : "rate")
+                  << " is ignored: --sweep sets it per level\n";
+    }
+    if (const auto limit = engine::open_file_limit()) {
+        if (const auto w = engine::open_file_warning(cfg, levels.back(), *limit)) {
+            std::cerr << "tokstress: warning: " << *w << '\n';
+        }
+    }
+}
+
+/// A sweep: one run per level, a line per step, then the table and sweep.json / sweep.csv.
+[[nodiscard]] int run_sweep(const tokstress::RunConfig& cfg) {
+    using namespace tokstress;
+    engine::SweepRunner runner(
+        cfg,
+        [](const RunConfig& step, const engine::StepInfo& /*info*/) {
+            auto reporter = report::make_run_reporter(/*summary_table=*/false);
+            return run_once(step, reporter);
+        },
+        [&cfg](const engine::SweepResult& so_far, const engine::StepInfo& /*info*/) {
+            std::cout << report::format_sweep_step(so_far, cfg) << std::flush;
+        });
+    print_sweep_plan(cfg, runner.levels());
+
+    // The sweep's own settings: `--config` on them repeats the whole sweep.
+    std::filesystem::create_directories(cfg.output_dir);
+    if (!write_config_file(cfg, std::filesystem::path(cfg.output_dir) / "config.toml")) {
+        return exit_code::kFailure;
+    }
+    const auto result = runner.run();
+    std::cout << report::format_sweep_table(result, cfg) << std::flush;
+    report::write_sweep_files(result, cfg);
+    if (result.stop == engine::SweepStop::StartupFailed) {
+        std::cerr << "error: " << result.stop_detail.value_or("a sweep step could not start")
+                  << '\n';
+    }
+    return result.failed() ? exit_code::kFailure : exit_code::kSuccess;
 }
 
 }  // namespace
@@ -78,28 +175,7 @@ int main(int argc, char** argv) {
     }
 
     try {
-        report::MultiReporter reporter;
-        reporter.add(std::make_unique<report::ProgressReporter>());
-        reporter.add(std::make_unique<report::StdoutTableReporter>());
-        reporter.add(std::make_unique<report::JsonSummaryReporter>());
-        reporter.add(std::make_unique<report::JsonlRawReporter>());
-        reporter.add(std::make_unique<report::CsvReporter>());
-
-        // The settings of this run, with the seed it uses: `--config` on it repeats the run.
-        std::filesystem::create_directories(cfg.output_dir);
-        if (!write_config_file(cfg, std::filesystem::path(cfg.output_dir) / "config.toml")) {
-            return exit_code::kFailure;
-        }
-
-        engine::Engine engine(cfg);
-        const auto summary = engine.run(reporter);
-        if (summary.abort_reason) {
-            std::cerr << "error: run aborted: " << *summary.abort_reason << '\n';
-            return exit_code::kFailure;
-        }
-        const bool all_failed =
-            summary.total_requests > 0 && summary.error_count() == summary.total_requests;
-        return all_failed ? exit_code::kFailure : exit_code::kSuccess;
+        return cfg.sweep.enabled() ? run_sweep(cfg) : run_single(cfg);
     } catch (const std::exception& e) {
         std::cerr << "error: " << e.what() << '\n';
         return exit_code::kFailure;

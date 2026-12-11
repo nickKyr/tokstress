@@ -14,7 +14,7 @@ worker thread drives thousands of concurrent streams from a single machine while
 a millisecond to the latencies it reports. It ships as one standalone binary, with no Python or
 other runtime to install.
 
-**Contents:** [Why tokstress](#why-tokstress) · [How accurate is it?](#how-accurate-is-it) · [Example results](#example-results) · [Quick start](#quick-start) · [Standalone binaries](#standalone-binaries) · [Example output](#example-output) · [CLI reference](#cli-reference) · [How to read the metrics](#how-to-read-the-metrics) · [Load modes](#load-modes) · [more…](#benchmarks)
+**Contents:** [Why tokstress](#why-tokstress) · [How accurate is it?](#how-accurate-is-it) · [Example results](#example-results) · [Quick start](#quick-start) · [Standalone binaries](#standalone-binaries) · [Example output](#example-output) · [CLI reference](#cli-reference) · [How to read the metrics](#how-to-read-the-metrics) · [Load modes](#load-modes) · [Sweep mode](#sweep-mode-finding-the-knee) · [more…](#benchmarks)
 
 ## Why tokstress
 
@@ -229,6 +229,15 @@ load:
   --seed N                         PRNG seed (default: random per run, printed at startup); the same
                                    seed sends the same prompts
 
+sweep (see "Sweep mode"):
+  --sweep LEVELS               one run per load level, low to high, stopping at the knee: the level
+                                 is --concurrency in closed loop, --rate in open loop. A list
+                                 (1,4,16) or a range: 1:1024:x2 doubles, 2:10:+2 adds, up to at
+                                 most the end (1:1000:x2 stops at 512)
+  --sweep-min-goodput X          with --slo-*: a level passes if goodput >= X (default 0.9)
+  --sweep-plateau X              without: a level passes if it raises output tok/s by >= X over the
+                                   previous one (default 0.05; 0 = off, every level runs, no knee)
+
 workload:
   --workload KIND                   synthetic (default) | jsonl
   --dataset PATH                     JSONL file (ShareGPT-style or {"messages": [...]})
@@ -317,6 +326,11 @@ max-idle = "3s"
 pin-threads = false
 # seed = 42                        # default: random per run
 
+# Sweep (see "Sweep mode"); "" = a single run
+sweep = ""                         # e.g. "1:1024:x2" or "1,4,16,64"
+sweep-min-goodput = 0.9
+sweep-plateau = 0.05
+
 # Workload
 workload = "synthetic"             # or "jsonl", with dataset = "path.jsonl"
 input-dist = "fixed"               # "fixed", "uniform" or "normal"
@@ -377,8 +391,8 @@ tokstress --config tokstress.toml       # the same run
 
 | code | meaning |
 |---|---|
-| 0 | the run finished (some requests may have failed: see the summary), or `--help`, `--version`, `--write-config` |
-| 1 | the run failed: aborted by `--abort-after`, no connection could be opened at startup, the host could not be resolved, every request failed, or an output file could not be written |
+| 0 | the run finished (some requests may have failed: see the summary), or `--help`, `--version`, `--write-config`. A sweep that found the knee, stopped past it (even if the server then failed or stopped responding), or passed every level |
+| 1 | the run failed: aborted by `--abort-after`, no connection could be opened at startup, the host could not be resolved, every request failed, or an output file could not be written. A sweep fails if a level could not start, or if no level passed (the first one already missed the SLO, failed, was aborted or saturated the client) |
 | 2 | nothing ran: a bad flag or value, a bad config file, or an invalid configuration (e.g. no `--model`) |
 
 ## How to read the metrics
@@ -564,6 +578,90 @@ Each request's response is written as received, status line, headers and body wi
 to `dumps/<seq>.http` (`000042.http`), where `seq` is the one in `raw.jsonl`. The files are written on
 a separate thread, so the measurement is not slowed down, but they take disk space: use it for short
 runs. Requests still in flight when the drain ends are not written.
+
+## Sweep mode: finding the knee
+
+How much load can the server take? `--sweep` answers it in one command: it runs one complete,
+ordinary run per load level, from low to high, and stops at the **knee**, the highest level the
+server still handles well:
+
+```bash
+tokstress --url http://localhost:8000/v1 --model m --sweep 1:1024:x2 \
+    --slo-ttft 500ms --slo-tpot 50ms --duration 60s --warmup 10s
+```
+
+The level is `--concurrency` in closed loop and `--rate` in open loop (`--mode poisson` or
+`constant_rate`). Give the levels as a list (`--sweep 1,4,16,64`) or as a range: `1:1024:x2` doubles
+from 1 to 1024, `2:20:+2` adds 2 from 2 to 20. A range never goes above its end, and the end is a
+level only if the steps reach it exactly: `1:1000:x2` stops at 512, without adding 1000. In closed
+loop, range values are rounded to whole numbers (`1:10:x1.5` is 1, 2, 3, 5, 8). At most 100 levels.
+
+**Use a wide doubling range.** The sweep stops at the first level that misses the criterion, so
+levels above the knee never run: `1:1024:x2` costs no more than `1:64:x2` against a server whose knee
+is at 32, and does not stop short against a faster one.
+
+A level **passes**:
+
+- with `--slo-*` set: if its goodput is at least `--sweep-min-goodput` (default 0.9, i.e. 90% of
+  requests met every SLO). The knee is the last level that passed;
+- without SLOs: if it raised output tok/s by at least `--sweep-plateau` (default 5%) over the
+  previous level. The **throughput knee** is the last level that still added throughput: past it,
+  more load only adds queueing. Set SLOs to judge the knee by what users wait for instead;
+  `--sweep-plateau 0` runs every level and reports no knee.
+
+The sweep also stops when a level fails outright: every request failed, the run was aborted
+(`--abort-after`: the server stopped responding), the client was saturated (tokstress fell behind,
+so higher levels would measure tokstress; in open loop try `--precise-timers`, see
+[Timer precision](#timer-precision)), or the level could not start. A server that fails under
+overload after a level passed is past its knee: that level is reported as the knee.
+
+Against the mock server with `--max-parallel 4` (4 requests generate at once, the rest queue, so
+TTFT jumps once the load exceeds 4) and `--slo-ttft 80ms`:
+
+```
+sweep [1/11] concurrency 1: 5.00 req/s, 80.0 tok/s, TTFT p99 51.9ms, TPOT p50 10.4ms, goodput 100.0% -> passed
+sweep [2/11] concurrency 2: 10.00 req/s, 160.0 tok/s, TTFT p99 51.9ms, TPOT p50 10.5ms, goodput 100.0% -> passed
+sweep [3/11] concurrency 4: 20.00 req/s, 320.0 tok/s, TTFT p99 52.0ms, TPOT p50 10.5ms, goodput 100.0% -> passed
+sweep [4/11] concurrency 8: 20.00 req/s, 320.0 tok/s, TTFT p99 257.7ms, TPOT p50 10.3ms, goodput 0.0% -> goodput < 90%
+
+=== tokstress sweep: concurrency ===
+criterion: goodput >= 90% against the SLOs
+  concurrency    req/s     tok/s  TTFT p50  TTFT p99  TPOT p50   ITL p99   E2E p50  errors  goodput  result
+            1     5.00      80.0    51.2ms    51.9ms    10.4ms    10.6ms   207.5ms    0.0%   100.0%  passed
+            2    10.00     160.0    51.2ms    51.9ms    10.5ms    10.7ms   208.1ms    0.0%   100.0%  passed
+            4    20.00     320.0    51.2ms    52.0ms    10.5ms    11.0ms   208.3ms    0.0%   100.0%  passed  <- knee  <- peak tok/s
+            8    20.00     320.0   256.2ms   257.7ms    10.3ms    10.9ms   411.0ms    0.0%     0.0%  goodput < 90%
+  not run: 16, 32, 64, 128, 256, 512, 1024
+stopped: below_goodput
+knee: concurrency 4 (goodput 100.0% >= 90%)
+the limit is between 4 and 8: a sweep measures only the listed levels; sweep that range with a finer list to narrow it down
+peak throughput: concurrency 4 (320.0 tok/s)
+```
+
+Against a real server, [llama.cpp on a Mac](https://github.com/nickKyr/tokstress/blob/main/docs/examples/llamacpp-sweep-mac-2026-12-10.md)
+finds the knee at concurrency 4, the server's 4 slots, with and without SLOs, and narrows it down
+with a second, finer sweep. `tools/plot_sweep.py` charts any sweep from its `sweep.json`.
+
+**The knee is always one of the levels you listed.** The real limit lies somewhere between the knee
+and the next level, which missed the criterion; to narrow it down, sweep that range with a finer
+list (`--sweep 4,5,6,7,8`). If every level passes, there is no knee to report: the output says *no
+knee found: every level met the SLO (highest tested: N); rerun with higher levels*.
+
+Every level is a complete run with its own pre-warm, `--warmup` and drain; everything except the
+level stays fixed (workers, workload, timeouts). Each level uses its own seed (the `--seed`, or the
+random one, plus the level's index), so no level resends another's prompts, which the server would
+answer from its prompt cache (see [Prompts and the prompt cache](#prompts-and-the-prompt-cache)).
+At startup tokstress prints the levels and the longest possible duration, and warns if the highest
+level needs more connections than the open-file limit allows (`ulimit -n`).
+
+Outputs, in `--output-dir`:
+
+| file | contents |
+|---|---|
+| `step-01-c1/`, `step-02-c2/`, ... (`-r<rate>` in open loop) | each level's usual files: `summary.json`, `raw.jsonl`, `report.csv`, and `config.toml`, which repeats that one level |
+| `sweep.json` | `level_name` (`concurrency` or `rate`), `levels` (planned), `knee_basis` (`slo`, `throughput` or `null`), `min_goodput` / `plateau` (whichever applies, else `null`), `stop_reason` (`completed`, `below_goodput`, `plateau`, `client_saturated`, `all_failed`, `aborted`, `startup_failed`) and `stop_detail`, `knee` and `peak_throughput` (`{"step", "level"}` or `null`), `next_level` (the level after the knee), `all_passed`, and `steps`: per level its `step`, `level`, `output_dir`, `passed` and its full `summary` (the same object as its `summary.json`) |
+| `sweep.csv` | one row per level: req/s, tok/s, TTFT p50/p99, TPOT p50, ITL p99, E2E p50, error rate, goodput, client_saturated, passed: the table to plot |
+| `config.toml` | the sweep's settings: `--config` on it repeats the whole sweep |
 
 ## Benchmarks
 

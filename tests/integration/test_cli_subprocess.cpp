@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 
 #include "tokstress/mock/mock_server.hpp"
@@ -277,5 +278,66 @@ TEST(CliSubprocess, TheRunsConfigIsWrittenAndTheApiKeyIsInNoConfigFile) {
         EXPECT_EQ(text.find("sk-secret-key-in-the-env"), std::string::npos) << text;
     }
     std::filesystem::remove_all(dir);
+    std::filesystem::remove(log);
+}
+
+TEST(CliSubprocess, SweepWritesEveryStepAndTheSweepFilesAndExitsZero) {
+    tokstress::mock::MockConfig mock_cfg;
+    mock_cfg.ttft = std::chrono::milliseconds(5);
+    mock_cfg.output_tokens = 2;
+    tokstress::mock::MockServer server(mock_cfg);
+    server.start();
+
+    const std::string out_dir = (std::filesystem::temp_directory_path() /
+                                 ("tokstress_cli_sweep_" + std::to_string(::getpid())))
+                                    .string();
+    std::filesystem::remove_all(out_dir);
+    const std::string log = temp_log_path();
+    const std::string args = "--url " + server.base_url() +
+                             "/v1 --model m --sweep 1,2 --slo-ttft 1s --duration 300ms "
+                             "--no-progress --output-dir " +
+                             out_dir;
+    EXPECT_EQ(run_cli(args, log), 0);
+    for (const char* file : {"config.toml", "sweep.json", "sweep.csv", "step-01-c1/summary.json",
+                             "step-01-c1/config.toml", "step-02-c2/raw.jsonl"}) {
+        EXPECT_TRUE(std::filesystem::exists(out_dir + "/" + file)) << file;
+    }
+    std::ifstream log_file(log);
+    const std::string output((std::istreambuf_iterator<char>(log_file)),
+                             std::istreambuf_iterator<char>());
+    EXPECT_NE(output.find("sweep [2/2] concurrency 2:"), std::string::npos) << output;
+    EXPECT_NE(output.find("no knee found: every level met the SLO (highest tested: 2)"),
+              std::string::npos)
+        << output;
+    EXPECT_EQ(output.find("=== tokstress summary ==="), std::string::npos)
+        << "a sweep prints its own table, not each step's";
+
+    std::filesystem::remove_all(out_dir);
+    std::filesystem::remove(log);
+}
+
+TEST(CliSubprocess, SweepThatCannotStartExitsOneAndStillWritesSweepJson) {
+    const std::string out_dir = (std::filesystem::temp_directory_path() /
+                                 ("tokstress_cli_sweep_fail_" + std::to_string(::getpid())))
+                                    .string();
+    std::filesystem::remove_all(out_dir);
+    const std::string log = temp_log_path();
+    EXPECT_EQ(run_cli("--url http://127.0.0.1:1/v1 --model m --sweep 1,2 --duration 300ms "
+                      "--connect-timeout 1s --no-progress --output-dir " +
+                          out_dir,
+                      log),
+              1);
+    std::ifstream sweep(out_dir + "/sweep.json");
+    const std::string json((std::istreambuf_iterator<char>(sweep)),
+                           std::istreambuf_iterator<char>());
+    EXPECT_NE(json.find("\"stop_reason\": \"startup_failed\""), std::string::npos) << json;
+
+    std::filesystem::remove_all(out_dir);
+    std::filesystem::remove(log);
+}
+
+TEST(CliSubprocess, InvalidSweepFailsValidationWithExitTwo) {
+    const std::string log = temp_log_path();
+    EXPECT_EQ(run_cli("--url http://localhost:1 --model m --sweep 16,4", log), 2);
     std::filesystem::remove(log);
 }

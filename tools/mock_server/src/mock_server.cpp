@@ -184,6 +184,45 @@ asio::awaitable<void> MockServer::token_delay(Duration d) {
     co_await timer.async_wait(asio::as_tuple(asio::use_awaitable));
 }
 
+asio::awaitable<void> MockServer::acquire_slot() {
+    if (active_streams_ < default_config_.max_parallel) {
+        ++active_streams_;
+        co_return;
+    }
+    // Woken by release_slot(), which hands its slot over without freeing it, so a request that
+    // arrives meanwhile cannot overtake the queue.
+    asio::steady_timer timer(io_context_, asio::steady_timer::time_point::max());
+    // Unregisters even if the coroutine is destroyed while suspended (server shutdown).
+    struct Registration {
+        std::deque<asio::steady_timer*>& waiters;
+        asio::steady_timer* timer;
+        Registration(std::deque<asio::steady_timer*>& w, asio::steady_timer* t)
+            : waiters(w), timer(t) {
+            waiters.push_back(timer);
+        }
+        ~Registration() {
+            const auto it = std::find(waiters.begin(), waiters.end(), timer);
+            if (it != waiters.end()) {
+                waiters.erase(it);
+            }
+        }
+        Registration(const Registration&) = delete;
+        Registration& operator=(const Registration&) = delete;
+    };
+    const Registration registration(slot_waiters_, &timer);
+    co_await timer.async_wait(asio::as_tuple(asio::use_awaitable));
+}
+
+void MockServer::release_slot() {
+    if (!slot_waiters_.empty()) {
+        asio::steady_timer* next = slot_waiters_.front();
+        slot_waiters_.pop_front();
+        next->cancel();
+        return;
+    }
+    --active_streams_;
+}
+
 asio::awaitable<void> MockServer::accept_loop() {
     // `co_spawn(..., asio::detached)` has nowhere to deliver an exception - left uncaught
     // anywhere in this call chain, asio calls std::terminate() and takes the whole process down
@@ -522,10 +561,26 @@ asio::awaitable<void> MockServer::serve_connection_impl(asio::ip::tcp::socket& s
             effective.ttft_jitter = Duration::zero();
             effective.itl_jitter = Duration::zero();
         }
+        // --max-parallel: wait for a slot, held until this response ends. The TTFT and the send
+        // delay then count from getting it, as a real server's prefill starts with its slot.
+        TimePoint ttft_from = received_at;
+        struct SlotRelease {
+            explicit SlotRelease(MockServer* s) : server(s) {}
+            ~SlotRelease() { server->release_slot(); }
+            SlotRelease(const SlotRelease&) = delete;
+            SlotRelease& operator=(const SlotRelease&) = delete;
+            MockServer* server;
+        };
+        std::optional<SlotRelease> slot;  // set only once held: a waiter never releases
+        if (default_config_.max_parallel > 0) {
+            co_await acquire_slot();
+            slot.emplace(this);
+            ttft_from = tokstress::now();
+        }
         const Duration ttft = jitter(rng, effective.ttft, effective.ttft_jitter);
         co_await token_delay(ttft);
         if (effective.output_tokens > 0) {
-            const Duration late = tokstress::now() - (received_at + ttft);
+            const Duration late = tokstress::now() - (ttft_from + ttft);
             std::lock_guard<std::mutex> lock(received_mutex_);
             send_delays_.push_back(late);
         }

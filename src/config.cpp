@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <nlohmann/json.hpp>
@@ -29,7 +31,141 @@ constexpr std::array<std::string_view, 6> kOwnBodyFields = {
     return std::string(s.substr(b, e - b));
 }
 
+/// A finite number filling all of `text` (spaces around it aside), or nullopt.
+[[nodiscard]] std::optional<double> parse_number(std::string_view text) {
+    const std::string s = trim(text);
+    if (s.empty()) {
+        return std::nullopt;
+    }
+    char* end = nullptr;
+    const double value = std::strtod(s.c_str(), &end);
+    if (end != s.c_str() + s.size() || !std::isfinite(value)) {
+        return std::nullopt;
+    }
+    return value;
+}
+
+/// Splits `text` at every `separator`.
+[[nodiscard]] std::vector<std::string_view> split(std::string_view text, char separator) {
+    std::vector<std::string_view> parts;
+    std::size_t begin = 0;
+    for (;;) {
+        const std::size_t at = text.find(separator, begin);
+        parts.push_back(text.substr(begin, at == std::string_view::npos ? at : at - begin));
+        if (at == std::string_view::npos) {
+            return parts;
+        }
+        begin = at + 1;
+    }
+}
+
+using LevelsOrError = std::variant<std::vector<double>, std::string>;
+
+[[nodiscard]] LevelsOrError too_many_levels() {
+    return "more than " + std::to_string(kMaxSweepLevels) + " levels";
+}
+
+/// "1,4,16": strictly increasing, > 0, whole numbers in closed loop.
+[[nodiscard]] LevelsOrError parse_level_list(std::string_view spec, bool whole) {
+    std::vector<double> levels;
+    for (const auto part : split(spec, ',')) {
+        const auto value = parse_number(part);
+        if (!value) {
+            return "'" + trim(part) + "' is not a number";
+        }
+        if (*value <= 0.0) {
+            return "levels must be > 0, not " + trim(part);
+        }
+        if (whole && *value != std::floor(*value)) {
+            return "closed-loop levels are concurrencies, so whole numbers: not " + trim(part);
+        }
+        if (!levels.empty() && *value <= levels.back()) {
+            return "levels must increase: " + format_level(*value) + " after " +
+                   format_level(levels.back());
+        }
+        levels.push_back(*value);
+        if (levels.size() > kMaxSweepLevels) {
+            return too_many_levels();
+        }
+    }
+    return levels;
+}
+
+/// "start:end:xF" or "start:end:+S".
+[[nodiscard]] LevelsOrError parse_level_range(std::string_view spec, bool whole) {
+    const std::string usage = "a range is start:end:xFACTOR or start:end:+STEP, e.g. 1:1024:x2";
+    const auto parts = split(spec, ':');
+    if (parts.size() != 3) {
+        return usage;
+    }
+    const auto start = parse_number(parts[0]);
+    const auto end = parse_number(parts[1]);
+    const std::string step_text = trim(parts[2]);
+    if (!start || !end || step_text.size() < 2 || (step_text[0] != 'x' && step_text[0] != '+')) {
+        return usage;
+    }
+    const bool multiply = step_text[0] == 'x';
+    const auto step = parse_number(std::string_view(step_text).substr(1));
+    if (!step) {
+        return usage;
+    }
+    if (*start <= 0.0) {
+        return "the range must start above 0";
+    }
+    if (whole && *start < 1.0) {
+        return "closed-loop levels are concurrencies: the range must start at 1 or more";
+    }
+    if (*end < *start) {
+        return "the range must end at or above its start";
+    }
+    if (multiply ? *step <= 1.0 : *step <= 0.0) {
+        return multiply ? "the factor must be > 1" : "the step must be > 0";
+    }
+    // Every value from start to end, computed from the index rather than accumulated, so that
+    // rounding errors do not add up. In closed loop many values can round to the same level;
+    // the attempts are capped so that a factor like x1.0000001 ends with an error, not a hang.
+    constexpr std::size_t kMaxAttempts = 100'000;
+    const double limit = *end * (1.0 + 1e-9);
+    std::vector<double> levels;
+    for (std::size_t i = 0;; ++i) {
+        if (i == kMaxAttempts) {
+            return too_many_levels();
+        }
+        const auto n = static_cast<double>(i);
+        double value = multiply ? *start * std::pow(*step, n) : *start + n * *step;
+        if (value > limit) {
+            break;
+        }
+        value = whole ? std::round(value) : std::round(value * 1e9) / 1e9;
+        if (!levels.empty() && value <= levels.back()) {
+            continue;
+        }
+        levels.push_back(value);
+        if (levels.size() > kMaxSweepLevels) {
+            return too_many_levels();
+        }
+    }
+    return levels;
+}
+
 }  // namespace
+
+std::string format_level(double level) {
+    std::array<char, 32> text{};
+    std::snprintf(text.data(), text.size(), "%.10g", level);
+    return text.data();
+}
+
+std::variant<std::vector<double>, std::string> parse_sweep_levels(std::string_view spec,
+                                                                  LoadMode mode) {
+    const std::string text = trim(spec);
+    if (text.empty()) {
+        return std::string("no levels");
+    }
+    const bool whole = mode == LoadMode::ClosedLoop;
+    return text.find(':') != std::string::npos ? parse_level_range(text, whole)
+                                               : parse_level_list(text, whole);
+}
 
 std::uint64_t random_seed() {
     std::random_device device;
@@ -132,10 +268,12 @@ std::vector<std::string> validate(const RunConfig& cfg) {
     if (cfg.model.empty()) {
         problems.emplace_back("--model must not be empty");
     }
-    if (cfg.mode == LoadMode::ClosedLoop && cfg.concurrency == 0) {
+    // With --sweep, each level sets --concurrency or --rate.
+    if (!cfg.sweep.enabled() && cfg.mode == LoadMode::ClosedLoop && cfg.concurrency == 0) {
         problems.emplace_back("--concurrency must be > 0 in closed_loop mode");
     }
-    if ((cfg.mode == LoadMode::Poisson || cfg.mode == LoadMode::ConstantRate) &&
+    if (!cfg.sweep.enabled() &&
+        (cfg.mode == LoadMode::Poisson || cfg.mode == LoadMode::ConstantRate) &&
         cfg.rate_per_s <= 0.0) {
         problems.emplace_back("--rate must be > 0 in poisson and constant_rate mode");
     }
@@ -175,6 +313,18 @@ std::vector<std::string> validate(const RunConfig& cfg) {
         if (auto error = extra_body_error(cfg.extra_body)) {
             problems.push_back("--extra-body: " + *error);
         }
+    }
+    if (cfg.sweep.enabled()) {
+        const auto levels = parse_sweep_levels(cfg.sweep.levels, cfg.mode);
+        if (const auto* error = std::get_if<std::string>(&levels)) {
+            problems.push_back("--sweep: " + *error);
+        }
+    }
+    if (!(cfg.sweep.min_goodput > 0.0 && cfg.sweep.min_goodput <= 1.0)) {
+        problems.emplace_back("--sweep-min-goodput must be > 0 and <= 1");
+    }
+    if (!(cfg.sweep.plateau >= 0.0)) {
+        problems.emplace_back("--sweep-plateau must be >= 0");
     }
     return problems;
 }

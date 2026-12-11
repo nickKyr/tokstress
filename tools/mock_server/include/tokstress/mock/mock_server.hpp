@@ -3,6 +3,7 @@
 #include <asio.hpp>
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -82,6 +83,11 @@ struct MockConfig {
     /// clock" and "the server's request count" the way a count-based ramp would have.
     Duration slow_duration = Duration::zero();
     Duration slow_ttft = std::chrono::seconds(1);
+
+    /// At most this many requests generate at once, like llama.cpp's `--parallel` (0 ==
+    /// unlimited). The rest wait in FIFO order after their headers, so their TTFT grows with the
+    /// load: a server with a knee, for sweep tests. Server-wide only.
+    std::uint32_t max_parallel = 0;
 };
 
 /// One accepted request, recorded for test assertions (`GET /__stats`).
@@ -141,6 +147,10 @@ private:
     void run_event_loop();
     /// Waits for `d`, polling for the last `MockConfig::spin` of it.
     asio::awaitable<void> token_delay(Duration d);
+    /// Waits for one of `MockConfig::max_parallel` slots, in arrival order.
+    asio::awaitable<void> acquire_slot();
+    /// Hands the slot to the longest waiter, or frees it.
+    void release_slot();
     asio::awaitable<void> accept_loop();
     asio::awaitable<void> serve_connection(asio::ip::tcp::socket socket);
     asio::awaitable<void> serve_connection_impl(asio::ip::tcp::socket& socket);
@@ -150,6 +160,8 @@ private:
     /// destructor destroys suspended coroutines that still unregister themselves here.
     std::multiset<TimePoint> deadlines_;
     std::set<asio::ip::tcp::socket*> open_sockets_;  ///< likewise
+    std::deque<asio::steady_timer*> slot_waiters_;   ///< likewise; requests waiting for a slot
+    std::uint32_t active_streams_ = 0;               ///< slots in use; event-loop thread only
     asio::io_context io_context_;
     std::unique_ptr<asio::ip::tcp::acceptor> acceptor_;
     std::thread thread_;

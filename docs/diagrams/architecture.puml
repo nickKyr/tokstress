@@ -10,6 +10,7 @@ component "tokstress CLI\n(src/main.cpp, src/cli.cpp)" as cli
 
 package "tokstress library" {
   component "config\nRunConfig, validation, SLOs" as config
+  component "SweepRunner\none run per load level, knee" as sweep
   component "Engine\nrun timeline, drain" as engine
   component "Worker\n1 io_context, no sharing" as worker
 
@@ -39,7 +40,10 @@ component "inference server\nvLLM | SGLang | llama.cpp | TGI" as server
 
 user --> cli : flags, TOML config file
 cli --> config
-cli --> engine : RunConfig
+cli --> engine : RunConfig (single run)
+cli --> sweep : RunConfig with --sweep
+sweep --> engine : one run per level\n(via the CLI's RunStep)
+sweep --> stats : knee, stop rules on RunSummary
 cli ..> misc : CLI11 (flags and config file)
 
 engine --> worker : spawn W
@@ -64,4 +68,5 @@ net --> mock : HTTP/1.1 SSE (tests, benchmarks)
 mock ..> asio
 
 reporter --> user : table, summary.json, raw.jsonl, report.csv
+sweep --> user : sweep table, sweep.json, sweep.csv
 @enduml

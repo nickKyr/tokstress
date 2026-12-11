@@ -69,6 +69,16 @@ package report {
   Reporter <|.. CsvReporter
   Reporter <|.. MultiReporter
   MultiReporter o--> "*" Reporter
+  class run_reporter_factory <<function>> {
+    + make_run_reporter(summary_table : bool) : MultiReporter
+  }
+  run_reporter_factory ..> MultiReporter : progress, json, jsonl, csv\n(+ table for a single run)
+  class sweep_report <<functions>> {
+    + format_sweep_step(step, info) : string
+    + format_sweep_table(result) : string
+    + write_sweep_files(result, base)
+  }
+  note bottom of sweep_report : sweep.json embeds each step's\nsummary.json via summary_json()
 }
 
 package engine {
@@ -116,6 +126,59 @@ package engine {
   Worker --> BackendAdapter
   Worker --> ConnectionPool
   Worker --> WorkerRecorder
+
+  class SweepRunner {
+    + SweepRunner(base : RunConfig, run_step : RunStep, on_step : OnStep)
+    + levels() : vector<double>
+    + run() : SweepResult
+  }
+  note right of SweepRunner : RunStep = function<RunSummary(RunConfig, StepInfo)>;\nthe CLI's runs an Engine with make_run_reporter(),\ntests' return canned summaries
+  class SweepResult {
+    + levels : vector<double>
+    + steps : vector<SweepStep>
+    + stop : SweepStop
+    + stop_detail : optional<string>
+    + basis : KneeBasis
+    + knee, peak_throughput : optional<size_t>
+    + all_passed : bool
+    + failed() : bool
+  }
+  enum KneeBasis {
+    Slo
+    Throughput
+    None
+  }
+  class SweepStep {
+    + level : double
+    + output_dir : string
+    + summary : RunSummary
+    + passed : bool
+  }
+  enum SweepStop {
+    Completed
+    BelowGoodput
+    Plateau
+    ClientSaturated
+    AllFailed
+    Aborted
+    StartupFailed
+  }
+  class sweep_functions <<free functions>> {
+    + sweep_levels(base) : vector<double>
+    + knee_basis(base) : KneeBasis
+    + step_config(base, levels, index) : RunConfig
+    + step_passes(steps, i, base) : bool
+    + stop_after(steps, base) : optional<SweepStop>
+    + conclude(result)
+    + open_file_warning(base, highest, limit) : optional<string>
+  }
+  SweepRunner --> RunConfig : base, with sweep levels
+  SweepRunner ..> sweep_functions
+  SweepRunner ..> Engine : one run per step (via RunStep)
+  SweepRunner --> SweepResult
+  SweepResult *--> "*" SweepStep
+  SweepResult --> SweepStop
+  SweepResult --> KneeBasis
 }
 
 package net {
@@ -230,4 +293,6 @@ enum FinishReason {
 StreamEvent ..> FinishReason
 WorkloadSource ..> GeneratedRequest
 BackendAdapter ..> StreamEvent
+' After the stats package, so that this refers to its RunSummary instead of creating one in engine.
+SweepStep *--> RunSummary
 @enduml

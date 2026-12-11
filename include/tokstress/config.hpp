@@ -1,8 +1,11 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <variant>
 #include <vector>
 
 #include "tokstress/time.hpp"
@@ -36,6 +39,25 @@ struct Slo {
 
     bool operator==(const Slo&) const = default;
 };
+
+/// `--sweep`: one run per load level, from low to high, to find the knee (`engine::SweepRunner`).
+struct SweepSettings {
+    /// The levels as given: a list ("1,4,16") or a range ("1:1024:x2", "2:10:+2"); empty == a
+    /// single run. Kept as text so a written config file shows what the user wrote.
+    std::string levels;
+    /// With an SLO: a step passes if its goodput is at least this (0-1).
+    double min_goodput = 0.9;
+    /// Without one: a step passes if its output tok/s is at least (1 + this) times the previous
+    /// step's; 0 == off (every level runs, no knee).
+    double plateau = 0.05;
+
+    [[nodiscard]] bool enabled() const noexcept { return !levels.empty(); }
+
+    bool operator==(const SweepSettings&) const = default;
+};
+
+/// The most levels one sweep may have.
+inline constexpr std::size_t kMaxSweepLevels = 100;
 
 struct RunConfig {
     std::string url = "http://localhost:8000/v1";
@@ -91,6 +113,8 @@ struct RunConfig {
     std::string output_dir = "results";
     bool progress = true;  ///< live terminal progress; auto-disabled when stdout is not a TTY
 
+    SweepSettings sweep;  ///< ignored by the engine: `SweepRunner` runs it once per level
+
     bool operator==(const RunConfig&) const = default;
 };
 
@@ -99,6 +123,17 @@ struct RunConfig {
 
 /// Writes a duration so that `parse_duration` reads it back exactly: "30s", "500ms", "0.25ms".
 [[nodiscard]] std::string format_duration(Duration d);
+
+/// The levels of a `--sweep` spec for `mode`, or why it cannot be used. A list ("1,4,16") must be
+/// strictly increasing and > 0, and whole numbers in closed loop. A range "start:end:xF" multiplies
+/// by F > 1, "start:end:+S" adds S > 0, from `start` up to at most `end`; in closed loop its values
+/// are rounded to whole numbers and duplicates dropped, for rates to 9 decimals. At most
+/// `kMaxSweepLevels` levels.
+[[nodiscard]] std::variant<std::vector<double>, std::string> parse_sweep_levels(
+    std::string_view spec, LoadMode mode);
+
+/// A level as text, without trailing zeros: "16", "2.5", "0.1". For messages and directory names.
+[[nodiscard]] std::string format_level(double level);
 
 /// Reads the API key from $TOKSTRESS_API_KEY, falling back to $OPENAI_API_KEY. Empty if neither
 /// is set - that is not itself a validation error (some mock/local servers need no key).

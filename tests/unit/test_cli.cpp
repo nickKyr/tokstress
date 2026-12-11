@@ -119,6 +119,9 @@ first-byte-timeout = "15s"
 ttft-timeout = "20s"
 request-timeout = "90s"
 drain-timeout = "10s"
+sweep = "1:64:x2"
+sweep-min-goodput = 0.8
+sweep-plateau = 0.1
 )";
 
 RunConfig every_key_config() {
@@ -157,6 +160,7 @@ RunConfig every_key_config() {
     cfg.ttft_timeout = 20s;
     cfg.request_timeout = 90s;
     cfg.drain_timeout = 10s;
+    cfg.sweep = {"1:64:x2", 0.8, 0.1};
     return cfg;
 }
 
@@ -277,7 +281,13 @@ TEST(CommandLine, EveryFlagSetsItsSetting) {
                                 "--request-timeout",
                                 "90s",
                                 "--drain-timeout",
-                                "10s"})
+                                "10s",
+                                "--sweep",
+                                "1:64:x2",
+                                "--sweep-min-goodput",
+                                "0.8",
+                                "--sweep-plateau",
+                                "0.1"})
                             .config;
     EXPECT_EQ(config, every_key_config());
 }
@@ -398,7 +408,7 @@ TEST(WriteConfig, HasEverySettingAndNeverTheApiKey) {
     EXPECT_EQ(text.find("sk-never-written"), std::string::npos);
     for (const std::string key :
          {"url=", "model=", "concurrency=", "slo-ttft=", "prewarm=true", "progress=true",
-          "drain-timeout=\"30s\"", "input-dist=\"fixed\""}) {
+          "drain-timeout=\"30s\"", "input-dist=\"fixed\"", "sweep=\"\"", "sweep-plateau=0.05"}) {
         EXPECT_NE(text.find("\n" + key), std::string::npos) << key;
     }
     EXPECT_EQ(text.find("\napi"), std::string::npos);

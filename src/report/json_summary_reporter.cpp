@@ -5,6 +5,8 @@
 #include <nlohmann/json.hpp>
 #include <optional>
 
+#include "summary_json.hpp"
+
 namespace tokstress::report {
 
 namespace {
@@ -24,8 +26,7 @@ nlohmann::json percentiles_json(const stats::Percentiles& p) {
 
 }  // namespace
 
-void JsonSummaryReporter::on_finish(const stats::RunSummary& summary,
-                                    std::span<const stats::RequestRecord> /*records*/) {
+nlohmann::json summary_json(const stats::RunSummary& summary, std::string_view extra_body) {
     nlohmann::json errors = nlohmann::json::object();
     for (const auto& [kind, count] : summary.errors_by_kind) {
         errors[std::string(to_string(kind))] = count;
@@ -41,7 +42,7 @@ void JsonSummaryReporter::on_finish(const stats::RunSummary& summary,
         return v ? nlohmann::json(*v) : nlohmann::json(nullptr);
     };
 
-    const nlohmann::json doc = {
+    return {
         {"schema_version", kSchemaVersion},
         {"total_requests", summary.total_requests},
         {"succeeded", summary.succeeded},
@@ -53,8 +54,8 @@ void JsonSummaryReporter::on_finish(const stats::RunSummary& summary,
         {"http_errors_by_status", http_errors},
         {"seed", summary.seed},
         {"seed_random", summary.seed_random},
-        {"extra_body", extra_body_.empty() ? nlohmann::json(nullptr)
-                                           : nlohmann::json::parse(extra_body_, nullptr, false)},
+        {"extra_body", extra_body.empty() ? nlohmann::json(nullptr)
+                                          : nlohmann::json::parse(extra_body, nullptr, false)},
         {"precise_timers", summary.precise_timers},
         {"client_saturated", summary.client_saturated()},
         {"retries", summary.retries},
@@ -87,10 +88,13 @@ void JsonSummaryReporter::on_finish(const stats::RunSummary& summary,
         {"connection_wait", percentiles_json(summary.connection_wait)},
         {"connection_waits", summary.connection_waits},
     };
+}
 
+void JsonSummaryReporter::on_finish(const stats::RunSummary& summary,
+                                    std::span<const stats::RequestRecord> /*records*/) {
     std::filesystem::create_directories(output_dir_);
     std::ofstream file(std::filesystem::path(output_dir_) / "summary.json");
-    file << doc.dump(2);
+    file << summary_json(summary, extra_body_).dump(2);
 }
 
 }  // namespace tokstress::report
