@@ -607,7 +607,9 @@ A level **passes**:
 - without SLOs: if it raised output tok/s by at least `--sweep-plateau` (default 5%) over the
   previous level. The **throughput knee** is the last level that still added throughput: past it,
   more load only adds queueing. Set SLOs to judge the knee by what users wait for instead;
-  `--sweep-plateau 0` runs every level and reports no knee.
+  `--sweep-plateau 0` runs every level and reports no knee. In closed loop, throughput can keep
+  rising slightly past the server's slot count, because queued requests keep the slots busy while
+  tokstress sends the next request, so on very short requests `--sweep-plateau` may need raising.
 
 The sweep also stops when a level fails outright: every request failed, the run was aborted
 (`--abort-after`: the server stopped responding), the client was saturated (tokstress fell behind,

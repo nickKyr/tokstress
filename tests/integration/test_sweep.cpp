@@ -28,6 +28,20 @@ mock::MockConfig slotted_mock(std::uint32_t slots) {
     return cfg;
 }
 
+/// Responses of 0.5 s: TTFT 80 ms, then 21 more tokens 20 ms apart. Long next to the client's
+/// turnaround between two requests of a stream (record, take the next request, send it), during
+/// which a slot idles when the concurrency equals the slots, so that idle share stays far below
+/// the 5% plateau even on a slow 2-core CI runner. With short responses it did not: concurrency 8
+/// kept the slots busy with its queue and gained more than 5% over 4.
+mock::MockConfig long_slotted_mock(std::uint32_t slots) {
+    mock::MockConfig cfg;
+    cfg.ttft = 80ms;
+    cfg.itl = 20ms;
+    cfg.output_tokens = 22;
+    cfg.max_parallel = slots;
+    return cfg;
+}
+
 stats::RunSummary run_closed_loop(const mock::MockServer& server, unsigned concurrency) {
     RunConfig cfg = test::config_for(server);
     cfg.concurrency = concurrency;
@@ -38,8 +52,8 @@ stats::RunSummary run_closed_loop(const mock::MockServer& server, unsigned concu
     return engine.run(null_reporter);
 }
 
-/// A sweep over 1, 2, 4, 8, 16 against a mock with 4 slots, writing its files to a temporary
-/// directory that is removed at the end.
+/// A sweep over 1, 2, 4, 8, 16 against a mock with 4 slots of 0.5 s responses, writing its files
+/// to a temporary directory that is removed at the end.
 class SweepAgainstFourSlots : public ::testing::Test {
 protected:
     void SetUp() override {
@@ -51,8 +65,11 @@ protected:
     [[nodiscard]] RunConfig base() const {
         RunConfig cfg = test::config_for(server_);
         cfg.sweep.levels = "1:16:x2";
-        cfg.duration = 800ms;
-        cfg.warmup = 300ms;
+        // Three response times, starting and ending halfway through one: the requests that count
+        // (sent in the window) are the same three per slot at concurrency 4 and 8, however late
+        // the client's turnaround makes each send, until it adds up to half a response (250 ms).
+        cfg.warmup = 250ms;
+        cfg.duration = 1500ms;
         cfg.output_dir = dir_.string();
         return cfg;
     }
@@ -66,7 +83,7 @@ protected:
         return runner.run();
     }
 
-    mock::MockServer server_{slotted_mock(4)};
+    mock::MockServer server_{long_slotted_mock(4)};
     std::filesystem::path dir_ =
         std::filesystem::temp_directory_path() / ("tokstress_sweep_" + std::to_string(::getpid()));
 };
@@ -91,7 +108,7 @@ TEST(MockMaxParallel, RequestsBeyondTheSlotsWaitForOne) {
 
 TEST_F(SweepAgainstFourSlots, WithAnSloTheKneeIsTheLastLevelWithinTheSlots) {
     RunConfig cfg = base();
-    cfg.slo.ttft = 80ms;
+    cfg.slo.ttft = 150ms;  // 80 ms within the slots; at 8, plus a 0.5 s wait in the queue
     const auto result = run(cfg);
     ASSERT_EQ(result.steps.size(), 4U) << "16 must not run";
     EXPECT_EQ(result.stop, engine::SweepStop::BelowGoodput);
