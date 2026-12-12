@@ -21,6 +21,7 @@ add_executable(
   unit/test_event_loop.cpp
   unit/test_sweep_runner.cpp
   unit/test_sweep_report.cpp
+  unit/test_failure_hint.cpp
   integration/test_closed_loop.cpp
   integration/test_poisson_rate.cpp
   integration/test_slo_goodput.cpp
@@ -68,6 +69,7 @@ set(slow_tests
     AbortAfter.TokensAreSignsOfLife
     ArrivalSpacing.*
     CliSubprocess.AbortAfterExitsOneWithAClearErrorAndPartialResults
+    CliSubprocess.AbortingDuringWarmupOn404sPrintsTheHint
     CliSubprocess.SweepWritesEveryStepAndTheSweepFilesAndExitsZero
     ClosedLoopBackoff.BrokenStreams
     ClosedLoopBackoff.HttpErrors

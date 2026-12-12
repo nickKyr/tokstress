@@ -12,6 +12,7 @@
 #include "tokstress/config.hpp"
 #include "tokstress/engine/engine.hpp"
 #include "tokstress/engine/sweep_runner.hpp"
+#include "tokstress/report/failure_hint.hpp"
 #include "tokstress/report/run_reporter.hpp"
 #include "tokstress/report/sweep_report.hpp"
 
@@ -59,13 +60,18 @@ namespace {
     using namespace tokstress;
     auto reporter = report::make_run_reporter(/*summary_table=*/true);
     const auto summary = run_once(cfg, reporter);
-    if (summary.abort_reason) {
-        std::cerr << "error: run aborted: " << *summary.abort_reason << '\n';
-        return exit_code::kFailure;
-    }
     const bool all_failed =
         summary.total_requests > 0 && summary.error_count() == summary.total_requests;
-    return all_failed ? exit_code::kFailure : exit_code::kSuccess;
+    if (summary.abort_reason) {
+        std::cerr << "error: run aborted: " << *summary.abort_reason << '\n';
+    }
+    if (summary.abort_reason || all_failed) {
+        if (const auto hint = report::not_found_hint(summary, cfg.url)) {
+            std::cerr << *hint << '\n';
+        }
+        return exit_code::kFailure;
+    }
+    return exit_code::kSuccess;
 }
 
 /// What the sweep will do, and warnings that are better seen before it starts.

@@ -203,6 +203,29 @@ TEST(SweepTable, ExplainsEachWayToEndWithoutAKnee) {
               std::string::npos);
 }
 
+TEST(SweepTable, AnAbortedOrAllFailedSweepOf404sGetsTheUrlAndModelHint) {
+    SweepResult r = knee_at_two();
+    r.steps.resize(1);
+    r.steps[0].passed = false;
+    auto& s = r.steps[0].summary;
+    s.succeeded = 0;
+    s.errors_by_kind = {{ErrorKind::HttpError, 20}};
+    s.http_errors_by_status = {{404, 20}};
+    RunConfig base = base_config();
+    base.url = "http://host:8000";
+    for (const SweepStop stop : {SweepStop::Aborted, SweepStop::AllFailed}) {
+        r.stop = stop;
+        engine::conclude(r);
+        const std::string table = report::format_sweep_table(r, base);
+        EXPECT_NE(table.find("hint: the server answered HTTP 404"), std::string::npos) << table;
+        EXPECT_NE(table.find("GET http://host:8000/models"), std::string::npos) << table;
+    }
+
+    s.http_errors_by_status = {{500, 20}};
+    const std::string table = report::format_sweep_table(r, base);
+    EXPECT_EQ(table.find("hint:"), std::string::npos) << table;
+}
+
 TEST(SweepTable, ASaturatedOpenLoopClientIsAdvisedToUsePreciseTimers) {
     SweepResult r = knee_at_two();
     r.steps.resize(1);

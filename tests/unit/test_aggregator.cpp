@@ -1,5 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <cstdint>
+#include <map>
+
 #include "tokstress/stats/aggregator.hpp"
 
 using namespace tokstress;
@@ -64,6 +67,37 @@ TEST(Aggregator, ComputesPercentilesFromKnownRecords) {
     // tpot = (150ms - 50ms) / (11 - 1) = 10ms
     EXPECT_NEAR(tokstress::to_millis(summary.tpot.p50), 10.0, 1.0);
     EXPECT_DOUBLE_EQ(summary.requests_per_s, 10.0);
+}
+
+TEST(Aggregator, WarmupFailuresAreTalliedApartFromTheStatistics) {
+    std::vector<RequestRecord> records;
+    for (int i = 0; i < 3; ++i) {
+        RequestRecord rec = make_record(std::chrono::milliseconds(10),
+                                        std::chrono::milliseconds(20), 0, /*warmup=*/true,
+                                        /*truncated=*/false, ErrorKind::HttpError);
+        rec.http_status = 404;
+        records.push_back(rec);
+    }
+    records.push_back(make_record(std::chrono::milliseconds(10), std::chrono::milliseconds(20), 0,
+                                  /*warmup=*/true, /*truncated=*/false, ErrorKind::Cancelled));
+    records.push_back(make_record(std::chrono::milliseconds(10), std::chrono::milliseconds(20), 2,
+                                  /*warmup=*/true));
+    RequestRecord measured = make_record(std::chrono::milliseconds(10),
+                                         std::chrono::milliseconds(20), 0, /*warmup=*/false,
+                                         /*truncated=*/false, ErrorKind::HttpError);
+    measured.http_status = 500;
+    records.push_back(measured);
+
+    const auto summary =
+        Aggregator::aggregate(records, Histogram{}, Histogram{}, Slo{}, std::chrono::seconds(1));
+    EXPECT_EQ(summary.total_requests, 1U);
+    EXPECT_EQ(summary.error_count(), 1U);
+    EXPECT_EQ(summary.http_errors_by_status, (std::map<std::uint16_t, std::uint64_t>{{500, 1}}));
+    EXPECT_EQ(
+        summary.warmup_errors_by_kind,
+        (std::map<ErrorKind, std::uint64_t>{{ErrorKind::HttpError, 3}, {ErrorKind::Cancelled, 1}}));
+    EXPECT_EQ(summary.warmup_http_errors_by_status,
+              (std::map<std::uint16_t, std::uint64_t>{{404, 3}}));
 }
 
 TEST(Aggregator, WarmupRecordsExcludedFromEveryStatistic) {

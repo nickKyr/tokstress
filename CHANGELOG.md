@@ -4,6 +4,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- A run (or sweep) that aborts or in which every request failed, mostly with HTTP 404, prints a
+  hint: check that `--url` ends in `/v1` and that `--model` is a model the server serves
+  (`GET <url>/models` lists them).
+
 ## [0.3.0] - 2026-12-11
 
 ### Added

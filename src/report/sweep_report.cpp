@@ -11,6 +11,7 @@
 
 #include "csv_field.hpp"
 #include "summary_json.hpp"
+#include "tokstress/report/failure_hint.hpp"
 
 namespace tokstress::report {
 
@@ -156,10 +157,15 @@ constexpr int kSweepSchemaVersion = 1;
                                name, level);
                 break;
             case SweepStop::Aborted:
-                fmt::format_to(it, "no knee: {} {} was aborted: {}\n", name, level, detail);
-                break;
             case SweepStop::AllFailed:
-                fmt::format_to(it, "no knee: no request succeeded at {} {}\n", name, level);
+                if (result.stop == SweepStop::Aborted) {
+                    fmt::format_to(it, "no knee: {} {} was aborted: {}\n", name, level, detail);
+                } else {
+                    fmt::format_to(it, "no knee: no request succeeded at {} {}\n", name, level);
+                }
+                if (const auto hint = not_found_hint(result.steps.back().summary, base.url)) {
+                    fmt::format_to(it, "{}\n", *hint);
+                }
                 break;
             case SweepStop::Plateau:
             case SweepStop::Completed:

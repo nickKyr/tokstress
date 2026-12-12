@@ -18,6 +18,11 @@ struct RunSummary {
     std::uint64_t truncated = 0;  ///< still in flight at the drain deadline; counted, not timed
     std::map<ErrorKind, std::uint64_t> errors_by_kind;
     std::map<std::uint16_t, std::uint64_t> http_errors_by_status;  ///< breakdown of `HttpError`
+    /// Failures of warm-up requests, by kind and by HTTP status. Not statistics (warm-up is
+    /// excluded from all of those, and from the reports): only to diagnose a run that failed, which
+    /// may have aborted before warm-up ended.
+    std::map<ErrorKind, std::uint64_t> warmup_errors_by_kind;
+    std::map<std::uint16_t, std::uint64_t> warmup_http_errors_by_status;
     std::uint64_t retries = 0;  ///< stale keep-alive connections retried; not errors by themselves
     bool precise_timers = false;  ///< `--precise-timers` was on; not comparable to runs without
     std::uint64_t seed = 0;       ///< the seed the run used, to repeat it

@@ -98,6 +98,7 @@ add_library(
   src/report/csv_reporter.cpp
   src/report/progress_reporter.cpp
   src/report/run_reporter.cpp
+  src/report/failure_hint.cpp
   src/report/sweep_report.cpp)
 add_library(tokstress::tokstress ALIAS tokstress)
 target_include_directories(

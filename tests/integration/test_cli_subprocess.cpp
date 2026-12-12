@@ -7,6 +7,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <utility>
 
 #include "tokstress/mock/mock_server.hpp"
 
@@ -101,6 +102,58 @@ TEST(CliSubprocess, AbortAfterExitsOneWithAClearErrorAndPartialResults) {
     EXPECT_TRUE(std::filesystem::exists(out_dir + "/summary.json"));
     std::filesystem::remove_all(out_dir);
     std::filesystem::remove(log);
+}
+
+namespace {
+
+/// Runs the CLI (for 300 ms unless `timing` says otherwise) against a mock that answers every
+/// request with HTTP `status`, and returns its exit code and output.
+std::pair<int, std::string> run_against_http_error(int status,
+                                                   const std::string& timing = "--duration 300ms") {
+    tokstress::mock::MockConfig mock_cfg;
+    mock_cfg.error_status = status;
+    tokstress::mock::MockServer server(mock_cfg);
+    server.start();
+    const std::string out_dir = (std::filesystem::temp_directory_path() /
+                                 ("tokstress_cli_http_error_" + std::to_string(::getpid())))
+                                    .string();
+    const std::string log = temp_log_path();
+    const int exit_code =
+        run_cli("--url " + server.base_url() + " --model m --concurrency 2 --no-progress " +
+                    timing + " --output-dir " + out_dir,
+                log);
+    std::ifstream file(log);
+    std::string contents((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    std::filesystem::remove_all(out_dir);
+    std::filesystem::remove(log);
+    return {exit_code, contents};
+}
+
+}  // namespace
+
+TEST(CliSubprocess, EveryRequestFailingWith404PrintsTheUrlAndModelHint) {
+    const auto [exit_code, output] = run_against_http_error(404);
+    EXPECT_EQ(exit_code, 1);
+    EXPECT_NE(output.find("hint: the server answered HTTP 404 (not found): check that --url ends "
+                          "in /v1 (e.g. http://host:8000/v1)"),
+              std::string::npos)
+        << output;
+    EXPECT_NE(output.find("/models lists them"), std::string::npos) << output;
+}
+
+TEST(CliSubprocess, AbortingDuringWarmupOn404sPrintsTheHint) {
+    // Warm-up requests are not in the statistics, but the hint counts their failures.
+    const auto [exit_code, output] =
+        run_against_http_error(404, "--warmup 30s --duration 1s --abort-after 1s");
+    EXPECT_EQ(exit_code, 1);
+    EXPECT_NE(output.find("error: run aborted"), std::string::npos) << output;
+    EXPECT_NE(output.find("hint: the server answered HTTP 404"), std::string::npos) << output;
+}
+
+TEST(CliSubprocess, EveryRequestFailingWithAnotherStatusPrintsNoHint) {
+    const auto [exit_code, output] = run_against_http_error(500);
+    EXPECT_EQ(exit_code, 1);
+    EXPECT_EQ(output.find("hint:"), std::string::npos) << output;
 }
 
 TEST(CliSubprocess, RealRunAgainstMockExitsZeroAndWritesOutputs) {

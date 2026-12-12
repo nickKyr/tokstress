@@ -54,7 +54,14 @@ RunSummary Aggregator::aggregate(std::span<const RequestRecord> records, const H
     for (const auto& rec : records) {
         if (rec.warmup) {
             // Excluded from every statistic, not just dropped from the latency histograms - a
-            // warm-up request never counts toward total_requests, req/s or goodput either.
+            // warm-up request never counts toward total_requests, req/s or goodput either. Its
+            // failures are kept apart, only to diagnose a run that failed.
+            if (rec.error != ErrorKind::None) {
+                summary.warmup_errors_by_kind[rec.error]++;
+                if (rec.error == ErrorKind::HttpError) {
+                    summary.warmup_http_errors_by_status[rec.http_status]++;
+                }
+            }
             continue;
         }
         summary.total_requests++;
