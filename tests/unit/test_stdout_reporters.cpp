@@ -138,24 +138,46 @@ TEST(FormatSummary, SuccessfulAndAttemptedThroughputRetriesAndAbort) {
     EXPECT_NE(out.find("ABORTED: too many errors; results are partial"), std::string::npos) << out;
 }
 
-TEST(FormatSummary, ClientSaturatedWarningSuggestsPreciseTimersUnlessOn) {
+TEST(FormatSummary, ClientSaturatedWarningSuggestsPreciseTimersOnMacOsUnlessOn) {
     RunSummary summary;
     summary.schedule_delay.count = 10;
     summary.schedule_delay.p50 = std::chrono::milliseconds(1);
-    EXPECT_EQ(format_summary(summary).find("client saturated"), std::string::npos)
+    EXPECT_EQ(format_summary(summary, Platform::MacOs).find("client saturated"), std::string::npos)
         << "1 ms exactly is still fine";
     summary.schedule_delay.p50 = std::chrono::microseconds(1500);
-    const std::string off = format_summary(summary);
+    const std::string off = format_summary(summary, Platform::MacOs);
     EXPECT_NE(off.find("WARNING: client saturated: requests were sent 1.50 ms late"),
               std::string::npos)
         << off;
-    EXPECT_NE(off.find("--precise-timers"), std::string::npos) << off;
+    EXPECT_NE(off.find("Use more --workers or a lower --rate, or --precise-timers if the client "
+                       "is mostly idle (macOS timers wake ~1 ms late)."),
+              std::string::npos)
+        << off;
     summary.precise_timers = true;
-    const std::string on = format_summary(summary);
+    const std::string on = format_summary(summary, Platform::MacOs);
     EXPECT_NE(on.find("client saturated"), std::string::npos);
     EXPECT_EQ(on.find("--precise-timers"), std::string::npos) << on;
+    EXPECT_NE(on.find("or stop other processes competing for the CPU."), std::string::npos) << on;
     summary.schedule_delay.count = 0;
     EXPECT_FALSE(summary.client_saturated()) << "no samples";
+}
+
+TEST(FormatSummary, ClientSaturatedWarningNeverSuggestsPreciseTimersOnLinux) {
+    // Linux timers are already punctual: the remedies are more workers, a lower rate or a less
+    // busy machine.
+    RunSummary summary;
+    summary.schedule_delay.count = 10;
+    summary.schedule_delay.p50 = std::chrono::microseconds(1500);
+    for (const bool precise : {false, true}) {
+        summary.precise_timers = precise;
+        const std::string out = format_summary(summary, Platform::Linux);
+        EXPECT_NE(out.find("WARNING: client saturated"), std::string::npos) << out;
+        EXPECT_EQ(out.find("--precise-timers"), std::string::npos) << out;
+        EXPECT_NE(out.find("Use more --workers or a lower --rate, or stop other processes "
+                           "competing for the CPU."),
+                  std::string::npos)
+            << out;
+    }
 }
 
 TEST(FormatSummary, ClientSaturatedWarningCoversWaitingToConnect) {
@@ -296,4 +318,16 @@ TEST(FormatSummary, WarnsWhenTheServerHadSeenThePromptsBefore) {
         << format_summary(summary);
     summary.shared_prefix = true;
     EXPECT_EQ(format_summary(summary).find("seen these prompts before"), std::string::npos);
+}
+
+TEST(SuggestPreciseTimers, OnlyOnMacOsAndOnlyIfOff) {
+    EXPECT_TRUE(suggest_precise_timers(false, Platform::MacOs));
+    EXPECT_FALSE(suggest_precise_timers(true, Platform::MacOs));
+    EXPECT_FALSE(suggest_precise_timers(false, Platform::Linux));
+    EXPECT_FALSE(suggest_precise_timers(true, Platform::Linux));
+#ifdef __APPLE__
+    EXPECT_EQ(kPlatform, Platform::MacOs);
+#else
+    EXPECT_EQ(kPlatform, Platform::Linux);
+#endif
 }

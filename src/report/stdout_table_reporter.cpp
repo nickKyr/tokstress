@@ -24,7 +24,7 @@ void append_metric_row(std::string& out, std::string_view name, const stats::Per
 
 }  // namespace
 
-std::string format_summary(const stats::RunSummary& summary) {
+std::string format_summary(const stats::RunSummary& summary, Platform platform) {
     std::string out;
     auto it = std::back_inserter(out);
     fmt::format_to(it, "\n=== tokstress summary ===\n");
@@ -123,10 +123,10 @@ std::string format_summary(const stats::RunSummary& summary) {
             "--rate",
             tokstress::to_millis(summary.schedule_delay.p50));
         fmt::format_to(it, "{}\n",
-                       summary.precise_timers
-                           ? "."
-                           : ", or --precise-timers if the client is mostly idle (OS timers can be "
-                             "~1 ms late, notably on macOS).");
+                       suggest_precise_timers(summary.precise_timers, platform)
+                           ? ", or --precise-timers if the client is mostly idle (macOS timers "
+                             "wake ~1 ms late)."
+                           : ", or stop other processes competing for the CPU.");
     }
     if (summary.waits_to_connect()) {
         fmt::format_to(it,

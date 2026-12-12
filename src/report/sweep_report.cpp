@@ -91,7 +91,8 @@ constexpr int kSweepSchemaVersion = 1;
     return result.steps.empty() ? 0.0 : result.steps.back().level;
 }
 
-[[nodiscard]] std::string conclusion(const SweepResult& result, const RunConfig& base) {
+[[nodiscard]] std::string conclusion(const SweepResult& result, const RunConfig& base,
+                                     Platform platform) {
     const std::string_view name = engine::level_name(base);
     std::string out;
     auto it = std::back_inserter(out);
@@ -132,18 +133,19 @@ constexpr int kSweepSchemaVersion = 1;
         const std::string detail = result.stop_detail.value_or("");
         switch (result.stop) {
             case SweepStop::ClientSaturated: {
-                // Late sends in open loop without --precise-timers are usually OS timer slack
-                // (about 1 ms on macOS), not a busy client.
+                // On macOS, late sends in open loop without --precise-timers are usually timer
+                // slack (a sleeping thread wakes about 1 ms late), not a busy client.
                 const auto& last = result.steps.back().summary;
-                const bool timer_slack =
-                    base.mode != LoadMode::ClosedLoop && !base.precise_timers && last.sends_late();
+                const bool timer_slack = base.mode != LoadMode::ClosedLoop && last.sends_late() &&
+                                         suggest_precise_timers(base.precise_timers, platform);
                 fmt::format_to(it,
                                "no knee: tokstress could not keep up at {} {} (schedule delay p50 "
                                "{:.2f}ms), so the server's limit was not reached; {}\n",
                                name, level, tokstress::to_millis(last.schedule_delay.p50),
-                               timer_slack ? "rerun with --precise-timers (OS timers can be "
-                                             "about 1 ms late), or add --workers"
-                                           : "add --workers or run tokstress on another machine");
+                               timer_slack ? "rerun with --precise-timers (macOS timers wake about "
+                                             "1 ms late), or add --workers"
+                                           : "add --workers, stop other processes competing for "
+                                             "the CPU, or run tokstress on another machine");
                 break;
             }
             case SweepStop::StartupFailed:
@@ -223,7 +225,8 @@ std::string format_sweep_step(const SweepResult& so_far, const RunConfig& base) 
     return out;
 }
 
-std::string format_sweep_table(const SweepResult& result, const RunConfig& base) {
+std::string format_sweep_table(const SweepResult& result, const RunConfig& base,
+                               Platform platform) {
     const std::string_view name = engine::level_name(base);
     std::string out;
     auto it = std::back_inserter(out);
@@ -275,7 +278,7 @@ std::string format_sweep_table(const SweepResult& result, const RunConfig& base)
         fmt::format_to(it, "  not run: {}\n", rest);
     }
     fmt::format_to(it, "stopped: {}\n", engine::to_string(result.stop));
-    out += conclusion(result, base);
+    out += conclusion(result, base, platform);
     return out;
 }
 

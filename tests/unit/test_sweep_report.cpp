@@ -18,6 +18,7 @@ using engine::KneeBasis;
 using engine::SweepResult;
 using engine::SweepStep;
 using engine::SweepStop;
+using report::Platform;
 
 namespace {
 
@@ -226,7 +227,7 @@ TEST(SweepTable, AnAbortedOrAllFailedSweepOf404sGetsTheUrlAndModelHint) {
     EXPECT_EQ(table.find("hint:"), std::string::npos) << table;
 }
 
-TEST(SweepTable, ASaturatedOpenLoopClientIsAdvisedToUsePreciseTimers) {
+TEST(SweepTable, ASaturatedOpenLoopClientIsAdvisedToUsePreciseTimersOnlyOnMacOs) {
     SweepResult r = knee_at_two();
     r.steps.resize(1);
     r.steps[0].summary.schedule_delay.count = 5;
@@ -235,13 +236,25 @@ TEST(SweepTable, ASaturatedOpenLoopClientIsAdvisedToUsePreciseTimers) {
     engine::conclude(r);
     RunConfig base = base_config();
     base.mode = LoadMode::Poisson;
-    EXPECT_NE(report::format_sweep_table(r, base).find(
-                  "could not keep up at rate 1 (schedule delay p50 1.20ms), so the server's "
-                  "limit was not reached; rerun with --precise-timers"),
+    const std::string other_remedies =
+        "add --workers, stop other processes competing for the CPU, or run tokstress on another "
+        "machine";
+
+    EXPECT_NE(report::format_sweep_table(r, base, Platform::MacOs)
+                  .find("could not keep up at rate 1 (schedule delay p50 1.20ms), so the server's "
+                        "limit was not reached; rerun with --precise-timers (macOS timers wake "
+                        "about 1 ms late), or add --workers"),
               std::string::npos);
-    base.precise_timers = true;
-    EXPECT_NE(report::format_sweep_table(r, base).find("add --workers or run tokstress on another"),
-              std::string::npos);
+    const std::string linux_table = report::format_sweep_table(r, base, Platform::Linux);
+    EXPECT_EQ(linux_table.find("--precise-timers"), std::string::npos) << linux_table;
+    EXPECT_NE(linux_table.find(other_remedies), std::string::npos) << linux_table;
+
+    base.precise_timers = true;  // already on: the other remedies on both platforms
+    for (const Platform platform : {Platform::MacOs, Platform::Linux}) {
+        const std::string table = report::format_sweep_table(r, base, platform);
+        EXPECT_EQ(table.find("rerun with --precise-timers"), std::string::npos) << table;
+        EXPECT_NE(table.find(other_remedies), std::string::npos) << table;
+    }
 }
 
 TEST(SweepFiles, JsonHasTheDocumentedFieldsAndEachStepsSummaryJson) {

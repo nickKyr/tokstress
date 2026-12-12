@@ -14,6 +14,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- `--precise-timers` is suggested (in the client-saturated warning and the sweep's conclusion) only
+  on macOS, where plain timers wake ~1 ms late; on Linux the advice is more `--workers`, a lower
+  `--rate` or fewer other processes.
 - `report.csv` writes times with full precision, exactly as `raw.jsonl` does (shortest form that
   reads back as the same number). It used to round to 6 significant digits, so 123456.78 ms became
   123457. Zero times are written `0.0`, as in `raw.jsonl`.

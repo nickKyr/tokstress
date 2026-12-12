@@ -4,6 +4,7 @@
 
 #include "tokstress/config.hpp"
 #include "tokstress/engine/sweep_runner.hpp"
+#include "tokstress/report/platform.hpp"
 
 namespace tokstress::report {
 
@@ -14,9 +15,10 @@ namespace tokstress::report {
                                             const RunConfig& base);
 
 /// The table of all steps with the knee and the throughput peak marked, then the conclusion: the
-/// knee and the range the real limit lies in, or why there is none. Pure.
+/// knee and the range the real limit lies in, or why there is none. Pure. `platform` decides the
+/// advice for a saturated client (see `suggest_precise_timers`).
 [[nodiscard]] std::string format_sweep_table(const engine::SweepResult& result,
-                                             const RunConfig& base);
+                                             const RunConfig& base, Platform platform = kPlatform);
 
 /// Writes `sweep.json` and `sweep.csv` to `base.output_dir`; throws `std::runtime_error` if it
 /// cannot.
