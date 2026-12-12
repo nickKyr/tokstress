@@ -404,7 +404,7 @@ tokstress --config tokstress.toml       # the same run
 | **ITL** | inter-token latency: every individual gap between consecutive content tokens, as defined for TTFT (more samples than TTFT/TPOT/E2E - one per token, not one per request) |
 | **E2E** | total time from scheduled/sent to the final `[DONE]` |
 | **connection_wait** | time a request queued for a free connection under `--max-connections`, or for its turn to connect; part of its TTFT and E2E, since both run from the planned send time. Percentiles are over all measured requests; the row appears only if any request waited. Because the TTFT limits run from the planned time too, an overloaded queue fails requests as `connection_wait_timeout`, or as `ttft_timeout` if a connection came free too late: check this row before blaming the server |
-| **schedule_delay** | `sent - scheduled - connection_wait`; always ~0 in closed loop. In open loop, this is the client-health signal: if its p50 is above ~1ms, the client itself is saturated and the run's other numbers are no longer trustworthy - tokstress prints a *client saturated* warning (also if the p50 wait for a turn to connect is above 1 ms; waiting for one of the `--max-connections` you set is only a note); rerun with more `--workers`, a lower `--rate`, or `--precise-timers` (see [Timer precision](#timer-precision)) |
+| **schedule_delay** | `sent - scheduled - connection_wait`; always ~0 in closed loop. In open loop, this is the client-health signal: if its p50 is above ~1ms, the client itself is saturated and the run's other numbers are no longer trustworthy - tokstress prints a *client saturated* warning (also if the p50 wait for a turn to connect is above 1 ms; waiting for one of the `--max-connections` you set is only a note); rerun with more `--workers`, a lower `--rate` or fewer other processes on the machine, or on macOS `--precise-timers` (see [Timer precision](#timer-precision)) |
 | **req/s, tok/s** | **successful** requests and their tokens over the measurement window (warm-up excluded); `attempted` counts every measured request; `tok/s` is marked "(est.)" if any request fell back to counting SSE delta events because the server never sent `usage` |
 | **tokens/request** | means over succeeded requests: prompt tokens (from `usage`; `n/a` if the server never sent it), output tokens, and the `max_tokens` cap requested. An output mean well below the cap means the model is stopping early, which changes how TPOT and tok/s should be read |
 | **cached prompt tokens** | mean over succeeded requests, and share of their input, that the server answered from its prompt (prefix) cache: `usage.prompt_tokens_details.cached_tokens`, or llama.cpp's `timings.cache_n`. `n/a` if the server reports neither (vLLM needs `--enable-prompt-tokens-details`). Cached tokens cost almost no prefill, so a high share means a TTFT that uncached prompts would not get (see [Prompts and the prompt cache](#prompts-and-the-prompt-cache)) |
@@ -444,7 +444,9 @@ Open-loop latency is measured from the **planned** send time, so a late send cou
 E2E and shows up in `schedule_delay`. Operating-system timers are not exact: on macOS a sleeping
 thread wakes about 1 ms late, which alone puts `schedule_delay` p50 at ~1 ms and adds as much to
 TTFT, with no load at all. `--precise-timers` polls for the last 2 ms before each planned send
-instead. It is off by default because polling costs CPU: little at low rates, up to one core per
+instead. It is useful on macOS, where plain timers wake ~1 ms late, and rarely helps on Linux, where
+they are already punctual and the polling thread can even send a little later when it competes
+for CPU with other processes; tokstress suggests it only on macOS. It is off by default because polling costs CPU: little at low rates, up to one core per
 worker when a worker's sends are less than ~2 ms apart (on macOS, where an empty poll mostly waits
 in the kernel, about 0.2 core per worker). Keep `--workers` below the number of free
 cores when using it, and compare only runs that use the same setting (`precise_timers` in
@@ -613,8 +615,8 @@ A level **passes**:
 
 The sweep also stops when a level fails outright: every request failed, the run was aborted
 (`--abort-after`: the server stopped responding), the client was saturated (tokstress fell behind,
-so higher levels would measure tokstress; in open loop try `--precise-timers`, see
-[Timer precision](#timer-precision)), or the level could not start. A server that fails under
+so higher levels would measure tokstress; add `--workers`, or on macOS try `--precise-timers` in
+open loop, see [Timer precision](#timer-precision)), or the level could not start. A server that fails under
 overload after a level passed is past its knee: that level is reported as the knee.
 
 Against the mock server with `--max-parallel 4` (4 requests generate at once, the rest queue, so
