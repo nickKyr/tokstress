@@ -12,6 +12,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `report.csv` has a `prompt_hash` column, the last one, so it has the same per-request fields as
   `raw.jsonl`; the other columns keep their positions.
 
+### Changed
+
+- `report.csv` writes times with full precision, exactly as `raw.jsonl` does (shortest form that
+  reads back as the same number). It used to round to 6 significant digits, so 123456.78 ms became
+  123457. Zero times are written `0.0`, as in `raw.jsonl`.
+
 ## [0.3.0] - 2026-12-11
 
 ### Added

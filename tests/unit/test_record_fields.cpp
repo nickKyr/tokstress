@@ -114,14 +114,42 @@ TEST(RecordFields, JsonlIsUnchanged) {
 }
 
 TEST(RecordFields, CsvKeepsItsColumnsAndEndsWithPromptHash) {
-    // The columns and values from before, plus prompt_hash at the end.
+    // The columns from before, plus prompt_hash at the end; times as raw.jsonl writes them.
     const auto [jsonl, csv] = write_both(varied_records());
     EXPECT_EQ(csv,
               "seq,worker,warmup,truncated,error,http_status,prefix_group,prompt_tokens,"
               "output_tokens,max_output_tokens,finish_reason,tokens_estimated,schedule_delay_ms,"
               "ttft_ms,tpot_ms,e2e_ms,retries,connection_wait_ms,cached_prompt_tokens,prompt_hash\n"
-              "41,3,0,0,none,200,2,30,7,64,stop,0,-1.25,20.1235,10.1461,81,1,1.5,12,"
+              "41,3,0,0,none,200,2,30,7,64,stop,0,-1.25,20.123456,10.14609,81.000001,1,1.5,12,"
               "00000000deadbeef\n"
-              "42,0,1,0,http_error,404,0,0,0,0,unknown,1,0,,,,0,0,,ffffffffffffffff\n"
-              "43,0,0,1,none,0,0,0,1,0,unknown,0,0,,,,0,0,,0000000000000000\n");
+              "42,0,1,0,http_error,404,0,0,0,0,unknown,1,0.0,,,,0,0.0,,ffffffffffffffff\n"
+              "43,0,0,1,none,0,0,0,1,0,unknown,0,0.0,,,,0,0.0,,0000000000000000\n");
+}
+
+TEST(RecordFields, CsvAndJsonlCarryTheSameNumbersForLongRequests) {
+    // 123456.789 ms: six significant digits would round it to 123457.
+    auto records = varied_records();
+    records.resize(1);
+    auto& rec = records[0];
+    rec.connection_wait = 123456789us;
+    rec.first_token = rec.scheduled + 123456789us;
+    rec.completed = rec.first_token + 987654321ns;
+    const auto [jsonl, csv] = write_both(records);
+    const auto row = nlohmann::json::parse(jsonl.substr(0, jsonl.find('\n')));
+
+    const auto lines = csv.find('\n');
+    std::stringstream header(csv.substr(0, lines));
+    std::stringstream cells(csv.substr(lines + 1, csv.find('\n', lines + 1) - lines - 1));
+    std::string column;
+    std::string cell;
+    int compared = 0;
+    while (std::getline(header, column, ',') && std::getline(cells, cell, ',')) {
+        if (row.at(column).is_number()) {
+            EXPECT_EQ(cell, row.at(column).dump()) << column;
+            ++compared;
+        }
+    }
+    EXPECT_EQ(compared, 14);  // every count and time; the rest are flags and text
+    EXPECT_EQ(row.at("ttft_ms").dump(), "123456.789");
+    EXPECT_NE(csv.find(",123456.789,"), std::string::npos) << csv;
 }

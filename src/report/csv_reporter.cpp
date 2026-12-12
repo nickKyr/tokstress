@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <nlohmann/json.hpp>
 #include <type_traits>
 #include <variant>
 
@@ -30,6 +31,10 @@ void CsvReporter::on_finish(const stats::RunSummary& /*summary*/,
                         file << (value ? 1 : 0);
                     } else if constexpr (std::is_same_v<T, std::string>) {
                         file << csv_field(value);
+                    } else if constexpr (std::is_same_v<T, double>) {
+                        // As raw.jsonl writes it: the shortest form that reads back as the same
+                        // double (a stream's default 6 digits would round 123456.78 to 123457).
+                        file << nlohmann::json(value).dump();
                     } else if constexpr (!std::is_same_v<T, std::monostate>) {
                         file << value;  // empty cell when absent
                     }
