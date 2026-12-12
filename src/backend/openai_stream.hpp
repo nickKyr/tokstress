@@ -96,7 +96,9 @@ template <class OnChoiceField>
             }
             for (auto choice_result : choices) {
                 simdjson::ondemand::object choice;
-                if (std::move(choice_result).get(choice) != simdjson::SUCCESS) {
+                // get_object(), not get(choice): GCC 14.2 (manylinux_2_28) crashes on the latter in
+                // a template (internal compiler error in maybe_instantiate_noexcept).
+                if (choice_result.get_object().get(choice) != simdjson::SUCCESS) {
                     continue;
                 }
                 for (auto choice_field_result : choice) {
