@@ -1,0 +1,81 @@
+# The Linux x86_64 wheel and standalone binary. Not started by itself: release.yml calls it to build
+# what it publishes, and release-toolchain.yml to find out before a tag whether that build works.
+# Change the build here and both change.
+name: Build the Linux wheel
+
+on:
+  workflow_call:
+    inputs:
+      check-only:
+        description: >-
+          Run the binary against the mock server here, and upload no artifacts (release.yml tests
+          the artifacts in jobs of their own)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  # py3-none-manylinux_2_28_x86_64, built in the manylinux image (glibc 2.28, its GCC toolset) with
+  # vcpkg's dependencies built there too; auditwheel checks it needs nothing beyond that policy.
+  # Its executable (libstdc++ and libgcc static, stripped) is also the standalone Linux binary.
+  build:
+    runs-on: ubuntu-24.04
+    # Pinned, so that a release gets the compiler the check passed with; set only here. To bump it:
+    # pick a newer dated tag from https://quay.io/repository/pypa/manylinux_2_28_x86_64?tab=tags,
+    # push, and let the wheel check (release-toolchain.yml) run before tagging a release.
+    container: &image quay.io/pypa/manylinux_2_28_x86_64:2026.12.11-1
+    steps:
+      - name: Image and compiler
+        env:
+          IMAGE: *image
+        run: |
+          echo "image: $IMAGE"
+          gcc --version
+      - name: Tools
+        run: |
+          # vcpkg needs git and zip/unzip; OpenSSL's build needs Perl with its standard modules. On
+          # EL8 (this image) the `perl` package brings all of them.
+          dnf install -y -q git zip unzip perl > /dev/null
+          perl -MIPC::Cmd -MFindBin -MTime::Piece -MFile::Compare -MFile::Copy -e 1
+          echo /opt/python/cp312-cp312/bin >> "$GITHUB_PATH"
+      - uses: actions/checkout@v7
+      - run: python -m pip install --quiet "cmake>=3.25,<4" ninja build auditwheel
+      - uses: ./.github/actions/setup-vcpkg
+        with:
+          cache-key: manylinux_2_28_x86_64
+      - run: python -m build --wheel --outdir wheelhouse .
+      - run: auditwheel show wheelhouse/*.whl
+      - run: auditwheel repair --plat manylinux_2_28_x86_64 --only-plat --wheel-dir dist wheelhouse/*.whl
+      - name: Check the tag and version
+        run: |
+          wheel=$(ls dist/tokstress-*-py3-none-manylinux_2_28_x86_64.whl)  # fails unless exactly this tag
+          version=$(basename "$wheel" | cut -d- -f2)
+          echo "built $wheel"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "tag $GITHUB_REF_NAME does not match the version $version in CMakeLists.txt" >&2
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7
+        if: ${{ !inputs.check-only }}
+        with:
+          name: wheel-linux
+          path: dist/*.whl
+      - name: Extract the standalone binary from the wheel
+        run: packaging/extract-binary.sh release/tokstress-linux-x86_64 dist/*.whl
+      - uses: actions/upload-artifact@v7
+        if: ${{ !inputs.check-only }}
+        with:
+          name: binary-linux
+          path: release/
+      - uses: actions/upload-artifact@v7
+        if: ${{ !inputs.check-only }}
+        with:
+          name: mock-server-linux
+          path: build/wheel/tools/mock_server/tokstress_mock_server
+      - name: Run the standalone binary against the mock server
+        if: inputs.check-only
+        run: >-
+          packaging/smoke-test-binary.sh release/tokstress-linux-x86_64
+          build/wheel/tools/mock_server/tokstress_mock_server

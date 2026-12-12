@@ -744,6 +744,7 @@ GitHub Actions, in [.github/workflows/](https://github.com/nickKyr/tokstress/tre
 | `CI` | `test` | Debug build with coverage, all tests including the slow ones; JUnit and coverage reports, coverage in the run's summary | same |
 | `CI` | `clang-tidy` | clang-tidy over `src/` and the mock server with the checks in `.clang-tidy`; findings by check in the run's summary and as an artifact. Report only: it never fails the workflow | same |
 | `CI` | `benchmark` | benchmarks; `overhead.md` in the run's summary and as an artifact | same, except pull requests |
+| `Release toolchain` | `wheel-linux` | builds the Linux wheel exactly as `Release` does (both call `build-linux-wheel.yml`), extracts the standalone binary and runs it against the mock server; uploads nothing | if what goes into the wheel or its workflows changed (the `paths` list in `release-toolchain.yml`), except tags; by hand |
 | `Docs` | `diagrams` | renders the PlantUML diagrams to SVG | if a diagram changed |
 | `Accuracy` | `accuracy` | the 1 ms accuracy criterion at 100 and 2,000 streams | by hand (Actions > Accuracy > Run workflow) |
 | `Release` | `wheel-linux`, `wheel-test-linux` | the wheel `py3-none-manylinux_2_28_x86_64` (manylinux image, auditwheel), then installed in a clean venv and run against the mock server | `v*` tags; by hand as a rehearsal |

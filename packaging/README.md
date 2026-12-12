@@ -7,12 +7,22 @@ every Python version (`py3-none-<platform>`). There is no sdist.
 
 | Platform | Wheel tag | Built by |
 |---|---|---|
-| Linux x86-64, glibc 2.28+ | `py3-none-manylinux_2_28_x86_64` | `wheel-linux` in `.github/workflows/release.yml` (manylinux image, auditwheel) |
-| macOS arm64, 11.0+ | `py3-none-macosx_11_0_arm64` | `wheel-macos` in the same workflow, on GitHub's arm64 macOS runner, with `build-macos-wheel.sh` |
+| Linux x86-64, glibc 2.28+ | `py3-none-manylinux_2_28_x86_64` | `wheel-linux` in `.github/workflows/release.yml`, which calls `build-linux-wheel.yml` (manylinux image, auditwheel) |
+| macOS arm64, 11.0+ | `py3-none-macosx_11_0_arm64` | `wheel-macos` in `release.yml`, on GitHub's arm64 macOS runner, with `build-macos-wheel.sh` |
 
 Both wheels go through `smoke-test-wheel.sh` before anything is published: installed in a fresh
 venv, the `tokstress` on `PATH` must be the native executable, `--version` must match the wheel's
 version, and a 5-second run against the mock server must succeed without errors.
+
+The Linux wheel is also built before there is a tag: the `Release toolchain` workflow calls the same
+`build-linux-wheel.yml` on pushes to `main` and pull requests that change what goes into the wheel,
+and runs the extracted binary against the mock server. It uploads nothing.
+
+Both use the same manylinux image, pinned to a dated tag in `build-linux-wheel.yml`
+(`container:`), so the compiler cannot change between that check and a release. To bump it,
+put a newer [dated tag](https://quay.io/repository/pypa/manylinux_2_28_x86_64?tab=tags) there, push,
+and let `Release toolchain` pass before tagging. The build log starts with the image and
+`gcc --version`.
 
 `pyproject.toml` drives the build with scikit-build-core, using the same `CMakeLists.txt` as every
 other build (Release; on Linux, libstdc++ and libgcc linked statically). vcpkg's dependencies are
@@ -110,7 +120,7 @@ the name: if someone else registers `tokstress` first, it is void.
 ### A release
 
 1. Set the version in `CMakeLists.txt`, add its section to `CHANGELOG.md` (rename `[Unreleased]`),
-   commit and push.
+   commit and push. Wait until `CI` and `Release toolchain` pass for that commit.
 2. Tag and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
 3. Watch Actions > Release. When it waits at `publish-pypi`, check TestPyPI if you like
    (`uvx --index-url https://test.pypi.org/simple/ tokstress==X.Y.Z --version`), then **Review

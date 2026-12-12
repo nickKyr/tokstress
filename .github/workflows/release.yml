@@ -21,52 +21,11 @@ permissions:
   contents: read
 
 jobs:
-  # py3-none-manylinux_2_28_x86_64, built in the manylinux image (glibc 2.28, its GCC toolset) with
-  # vcpkg's dependencies built there too; auditwheel checks it needs nothing beyond that policy.
-  # Its executable (libstdc++ and libgcc static, stripped) is also the standalone Linux binary.
+  # The Linux wheel and standalone binary, and the mock server to test them with, as artifacts.
+  # Shared with release-toolchain.yml, which runs the same build before there is a tag.
   wheel-linux:
     if: inputs.tag == ''   # skips every job that needs this one too
-    runs-on: ubuntu-24.04
-    container: quay.io/pypa/manylinux_2_28_x86_64
-    steps:
-      - name: Tools
-        run: |
-          # vcpkg needs git and zip/unzip; OpenSSL's build needs Perl with its standard modules. On
-          # EL8 (this image) the `perl` package brings all of them.
-          dnf install -y -q git zip unzip perl > /dev/null
-          perl -MIPC::Cmd -MFindBin -MTime::Piece -MFile::Compare -MFile::Copy -e 1
-          echo /opt/python/cp312-cp312/bin >> "$GITHUB_PATH"
-      - uses: actions/checkout@v7
-      - run: python -m pip install --quiet "cmake>=3.25,<4" ninja build auditwheel
-      - uses: ./.github/actions/setup-vcpkg
-        with:
-          cache-key: manylinux_2_28_x86_64
-      - run: python -m build --wheel --outdir wheelhouse .
-      - run: auditwheel show wheelhouse/*.whl
-      - run: auditwheel repair --plat manylinux_2_28_x86_64 --only-plat --wheel-dir dist wheelhouse/*.whl
-      - name: Check the tag and version
-        run: |
-          wheel=$(ls dist/tokstress-*-py3-none-manylinux_2_28_x86_64.whl)  # fails unless exactly this tag
-          version=$(basename "$wheel" | cut -d- -f2)
-          echo "built $wheel"
-          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
-            echo "tag $GITHUB_REF_NAME does not match the version $version in CMakeLists.txt" >&2
-            exit 1
-          fi
-      - uses: actions/upload-artifact@v7
-        with:
-          name: wheel-linux
-          path: dist/*.whl
-      - name: Extract the standalone binary from the wheel
-        run: packaging/extract-binary.sh release/tokstress-linux-x86_64 dist/*.whl
-      - uses: actions/upload-artifact@v7
-        with:
-          name: binary-linux
-          path: release/
-      - uses: actions/upload-artifact@v7
-        with:
-          name: mock-server-linux
-          path: build/wheel/tools/mock_server/tokstress_mock_server
+    uses: ./.github/workflows/build-linux-wheel.yml
 
   # Installs the Linux wheel in a clean Python image, as a user would, and runs it against the mock.
   wheel-test-linux:

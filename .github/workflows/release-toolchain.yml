@@ -1,0 +1,37 @@
+# Builds the Linux wheel as a release does (the same job, in the same manylinux image) and runs its
+# executable against the mock server, so that a problem with the release's compiler shows up before
+# a tag: CI's other jobs use Ubuntu's. Uploads and publishes nothing.
+name: Release toolchain
+
+on:
+  push:
+    branches: [main]
+    paths: &wheel-paths
+      - "src/**"
+      - "include/**"
+      - "tools/mock_server/**"
+      - "CMakeLists.txt"
+      - "CMakePresets.json"
+      - "pyproject.toml"
+      - "vcpkg.json"
+      - "packaging/*.sh"
+      - ".github/workflows/build-linux-wheel.yml"
+      - ".github/workflows/release-toolchain.yml"
+      - ".github/workflows/release.yml"
+      - ".github/actions/setup-vcpkg/**"
+  pull_request:
+    paths: *wheel-paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  wheel-linux:
+    uses: ./.github/workflows/build-linux-wheel.yml
+    with:
+      check-only: true
