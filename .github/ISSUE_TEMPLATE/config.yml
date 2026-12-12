@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions and ideas
+    url: https://github.com/nickKyr/tokstress/discussions
+    about: Ask how to use tokstress or read its results, in GitHub Discussions.
+  - name: Report a security vulnerability
+    url: https://github.com/nickKyr/tokstress/security/advisories/new
+    about: Report it privately here, never in a public issue.

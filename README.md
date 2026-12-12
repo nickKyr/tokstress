@@ -766,6 +766,10 @@ tokstress was developed with the assistance of [Claude Code](https://claude.com/
 
 ## Contributing
 
+- **Bugs:** [open an issue](https://github.com/nickKyr/tokstress/issues/new/choose) with the bug report form.
+- **Questions:** ask in [GitHub Discussions](https://github.com/nickKyr/tokstress/discussions).
+- **Security issues:** report them privately, never in a public issue; see [SECURITY.md](https://github.com/nickKyr/tokstress/blob/main/SECURITY.md).
+
 Git hooks run formatting and linting on commit, and a build and the fast tests on push (CI also runs
 the slow ones).
 Run them manually with `pre-commit run --all-files` (commit hooks) and

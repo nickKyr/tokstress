@@ -1,0 +1,91 @@
+name: Bug report
+description: tokstress crashed, measured something wrong, or did not do what the docs say.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > [!WARNING]
+        > **Remove API keys and private prompts before posting.** Commands, `summary.json` and error
+        > output can contain `--api-key`, `Authorization` headers, URLs with tokens, or prompt text.
+        > Replace them with `***`.
+
+        Security vulnerabilities don't belong here: report them privately at
+        https://github.com/nickKyr/tokstress/security/advisories/new
+  - type: input
+    id: version
+    attributes:
+      label: tokstress version
+      description: The output of `tokstress --version`.
+      placeholder: tokstress 0.3.0
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How was tokstress installed?
+      options:
+        - pip or uvx (PyPI wheel)
+        - Standalone binary from a GitHub Release
+        - Built from source
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Full command
+      description: The complete command line, plus the config file if you used `--config`. Remove secrets.
+      render: shell
+      placeholder: tokstress --url http://localhost:8000/v1 --model my-model --concurrency 64 --duration 60s
+    validations:
+      required: true
+  - type: dropdown
+    id: server
+    attributes:
+      label: Server
+      options:
+        - vLLM
+        - SGLang
+        - llama.cpp
+        - Hosted API
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: server-version
+    attributes:
+      label: Server version
+      description: The server's version or build; for a hosted API, the provider and model; for "Other", which server.
+      placeholder: vLLM 0.11.0 / llama.cpp b12926 / provider X, model Y
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      description: Where tokstress ran (and the server, if different).
+      placeholder: Ubuntu 24.04 x86_64 / macOS 26 arm64
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: summary.json or error output
+      description: >-
+        `summary.json` from the output directory, or the error printed to the terminal.
+        Remove API keys and private prompts first.
+      render: text
+    validations:
+      required: true
