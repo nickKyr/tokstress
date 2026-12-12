@@ -62,10 +62,12 @@ regex = 'project\([^)]*VERSION\s+(?P<value>[0-9]+\.[0-9]+\.[0-9]+)'
 # Linux: libstdc++ and libgcc linked in, so the wheel needs only glibc (manylinux_2_28).
 [[tool.scikit-build.overrides]]
 if.platform-system = "linux"
+inherit.cmake.define = "append"  # keep the base table above; the default replaces it
 cmake.define.CMAKE_EXE_LINKER_FLAGS = "-static-libstdc++ -static-libgcc"
 
 # macOS arm64: vcpkg's libraries built for the wheel's minimum macOS, not the build machine's.
 [[tool.scikit-build.overrides]]
 if.platform-system = "darwin"
 if.platform-machine = "arm64"
+inherit.cmake.define = "append"  # keep the base table above; the default replaces it
 cmake.define.VCPKG_TARGET_TRIPLET = "arm64-osx-wheel"
