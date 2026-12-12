@@ -12,6 +12,7 @@ on:
       - "include/**"
       - "tests/**"
       - "benchmark/**"
+      - "scripts/**"
       - "tools/mock_server/**"
       - "CMakeLists.txt"
       - "CMakePresets.json"

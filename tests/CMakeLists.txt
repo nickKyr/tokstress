@@ -23,6 +23,7 @@ add_executable(
   unit/test_sweep_report.cpp
   unit/test_failure_hint.cpp
   unit/test_record_fields.cpp
+  unit/test_changelog_section.cpp
   integration/test_closed_loop.cpp
   integration/test_poisson_rate.cpp
   integration/test_slo_goodput.cpp
@@ -56,6 +57,7 @@ target_compile_definitions(
   tokstress_tests
   PRIVATE TOKSTRESS_CLI_PATH="$<TARGET_FILE:tokstress_cli>"
           TOKSTRESS_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
+          TOKSTRESS_SCRIPTS_DIR="${PROJECT_SOURCE_DIR}/scripts"
           TOKSTRESS_EXPECTED_VERSION="${PROJECT_VERSION}")
 add_dependencies(tokstress_tests tokstress_cli)
 

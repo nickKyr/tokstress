@@ -55,6 +55,15 @@ The `Release` workflow (`.github/workflows/release.yml`) runs on every `v*` tag:
 4. `github-release` creates the GitHub Release with the version's `CHANGELOG.md` section, both wheels,
    and both standalone binaries with their `.sha256` files. It runs only after both binary tests
    passed, as does `publish-pypi`.
+5. `mirror-gitlab` pushes `main` and the tag to <https://gitlab.com/NikolausK/tokstress> and creates
+   the release there (`mirror-to-gitlab.sh`): the same changelog section, a link to the GitHub
+   release, and links to its binaries and checksums. Without the secret `GITLAB_TOKEN` it does
+   nothing but leave a notice.
+
+To run only step 5 for a release that is already on GitHub: Actions > Release > Run workflow, branch
+`main`, and the tag (such as `v0.3.1`) in the `tag` field. Nothing is built or uploaded, and an
+existing GitLab release is updated. Pushes are never forced: if a tag was moved on GitHub after it
+was mirrored, the job fails and prints the command that replaces it on GitLab.
 
 Uploads use PyPI's trusted publishing: the job gets an OIDC token from GitHub (`id-token: write`)
 and exchanges it for a short-lived upload token, so no password or API token is stored anywhere.
@@ -94,6 +103,9 @@ the name: if someone else registers `tokstress` first, it is void.
    push a release tag.
 3. **Actions** > **General** > **Workflow permissions**: **Read repository contents** (the default);
    the workflows ask for more only where they need it.
+4. **Secrets and variables** > **Actions** > **New repository secret** `GITLAB_TOKEN`: a GitLab
+   project access token (GitLab project > **Settings** > **Access tokens**) with the role Maintainer
+   and the scopes `api` and `write_repository`. It expires: renew it there and here.
 
 ### A release
 

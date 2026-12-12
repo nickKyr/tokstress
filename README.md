@@ -753,6 +753,7 @@ GitHub Actions, in [.github/workflows/](https://github.com/nickKyr/tokstress/tre
 | `Release` | `publish-testpypi` | uploads the wheels to TestPyPI (trusted publishing) | same |
 | `Release` | `publish-pypi` | uploads the wheels to PyPI (trusted publishing), after approval | `v*` tags |
 | `Release` | `github-release` | the GitHub Release: changelog section, wheels, and the Linux and macOS binaries with their SHA-256 | `v*` tags |
+| `Release` | `mirror-gitlab` | pushes `main` and the tag to the [GitLab mirror](https://gitlab.com/NikolausK/tokstress) and creates the release there, linking to the GitHub files; skipped without the secret `GITLAB_TOKEN` | `v*` tags; by hand for an existing tag |
 
 A push that changes only documentation, figures or `tools/` scripts runs just `Lint`. Setup:
 

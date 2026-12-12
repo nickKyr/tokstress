@@ -1,14 +1,21 @@
 # Release: on a `v*` tag, build and test the wheels and the standalone Linux and macOS binaries
 # (the wheels' executables), publish the wheels to TestPyPI and then PyPI (trusted publishing: no stored
-# token), and create the GitHub Release with the changelog section and all files. Started by hand on a branch (Actions > Release >
-# Run workflow), it builds and tests everything and uploads to TestPyPI only: a rehearsal.
-# Setup on PyPI and GitHub: packaging/README.md.
+# token), create the GitHub Release with the changelog section and all files, and mirror it to GitLab.
+# Started by hand on a branch (Actions > Release > Run workflow), it builds and tests everything and
+# uploads to TestPyPI only: a rehearsal. Started by hand with a tag in the `tag` field, it only
+# mirrors that existing release to GitLab: nothing is built or uploaded.
+# Setup on PyPI, GitHub and GitLab: packaging/README.md.
 name: Release
 
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Only mirror this existing release to GitLab, e.g. v0.3.1 (empty: rehearsal)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -18,6 +25,7 @@ jobs:
   # vcpkg's dependencies built there too; auditwheel checks it needs nothing beyond that policy.
   # Its executable (libstdc++ and libgcc static, stripped) is also the standalone Linux binary.
   wheel-linux:
+    if: inputs.tag == ''   # skips every job that needs this one too
     runs-on: ubuntu-24.04
     container: quay.io/pypa/manylinux_2_28_x86_64
     steps:
@@ -82,6 +90,7 @@ jobs:
   # Its executable (vcpkg's libraries static; only libSystem and libc++ linked) is also the
   # standalone macOS binary.
   wheel-macos:
+    if: inputs.tag == ''
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
@@ -217,10 +226,44 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version=${GITHUB_REF_NAME#v}
-          awk -v v="$version" 'index($0, "## [" v "]") == 1 {f = 1; next} f && /^## \[/ {exit} f' \
-            CHANGELOG.md > notes.md
-          test -s notes.md || { echo "no section [$version] in CHANGELOG.md" >&2; exit 1; }
+          scripts/changelog_section.sh "$version" > notes.md
+          # shellcheck disable=SC2016  # the backticks are Markdown
           printf '\nInstall: `pip install tokstress==%s` (or `pipx` / `uvx`); see the README.\n' \
             "$version" >> notes.md
           gh release create "$GITHUB_REF_NAME" --title "tokstress $version" --notes-file notes.md \
             dist/*
+
+  # Pushes main and the tag to the GitLab mirror and creates (or updates) the release there, linking
+  # to the GitHub release's files. After a real release, or by hand for an existing one (`tag`).
+  mirror-gitlab:
+    # !cancelled(): by hand, github-release is skipped, which would skip this job too.
+    if: >-
+      !cancelled() && (needs.github-release.result == 'success' ||
+      (github.event_name == 'workflow_dispatch' && inputs.tag != ''))
+    needs: github-release
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check for the token
+        id: token
+        env:
+          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+        run: |
+          if [[ -n "$GITLAB_TOKEN" ]]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=GitLab mirror skipped::the repository secret GITLAB_TOKEN is not set"
+          fi
+      # main, not the tag: all branches and tags come with it, and tags older than the script work.
+      - if: steps.token.outputs.present == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Mirror to GitLab
+        if: steps.token.outputs.present == 'true'
+        env:
+          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: packaging/mirror-to-gitlab.sh "$TAG"
