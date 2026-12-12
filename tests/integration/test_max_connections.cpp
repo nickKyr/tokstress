@@ -177,7 +177,10 @@ TEST(MaxConnections, WaitIsPartOfTtftAndReportedSeparately) {
     EXPECT_FALSE(summary.waits_to_connect()) << "the wait is what --max-connections asked for";
     EXPECT_TRUE(summary.waits_for_free_connection());
     EXPECT_GT(to_millis(summary.connection_wait.p50), 100.0);
-    EXPECT_LT(to_millis(summary.schedule_delay.p50), 20.0)
+    // A configured limit must not look like a slow client: the wait counts as connection_wait,
+    // not schedule_delay. Were it counted in both, schedule_delay would be about as long as the
+    // wait itself; a busy machine adds milliseconds to it, not a quarter of a growing queue.
+    EXPECT_LT(summary.schedule_delay.p50, summary.connection_wait.p50 / 4)
         << "a configured limit must not look like a slow client";
 
     const stats::RequestRecord* last = nullptr;

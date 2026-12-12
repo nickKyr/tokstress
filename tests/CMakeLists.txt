@@ -97,18 +97,51 @@ set(slow_tests
     TokenLabFixture.SameEventsWhereverTheReadsEnd
     WarmupExclusionIntegration.SlowWarmupDoesNotAffectMeasuredStatistics)
 list(JOIN slow_tests ":" slow_filter)
+# Tests whose checks depend on how fast the machine runs them (an upper limit on
+# time, rate or lateness), so a busy machine can fail them. Labelled timing
+# (ctest -L timing), so that CI can run them with RUN_SERIAL if needed. Split by
+# whether they are slow too, because each test is discovered once, with all of
+# its labels.
+set(timing_slow_tests
+    AbortAfter.ClosedLoopServerDyingMidRun
+    AbortAfter.DeadServerAtOneRequestPerTenSeconds
+    AbortAfter.OutageLongerThanTheWindowAborts
+    Drain.StuckRequestsAreTruncatedInEveryMode
+    MaxConnections.WaitIsPartOfTtftAndReportedSeparately
+    PoissonRateIntegration.HoldsTargetRateAgainstASlowServer
+    PreciseTimers.SendsArePunctualAndTheScheduleIsUnchanged)
+set(timing_fast_tests
+    AbortAfter.DeadServerAt1000PerSecond
+    AbortAfter.DeadServerAt2PerSecondWaitsForThreeFailures
+    Drain.ClosedLoopStillWaitsForRequestsThatFinishInTime
+    MockTiming.JitterStopsAfterJitterDuration
+    PrewarmRamp.GivesUpQuicklyIfNobodyCanConnect
+    PrewarmRamp.RetriesUntilTheTimeoutIfOthersCanConnect
+    PrewarmRamp.UnlimitedConnectTimeoutStillGivesUp
+    Retry.LatencyRunsFromThePlannedSendNotFromTheRetry)
+list(JOIN timing_slow_tests ":" timing_slow_filter)
+list(JOIN timing_fast_tests ":" timing_fast_filter)
+set(timing_filter "${timing_slow_filter}:${timing_fast_filter}")
 # The accuracy criterion and timer precision: slow too, and also labelled
 # accuracy (ctest -L accuracy). They only mean something in a Release build on a
 # quiet machine; the accuracy CI job runs them with TOKSTRESS_REQUIRE_VALID=1,
 # elsewhere they skip invalid runs.
 set(accuracy_filter "AccuracyIntegration.*")
 gtest_discover_tests(
-  tokstress_tests TEST_FILTER "${slow_filter}"
+  tokstress_tests TEST_FILTER "${slow_filter}-${timing_filter}"
   TEST_LIST tokstress_slow_tests
   PROPERTIES LABELS slow)
+gtest_discover_tests(
+  tokstress_tests TEST_FILTER "${timing_slow_filter}"
+  TEST_LIST tokstress_timing_slow_tests
+  PROPERTIES LABELS "slow;timing")
+gtest_discover_tests(
+  tokstress_tests TEST_FILTER "${timing_fast_filter}"
+  TEST_LIST tokstress_timing_fast_tests
+  PROPERTIES LABELS timing)
 gtest_discover_tests(
   tokstress_tests TEST_FILTER "${accuracy_filter}"
   TEST_LIST tokstress_accuracy_tests
   PROPERTIES LABELS "slow;accuracy")
 gtest_discover_tests(tokstress_tests TEST_FILTER
-                     "-${slow_filter}:${accuracy_filter}")
+                     "-${slow_filter}:${accuracy_filter}:${timing_filter}")

@@ -153,8 +153,16 @@ TEST(AbortAfter, DeadServerAt1000PerSecond) {
     EXPECT_NE(summary.abort_reason->find("for 1 s, and "), std::string::npos);
     EXPECT_GE(elapsed, 1s) << "not before the window is over, however many fail";
     EXPECT_LT(elapsed, 2s);
-    EXPECT_NEAR(static_cast<double>(summary.total_requests), 1000.0, 150.0);
-    EXPECT_NEAR(summary.attempted_per_s, 1000.0, 150.0);
+    // Rates use the time measured, from the start to the abort: at least the 1 s window, at most
+    // the whole run. Over the configured 60 s they would be 60 times too low.
+    const double total = static_cast<double>(summary.total_requests);
+    const double elapsed_s = std::chrono::duration<double>(elapsed).count();
+    EXPECT_GE(summary.attempted_per_s * elapsed_s, total);
+    EXPECT_LE(summary.attempted_per_s * 1.0, total);
+    // Hundreds fail before it aborts (it needs 3), and never more than the schedule allows: a busy
+    // machine can make tokstress late, never early.
+    EXPECT_GE(summary.total_requests, 300U);
+    EXPECT_LE(total, 1000.0 * elapsed_s + 4.0);
 }
 
 TEST(AbortAfter, DeadServerAt2PerSecondWaitsForThreeFailures) {

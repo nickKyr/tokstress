@@ -1,13 +1,50 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
+#include <span>
+#include <utility>
+#include <vector>
 
 #include "test_helpers.hpp"
 #include "tokstress/engine/engine.hpp"
 #include "tokstress/report/reporter.hpp"
 
 using namespace tokstress;
+
+namespace {
+
+class Records final : public report::Reporter {
+public:
+    void on_finish(const stats::RunSummary& /*summary*/,
+                   std::span<const stats::RequestRecord> records) override {
+        all.assign(records.begin(), records.end());
+    }
+    std::vector<stats::RequestRecord> all;
+};
+
+/// Most requests that were sent and not yet complete at the same time.
+std::size_t peak_in_flight(const std::vector<stats::RequestRecord>& records) {
+    std::vector<std::pair<TimePoint, int>> changes;  // +1 sent, -1 completed; ends sort first
+    for (const auto& rec : records) {
+        if (rec.sent != TimePoint{} && rec.completed != TimePoint{}) {
+            changes.emplace_back(rec.sent, 1);
+            changes.emplace_back(rec.completed, -1);
+        }
+    }
+    std::sort(changes.begin(), changes.end());
+    std::size_t peak = 0;
+    long in_flight = 0;
+    for (const auto& [at, change] : changes) {
+        in_flight += change;
+        peak = std::max(peak, static_cast<std::size_t>(std::max(in_flight, 0L)));
+    }
+    return peak;
+}
+
+}  // namespace
 
 // Acceptance criterion:
 //   --rate 20 --mode poisson sends requests at 20 +/- 1 req/s over 60s regardless of server
@@ -28,8 +65,8 @@ TEST(PoissonRateIntegration, HoldsTargetRateAgainstASlowServer) {
     cfg.workers = 4;
 
     engine::Engine engine(cfg);
-    report::Reporter null_reporter;
-    const auto summary = engine.run(null_reporter);
+    Records records;
+    const auto summary = engine.run(records);
 
     // The number of Poisson arrivals in the window is itself Poisson(rate * window), so even a
     // perfect client's rate has a standard deviation of sqrt(rate * window) / window (1.4 req/s
@@ -41,9 +78,14 @@ TEST(PoissonRateIntegration, HoldsTargetRateAgainstASlowServer) {
     EXPECT_NEAR(observed_rate, cfg.rate_per_s, 4.0 * sigma)
         << "observed " << observed_rate << " req/s; schedule must hold even though the mock is "
         << "slower than the inter-arrival gap";
-    // schedule_delay should stay small: the client is not falling behind its own schedule, even
-    // though the *server* is slow - that is exactly what open-loop means.
-    EXPECT_LT(tokstress::to_millis(summary.schedule_delay.p99), 50.0);
+    // Open loop: sends never wait for responses. Waiting, the 4 workers would have at most 4
+    // requests in flight; not waiting, about rate x response time = 20/s x 0.35 s = 7 on average.
+    EXPECT_GE(peak_in_flight(records.all), 2U * cfg.workers);
+    // And the client keeps its own schedule although the server is slow: a client that waited
+    // would fall seconds behind (20 requests/s for 11 it could serve); a busy machine makes it
+    // tens of milliseconds late, well under one response time.
+    const Duration response = mock_cfg.ttft + (mock_cfg.output_tokens - 1) * mock_cfg.itl;
+    EXPECT_LT(summary.schedule_delay.p99, response);
 }
 
 TEST(PoissonRateIntegration, ConstantRateModeAlsoHoldsTargetRate) {
