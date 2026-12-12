@@ -137,6 +137,11 @@ std::vector<ReceivedRequest> MockServer::received_requests() const {
     return received_;
 }
 
+std::vector<SlotEvent> MockServer::slot_events() const {
+    std::lock_guard<std::mutex> lock(received_mutex_);
+    return slot_events_;
+}
+
 SendDelay MockServer::send_delay() const {
     std::vector<Duration> sorted;
     {
@@ -184,10 +189,21 @@ asio::awaitable<void> MockServer::token_delay(Duration d) {
     co_await timer.async_wait(asio::as_tuple(asio::use_awaitable));
 }
 
-asio::awaitable<void> MockServer::acquire_slot() {
+void MockServer::log_slot_event(SlotEvent event) {
+    if (!default_config_.record_slot_events) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(received_mutex_);
+    slot_events_.push_back(event);
+}
+
+asio::awaitable<std::uint64_t> MockServer::acquire_slot() {
+    const std::uint64_t request = slot_requests_++;
+    log_slot_event({SlotEvent::Kind::Arrived, request});
     if (active_streams_ < default_config_.max_parallel) {
         ++active_streams_;
-        co_return;
+        log_slot_event({SlotEvent::Kind::Started, request, /*waited=*/false});
+        co_return request;
     }
     // Woken by release_slot(), which hands its slot over without freeing it, so a request that
     // arrives meanwhile cannot overtake the queue.
@@ -211,9 +227,12 @@ asio::awaitable<void> MockServer::acquire_slot() {
     };
     const Registration registration(slot_waiters_, &timer);
     co_await timer.async_wait(asio::as_tuple(asio::use_awaitable));
+    log_slot_event({SlotEvent::Kind::Started, request, /*waited=*/true});
+    co_return request;
 }
 
-void MockServer::release_slot() {
+void MockServer::release_slot(std::uint64_t request) {
+    log_slot_event({SlotEvent::Kind::Finished, request});
     if (!slot_waiters_.empty()) {
         asio::steady_timer* next = slot_waiters_.front();
         slot_waiters_.pop_front();
@@ -565,16 +584,17 @@ asio::awaitable<void> MockServer::serve_connection_impl(asio::ip::tcp::socket& s
         // delay then count from getting it, as a real server's prefill starts with its slot.
         TimePoint ttft_from = received_at;
         struct SlotRelease {
-            explicit SlotRelease(MockServer* s) : server(s) {}
-            ~SlotRelease() { server->release_slot(); }
+            SlotRelease(MockServer* s, std::uint64_t r) : server(s), request(r) {}
+            ~SlotRelease() { server->release_slot(request); }
             SlotRelease(const SlotRelease&) = delete;
             SlotRelease& operator=(const SlotRelease&) = delete;
             MockServer* server;
+            std::uint64_t request;
         };
         std::optional<SlotRelease> slot;  // set only once held: a waiter never releases
         if (default_config_.max_parallel > 0) {
-            co_await acquire_slot();
-            slot.emplace(this);
+            const std::uint64_t request = co_await acquire_slot();
+            slot.emplace(this, request);
             ttft_from = tokstress::now();
         }
         const Duration ttft = jitter(rng, effective.ttft, effective.ttft_jitter);

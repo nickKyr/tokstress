@@ -1,9 +1,14 @@
 #include <gtest/gtest.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
+#include <set>
 #include <string>
+#include <vector>
 
 #include "test_helpers.hpp"
 #include "tokstress/engine/engine.hpp"
@@ -18,13 +23,15 @@ using namespace std::chrono_literals;
 
 namespace {
 
-/// TTFT 50 ms, then 4 more tokens 10 ms apart: about 90 ms per response.
+/// TTFT 100 ms, then 9 more tokens 20 ms apart: about 0.28 s per response, long next to
+/// scheduling noise. Records its slot events.
 mock::MockConfig slotted_mock(std::uint32_t slots) {
     mock::MockConfig cfg;
-    cfg.ttft = 50ms;
-    cfg.itl = 10ms;
-    cfg.output_tokens = 5;
+    cfg.ttft = 100ms;
+    cfg.itl = 20ms;
+    cfg.output_tokens = 10;
     cfg.max_parallel = slots;
+    cfg.record_slot_events = true;
     return cfg;
 }
 
@@ -91,19 +98,74 @@ protected:
 }  // namespace
 
 TEST(MockMaxParallel, RequestsBeyondTheSlotsWaitForOne) {
+    // Causality from the mock's own event order rather than time limits, which a busy machine
+    // breaks: at most 2 responses are generated at once, the requests beyond them wait until one
+    // ends, and they start in the order they arrived.
     mock::MockServer server(slotted_mock(2));
     server.start();
-    // Within the slots: TTFT is the mock's 50 ms.
     const auto within = run_closed_loop(server, 2);
     ASSERT_GT(within.succeeded, 0U);
-    EXPECT_LT(within.ttft.p50, 70ms);
-    // Twice as many streams: each waits for a whole response (~90 ms) before its 50 ms TTFT.
+    const std::size_t first_beyond = server.slot_events().size();
     const auto beyond = run_closed_loop(server, 4);
     ASSERT_GT(beyond.succeeded, 0U);
-    EXPECT_GT(beyond.ttft.p50, 120ms);
     EXPECT_EQ(beyond.error_count(), 0U);
-    // The extra streams add latency, not throughput.
-    EXPECT_LT(beyond.requests_per_s, within.requests_per_s * 1.2);
+
+    const auto all = server.slot_events();
+    const std::vector<mock::SlotEvent> events(
+        all.begin() + static_cast<std::ptrdiff_t>(first_beyond), all.end());
+    using Kind = mock::SlotEvent::Kind;
+    std::size_t generating = 0;
+    std::size_t peak = 0;
+    std::set<std::uint64_t> queued;          // arrived, not started yet
+    std::set<std::uint64_t> slot_freed_for;  // of those, the ones a response ended for since
+    std::vector<std::uint64_t> arrival_order;
+    std::vector<std::uint64_t> waiter_start_order;
+    for (const auto& event : events) {
+        switch (event.kind) {
+            case Kind::Arrived:
+                queued.insert(event.request);
+                arrival_order.push_back(event.request);
+                break;
+            case Kind::Started:
+                queued.erase(event.request);
+                peak = std::max(peak, ++generating);
+                if (event.waited) {
+                    EXPECT_TRUE(slot_freed_for.count(event.request) == 1)
+                        << "request " << event.request << " started without a response ending";
+                    waiter_start_order.push_back(event.request);
+                }
+                slot_freed_for.erase(event.request);
+                break;
+            case Kind::Finished:
+                ASSERT_GT(generating, 0U);
+                --generating;
+                slot_freed_for.insert(queued.begin(), queued.end());
+                break;
+        }
+    }
+    EXPECT_EQ(peak, 2U) << "never more responses at once than slots, and both slots used";
+    EXPECT_GE(waiter_start_order.size(), 4U) << "the 2 streams beyond the slots waited";
+    std::vector<std::uint64_t> waiters_by_arrival;
+    for (const std::uint64_t request : arrival_order) {
+        if (std::find(waiter_start_order.begin(), waiter_start_order.end(), request) !=
+            waiter_start_order.end()) {
+            waiters_by_arrival.push_back(request);
+        }
+    }
+    EXPECT_EQ(waiter_start_order, waiters_by_arrival) << "waiters start in arrival order";
+
+    // The client sees the wait in its TTFT: each request beyond the slots waits for about a whole
+    // response (0.28 s) before its own 0.1 s TTFT, far more than scheduling noise.
+    EXPECT_GT(beyond.ttft.p50, within.ttft.p50 + 100ms);
+}
+
+TEST(MockMaxParallel, SlotEventsAreKeptOnlyWhenAsked) {
+    mock::MockConfig cfg = slotted_mock(1);
+    cfg.record_slot_events = false;
+    mock::MockServer server(cfg);
+    server.start();
+    ASSERT_GT(run_closed_loop(server, 1).succeeded, 0U);
+    EXPECT_TRUE(server.slot_events().empty());
 }
 
 TEST_F(SweepAgainstFourSlots, WithAnSloTheKneeIsTheLastLevelWithinTheSlots) {

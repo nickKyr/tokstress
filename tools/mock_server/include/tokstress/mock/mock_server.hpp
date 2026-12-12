@@ -42,7 +42,8 @@ struct MockConfig {
     /// `prompt_n`) in the final chunk.
     std::optional<std::uint32_t> cached_tokens;
     std::optional<std::uint32_t> timings_cache_n;
-    bool record_prompts = false;  ///< keep `ReceivedRequest::prompt` and `body`
+    bool record_prompts = false;      ///< keep `ReceivedRequest::prompt` and `body`
+    bool record_slot_events = false;  ///< keep `MockServer::slot_events()` (for tests)
     /// Send a final chunk with `finish_reason` ("length" if the request's `max_tokens` capped the
     /// output, else "stop"), as real servers do. Output is always capped at `max_tokens`.
     bool send_finish_reason = true;
@@ -111,6 +112,19 @@ struct SendDelay {
     Duration max{};
 };
 
+/// One step of a request through the `MockConfig::max_parallel` slots. The mock's event loop is a
+/// single thread, so the order of these events is the order they happened in: tests can check
+/// causality without comparing clocks.
+struct SlotEvent {
+    enum class Kind {
+        Arrived,   ///< the request asked for a slot
+        Started,   ///< it got one, and its TTFT starts
+        Finished,  ///< its response ended, and the slot went to the longest waiter or was freed
+    } kind = Kind::Arrived;
+    std::uint64_t request = 0;  ///< numbers the requests that asked for a slot, from 0
+    bool waited = false;        ///< `Started` only: all slots were busy when it arrived
+};
+
 /// An OpenAI-compatible SSE mock server, built on the same Asio core as the client, so it can be
 /// embedded in-process by tests (no port races, exact knowledge of its own configured delays).
 /// Serves `POST /v1/chat/completions`, `POST /v1/completions`, and
@@ -132,6 +146,9 @@ public:
 
     [[nodiscard]] std::vector<ReceivedRequest> received_requests() const;
     [[nodiscard]] SendDelay send_delay() const;
+    /// Every slot event so far, in the order they happened; empty unless `max_parallel` and
+    /// `record_slot_events` are set.
+    [[nodiscard]] std::vector<SlotEvent> slot_events() const;
     /// Closes every open connection (with a reset) but keeps listening.
     void drop_connections();
 
@@ -147,10 +164,12 @@ private:
     void run_event_loop();
     /// Waits for `d`, polling for the last `MockConfig::spin` of it.
     asio::awaitable<void> token_delay(Duration d);
-    /// Waits for one of `MockConfig::max_parallel` slots, in arrival order.
-    asio::awaitable<void> acquire_slot();
-    /// Hands the slot to the longest waiter, or frees it.
-    void release_slot();
+    /// Waits for one of `MockConfig::max_parallel` slots, in arrival order; returns the number
+    /// `slot_events()` gives the request.
+    asio::awaitable<std::uint64_t> acquire_slot();
+    /// Hands request `request`'s slot to the longest waiter, or frees it.
+    void release_slot(std::uint64_t request);
+    void log_slot_event(SlotEvent event);
     asio::awaitable<void> accept_loop();
     asio::awaitable<void> serve_connection(asio::ip::tcp::socket socket);
     asio::awaitable<void> serve_connection_impl(asio::ip::tcp::socket& socket);
@@ -162,6 +181,7 @@ private:
     std::set<asio::ip::tcp::socket*> open_sockets_;  ///< likewise
     std::deque<asio::steady_timer*> slot_waiters_;   ///< likewise; requests waiting for a slot
     std::uint32_t active_streams_ = 0;               ///< slots in use; event-loop thread only
+    std::uint64_t slot_requests_ = 0;                ///< requests that asked for a slot; likewise
     asio::io_context io_context_;
     std::unique_ptr<asio::ip::tcp::acceptor> acceptor_;
     std::thread thread_;
@@ -173,7 +193,8 @@ private:
 
     mutable std::mutex received_mutex_;
     std::vector<ReceivedRequest> received_;
-    std::vector<Duration> send_delays_;  ///< guarded by `received_mutex_`
+    std::vector<Duration> send_delays_;   ///< guarded by `received_mutex_`
+    std::vector<SlotEvent> slot_events_;  ///< likewise
 };
 
 }  // namespace tokstress::mock
