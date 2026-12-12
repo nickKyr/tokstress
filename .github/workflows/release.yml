@@ -1,6 +1,7 @@
 # Release: on a `v*` tag, build and test the wheels and the standalone Linux and macOS binaries
 # (the wheels' executables), publish the wheels to TestPyPI and then PyPI (trusted publishing: no stored
-# token), create the GitHub Release with the changelog section and all files, and mirror it to GitLab.
+# token), check the version on PyPI, create the GitHub Release with the changelog section and all
+# files, and mirror it to GitLab.
 # Started by hand on a branch (Actions > Release > Run workflow), it builds and tests everything and
 # uploads to TestPyPI only: a rehearsal. Started by hand with a tag in the `tag` field, it only
 # mirrors that existing release to GitLab: nothing is built or uploaded.
@@ -161,6 +162,32 @@ jobs:
           path: dist
           merge-multiple: true
       - uses: pypa/gh-action-pypi-publish@release/v1
+
+  # What users get: installs the new version from PyPI on fresh runners and runs it against the mock
+  # server. By now it is public, so a failure cannot hold it back, and no other job waits for this.
+  verify-pypi:
+    if: github.ref_type == 'tag'
+    needs: publish-pypi   # skipped with it: rehearsals and mirror-only runs publish nothing there
+    strategy:
+      fail-fast: false   # one system's failure should not hide the other's result
+      matrix:
+        include:
+          - os: ubuntu-latest
+            mock-server: mock-server-linux
+          - os: macos-latest
+            mock-server: mock-server-macos
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.mock-server }}
+          path: test-tools
+      - name: Install from PyPI, check the version, smoke test
+        run: |
+          chmod +x test-tools/tokstress_mock_server   # artifacts do not keep the mode
+          packaging/verify-pypi-release.sh "${GITHUB_REF_NAME#v}" test-tools/tokstress_mock_server
 
   github-release:
     if: github.ref_type == 'tag'

@@ -61,7 +61,9 @@ The `Release` workflow (`.github/workflows/release.yml`) runs on every `v*` tag:
    tag, `wheel-linux` also checks that the tag is `v` + the version in `CMakeLists.txt`.
 2. `publish-testpypi` uploads both wheels to TestPyPI.
 3. `publish-pypi` uploads them to PyPI, once you approve it (the `pypi` environment's required
-   reviewer).
+   reviewer). `verify-pypi` then installs that version from PyPI on fresh Ubuntu and macOS runners,
+   retrying for up to 10 minutes while the index catches up, checks `tokstress --version` and runs
+   it against the mock server (`verify-pypi-release.sh`). Steps 4 and 5 do not wait for it.
 4. `github-release` creates the GitHub Release with the version's `CHANGELOG.md` section, both wheels,
    and both standalone binaries with their `.sha256` files. It runs only after both binary tests
    passed, as does `publish-pypi`.
@@ -125,4 +127,6 @@ the name: if someone else registers `tokstress` first, it is void.
 3. Watch Actions > Release. When it waits at `publish-pypi`, check TestPyPI if you like
    (`uvx --index-url https://test.pypi.org/simple/ tokstress==X.Y.Z --version`), then **Review
    deployments** > **Approve**.
-4. Check: `uvx --refresh tokstress --version` and <https://github.com/nickKyr/tokstress/releases>.
+4. Check that `verify-pypi` passed, and <https://github.com/nickKyr/tokstress/releases>. If it failed, its
+   error names the step. Not installable yet: **Re-run failed jobs** later. Broken: yank the version on
+   PyPI and release a fixed one, since a version cannot be uploaded twice.

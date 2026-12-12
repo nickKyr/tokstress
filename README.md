@@ -753,6 +753,7 @@ GitHub Actions, in [.github/workflows/](https://github.com/nickKyr/tokstress/tre
 | `Release` | `binary-test-linux` | the standalone Linux binary, extracted from the Linux wheel in `wheel-linux` (checked: no bundled libraries, glibc the only shared dependency), run on AlmaLinux 8 (glibc 2.28) against the mock server | same |
 | `Release` | `publish-testpypi` | uploads the wheels to TestPyPI (trusted publishing) | same |
 | `Release` | `publish-pypi` | uploads the wheels to PyPI (trusted publishing), after approval | `v*` tags |
+| `Release` | `verify-pypi` | installs the new version from PyPI on fresh Ubuntu and macOS runners (retrying while the index catches up), checks `--version` and runs it against the mock server | `v*` tags |
 | `Release` | `github-release` | the GitHub Release: changelog section, wheels, and the Linux and macOS binaries with their SHA-256 | `v*` tags |
 | `Release` | `mirror-gitlab` | pushes `main` and the tag to the [GitLab mirror](https://gitlab.com/NikolausK/tokstress) and creates the release there, linking to the GitHub files; skipped without the secret `GITLAB_TOKEN` | `v*` tags; by hand for an existing tag |
 
