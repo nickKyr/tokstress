@@ -4,22 +4,24 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-12
+
 ### Added
 
 - A run (or sweep) that aborts or in which every request failed, mostly with HTTP 404, prints a
   hint: check that `--url` ends in `/v1` and that `--model` is a model the server serves
   (`GET <url>/models` lists them).
-- `report.csv` has a `prompt_hash` column, the last one, so it has the same per-request fields as
-  `raw.jsonl`; the other columns keep their positions.
 
-### Changed
+### Fixed
 
-- `--precise-timers` is suggested (in the client-saturated warning and the sweep's conclusion) only
-  on macOS, where plain timers wake ~1 ms late; on Linux the advice is more `--workers`, a lower
-  `--rate` or fewer other processes.
-- `report.csv` writes times with full precision, exactly as `raw.jsonl` does (shortest form that
-  reads back as the same number). It used to round to 6 significant digits, so 123456.78 ms became
-  123457. Zero times are written `0.0`, as in `raw.jsonl`.
+- `report.csv` lacked the `prompt_hash` column of `raw.jsonl`, although the README says both carry
+  the same per-request fields. It is now the last column; the others keep their positions.
+- `report.csv` rounded times to 6 significant digits, so long requests lost up to 1 ms (123456.78 ms
+  became 123457). It now writes them exactly as `raw.jsonl` does, the shortest form that reads back
+  as the same number; zero times are written `0.0`, as in `raw.jsonl`.
+- The client-saturated warning and the sweep's conclusion suggested `--precise-timers` on Linux,
+  where it rarely helps. They suggest it only on macOS, where plain timers wake ~1 ms late; on Linux
+  they suggest more `--workers`, a lower `--rate` or fewer other processes.
 
 ## [0.3.0] - 2026-12-11
 
