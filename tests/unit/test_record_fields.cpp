@@ -1,0 +1,127 @@
+#include <gtest/gtest.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <nlohmann/json.hpp>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "tokstress/report/csv_reporter.hpp"
+#include "tokstress/report/jsonl_raw_reporter.hpp"
+
+// raw.jsonl and report.csv write the same per-request fields, from one list.
+
+using namespace tokstress;
+using namespace std::chrono_literals;
+
+namespace {
+
+/// Records covering every field: set and unset optionals, a failure, warm-up, truncation,
+/// fractional milliseconds.
+std::vector<stats::RequestRecord> varied_records() {
+    std::vector<stats::RequestRecord> records(3);
+    auto& ok = records[0];
+    ok.seq = 41;
+    ok.worker = 3;
+    ok.http_status = 200;
+    ok.retries = 1;
+    ok.finish_reason = FinishReason::Stop;
+    ok.scheduled = TimePoint{};
+    ok.sent = TimePoint{} + 250us;
+    ok.connection_wait = 1500us;
+    ok.first_token = TimePoint{} + 20123456ns;
+    ok.completed = TimePoint{} + 81000001ns;
+    ok.prompt_tokens = 30;
+    ok.output_tokens = 7;
+    ok.content_events = 7;
+    ok.cached_prompt_tokens = 12;
+    ok.prefix_group = 2;
+    ok.prompt_hash = 0xDEADBEEFU;
+    ok.max_output_tokens = 64;
+
+    auto& failed = records[1];
+    failed.seq = 42;
+    failed.warmup = true;
+    failed.error = ErrorKind::HttpError;
+    failed.http_status = 404;
+    failed.tokens_estimated = true;
+    failed.prompt_hash = 0xFFFFFFFFFFFFFFFFULL;
+
+    auto& cut = records[2];
+    cut.seq = 43;
+    cut.truncated = true;
+    cut.first_token = TimePoint{} + 5ms;
+    cut.content_events = 1;
+    cut.output_tokens = 1;
+    return records;
+}
+
+std::string read(const std::filesystem::path& path) {
+    std::ifstream file(path);
+    return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
+/// Writes `records` with both reporters to a temporary directory and returns {jsonl, csv}.
+std::pair<std::string, std::string> write_both(const std::vector<stats::RequestRecord>& records) {
+    const auto dir = std::filesystem::temp_directory_path() /
+                     ("tokstress_record_fields_" + std::to_string(::getpid()));
+    RunConfig cfg;
+    cfg.output_dir = dir.string();
+    report::JsonlRawReporter jsonl;
+    report::CsvReporter csv;
+    jsonl.on_run_start(cfg);
+    csv.on_run_start(cfg);
+    jsonl.on_finish(stats::RunSummary{}, records);
+    csv.on_finish(stats::RunSummary{}, records);
+    auto result = std::make_pair(read(dir / "raw.jsonl"), read(dir / "report.csv"));
+    std::filesystem::remove_all(dir);
+    return result;
+}
+
+}  // namespace
+
+TEST(RecordFields, TheCsvHeaderAndTheJsonlKeysAreTheSameSet) {
+    const auto [jsonl, csv] = write_both(varied_records());
+    // The first record sets every field, so its JSONL row has every key.
+    const auto row = nlohmann::json::parse(jsonl.substr(0, jsonl.find('\n')));
+    std::set<std::string> keys;
+    for (const auto& [key, value] : row.items()) {
+        keys.insert(key);
+    }
+    std::set<std::string> columns;
+    std::stringstream header(csv.substr(0, csv.find('\n')));
+    for (std::string column; std::getline(header, column, ',');) {
+        EXPECT_TRUE(columns.insert(column).second) << "duplicate column " << column;
+    }
+    EXPECT_EQ(columns, keys);
+    EXPECT_EQ(columns.size(), 20U);
+}
+
+TEST(RecordFields, JsonlIsUnchanged) {
+    // Byte for byte what raw.jsonl was before the two reporters shared their field list.
+    const auto [jsonl, csv] = write_both(varied_records());
+    EXPECT_EQ(
+        jsonl,
+        R"({"cached_prompt_tokens":12,"connection_wait_ms":1.5,"e2e_ms":81.000001,"error":"none","finish_reason":"stop","http_status":200,"max_output_tokens":64,"output_tokens":7,"prefix_group":2,"prompt_hash":"00000000deadbeef","prompt_tokens":30,"retries":1,"schedule_delay_ms":-1.25,"seq":41,"tokens_estimated":false,"tpot_ms":10.14609,"truncated":false,"ttft_ms":20.123456,"warmup":false,"worker":3}
+{"connection_wait_ms":0.0,"error":"http_error","finish_reason":"unknown","http_status":404,"max_output_tokens":0,"output_tokens":0,"prefix_group":0,"prompt_hash":"ffffffffffffffff","prompt_tokens":0,"retries":0,"schedule_delay_ms":0.0,"seq":42,"tokens_estimated":true,"truncated":false,"warmup":true,"worker":0}
+{"connection_wait_ms":0.0,"error":"none","finish_reason":"unknown","http_status":0,"max_output_tokens":0,"output_tokens":1,"prefix_group":0,"prompt_hash":"0000000000000000","prompt_tokens":0,"retries":0,"schedule_delay_ms":0.0,"seq":43,"tokens_estimated":false,"truncated":true,"warmup":false,"worker":0}
+)");
+}
+
+TEST(RecordFields, CsvKeepsItsColumnsAndEndsWithPromptHash) {
+    // The columns and values from before, plus prompt_hash at the end.
+    const auto [jsonl, csv] = write_both(varied_records());
+    EXPECT_EQ(csv,
+              "seq,worker,warmup,truncated,error,http_status,prefix_group,prompt_tokens,"
+              "output_tokens,max_output_tokens,finish_reason,tokens_estimated,schedule_delay_ms,"
+              "ttft_ms,tpot_ms,e2e_ms,retries,connection_wait_ms,cached_prompt_tokens,prompt_hash\n"
+              "41,3,0,0,none,200,2,30,7,64,stop,0,-1.25,20.1235,10.1461,81,1,1.5,12,"
+              "00000000deadbeef\n"
+              "42,0,1,0,http_error,404,0,0,0,0,unknown,1,0,,,,0,0,,ffffffffffffffff\n"
+              "43,0,0,1,none,0,0,0,1,0,unknown,0,0,,,,0,0,,0000000000000000\n");
+}

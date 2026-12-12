@@ -22,6 +22,7 @@ add_executable(
   unit/test_sweep_runner.cpp
   unit/test_sweep_report.cpp
   unit/test_failure_hint.cpp
+  unit/test_record_fields.cpp
   integration/test_closed_loop.cpp
   integration/test_poisson_rate.cpp
   integration/test_slo_goodput.cpp
