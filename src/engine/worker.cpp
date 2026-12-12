@@ -206,7 +206,7 @@ asio::awaitable<Worker::RequestResult> Worker::execute_one_request(PreparedReque
     // which has nowhere to deliver an exception: left uncaught, asio calls
     // std::terminate() over a single bad response instead of just failing that one request.
     try {
-        co_await execute_one_request_impl(request, scheduled, warmup, rec, retry_after);
+        co_await execute_one_request_impl(request, rec, retry_after);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "tokstress: worker %u: request %llu exception: %s\n", worker_id_,
                      static_cast<unsigned long long>(seq), e.what());
@@ -219,8 +219,41 @@ asio::awaitable<Worker::RequestResult> Worker::execute_one_request(PreparedReque
     co_return RequestResult{rec.error, retry_after};
 }
 
+/// A leased client and how far it is from being usable.
+struct Worker::Connection {
+    std::shared_ptr<net::HttpClient> client;  ///< null: none was free in time
+    /// Already open (pre-warmed or used before): the server may have closed it while idle, which
+    /// only shows when it is used.
+    bool reused = false;
+    bool may_connect = true;       ///< false: no turn to connect before `connect_deadline`
+    TimePoint connect_deadline{};  ///< `connect_timeout` covers waiting for a turn, too
+};
+
+struct Worker::ResponseDeadlines {
+    TimePoint first_byte;
+    TimePoint first_token;
+};
+
+/// What is known about a response while it streams in, apart from its `RequestRecord`.
+struct Worker::StreamState {
+    sse::SseEventAssembler assembler;
+    /// Committed to the histogram only if the request succeeds: a failed stream must not leave
+    /// samples behind in the latency stats.
+    std::vector<Duration> itl_gaps;
+    /// [DONE], a finish_reason or usage: the server says the stream is complete.
+    bool terminator_seen = false;
+    bool usage_received = false;
+    bool finish_reason_seen = false;
+    /// [DONE] or a finish_reason: nothing more will come, so the wait for a first token is over.
+    /// Not usage, which some servers send in every chunk, the first one included.
+    bool end_seen = false;
+    std::string raw;  ///< `--dump-stream`: the response bytes as read
+    bool first_token_seen = false;
+    bool first_token_late = false;  ///< after `ResponseDeadlines::first_token`
+    TimePoint last_token_time{};
+};
+
 asio::awaitable<void> Worker::execute_one_request_impl(const PreparedRequest& request,
-                                                       TimePoint scheduled, bool warmup,
                                                        stats::RequestRecord& rec,
                                                        std::optional<Duration>& retry_after) {
     if (!request.error.empty()) {
@@ -231,203 +264,221 @@ asio::awaitable<void> Worker::execute_one_request_impl(const PreparedRequest& re
     rec.max_output_tokens = request.max_output_tokens;
 
     // Same epoch as RequestRecord::ttft(), so the limit and the metric cannot disagree.
-    const TimePoint ttft_deadline = deadline_after(scheduled, shared_.config->ttft_timeout);
-    const TimePoint first_byte_deadline =
-        deadline_after(scheduled, shared_.config->first_byte_timeout);
+    const ResponseDeadlines deadlines{
+        .first_byte = deadline_after(rec.scheduled, shared_.config->first_byte_timeout),
+        .first_token = deadline_after(rec.scheduled, shared_.config->ttft_timeout)};
 
-    auto lease = co_await pool_.acquire(std::min(first_byte_deadline, ttft_deadline));
-    const auto client = std::move(lease.client);
+    const Connection connection = co_await acquire_connection(deadlines, rec);
+    if (connection.client) {
+        co_await connect_if_needed(connection, rec);
+    }
+    if (rec.error != ErrorKind::None) {  // never sent
+        finish_request(rec);
+        co_return;
+    }
+
+    StreamState stream;
+    stream.itl_gaps.reserve(std::min(request.max_output_tokens, kMaxItlReserve));
+    const net::HttpOutcome outcome =
+        co_await send_and_stream(request.http, connection, deadlines, stream, rec);
+    retry_after = outcome.retry_after;
+    finish_record(connection, outcome, stream, rec);
+}
+
+asio::awaitable<Worker::Connection> Worker::acquire_connection(const ResponseDeadlines& deadlines,
+                                                               stats::RequestRecord& rec) {
+    auto lease = co_await pool_.acquire(std::min(deadlines.first_byte, deadlines.first_token));
+    Connection connection;
+    connection.client = std::move(lease.client);
     rec.connection_wait = lease.waited;
-    // A connection that was already open (pre-warmed or used before) may have been closed by the
-    // server while idle, which only shows when it is used.
-    const bool reused = client && client->is_open();
-    // `connect_timeout` covers waiting for a turn to connect, too.
-    TimePoint connect_deadline = deadline_after(tokstress::now(), shared_.config->connect_timeout);
-    bool may_connect = true;
-    if (client && !reused) {
-        const auto turn = co_await pool_.wait_to_connect(connect_deadline);
-        may_connect = turn.granted;
+    connection.reused = connection.client && connection.client->is_open();
+    connection.connect_deadline = deadline_after(tokstress::now(), shared_.config->connect_timeout);
+    if (connection.client && !connection.reused) {
+        const auto turn = co_await pool_.wait_to_connect(connection.connect_deadline);
+        connection.may_connect = turn.granted;
         rec.connection_wait += turn.waited;
         rec.connect_turn_wait = turn.waited;
     }
     rec.sent = tokstress::now();
-    if (!warmup) {
+    if (!rec.warmup) {
         recorder_.record_schedule_delay(rec.schedule_delay());
     }
-
-    if (!client) {
+    if (!connection.client) {
         rec.error = ErrorKind::ConnectionWaitTimeout;  // never sent: not the server's doing
         rec.completed = rec.sent;
-        finish_request(rec);
-        co_return;
     }
+    co_return connection;
+}
 
-    std::optional<ErrorKind> connect_err;
-    if (!may_connect) {
-        connect_err = ErrorKind::ConnectTimeout;
-    } else if (!reused) {
-        connect_err = co_await pool_.connect(client, connect_deadline);
+asio::awaitable<void> Worker::connect_if_needed(const Connection& connection,
+                                                stats::RequestRecord& rec) {
+    std::optional<ErrorKind> error;
+    if (!connection.may_connect) {
+        error = ErrorKind::ConnectTimeout;
+    } else if (!connection.reused) {
+        error = co_await pool_.connect(connection.client, connection.connect_deadline);
     }
-    if (connect_err) {
-        rec.error = *connect_err;
+    if (error) {
+        rec.error = *error;
         rec.completed = tokstress::now();
-        pool_.release(client, false);
-        finish_request(rec);
-        co_return;
+        pool_.release(connection.client, false);
     }
+}
 
-    sse::SseEventAssembler assembler;
-    // Committed to the histogram only if the request succeeds: a failed stream must not leave
-    // samples behind in the latency stats.
-    std::vector<Duration> itl_gaps;
-    itl_gaps.reserve(std::min(request.max_output_tokens, kMaxItlReserve));
-    /// [DONE], a finish_reason or usage: the server says the stream is complete.
-    bool terminator_seen = false;
-    bool usage_received = false;
-    bool finish_reason_seen = false;
-    /// [DONE] or a finish_reason: nothing more will come, so the wait for a first token is over.
-    /// Not usage, which some servers send in every chunk, the first one included.
-    bool end_seen = false;
-    std::string raw;  ///< `--dump-stream`: the response bytes as read
-    std::string* const raw_capture = shared_.dumper != nullptr ? &raw : nullptr;
-    bool first_token_seen = false;
-    TimePoint last_token_time{};
-
-    const auto first_token_late = [&] {
-        return first_token_seen && rec.first_token > ttft_deadline;
-    };
-
+asio::awaitable<net::HttpOutcome> Worker::send_and_stream(const net::HttpRequest& http,
+                                                          const Connection& connection,
+                                                          const ResponseDeadlines& deadlines,
+                                                          StreamState& stream,
+                                                          stats::RequestRecord& rec) {
     const net::BodySink on_body = [&](std::string_view chunk) {
-        assembler.feed(chunk, [&](const sse::SseEvent& event) {
-            const backend::StreamEvent ev = shared_.backend->parse_event(event.data);
-            // The first real finish_reason stays: a router may send another chunk later, from
-            // another backend.
-            if (ev.finish_reason && *ev.finish_reason != FinishReason::Unknown &&
-                !finish_reason_seen) {
-                rec.finish_reason = *ev.finish_reason;
-                finish_reason_seen = true;
-                terminator_seen = true;
-                end_seen = true;
-            }
-            switch (ev.kind) {
-                case backend::StreamEvent::Kind::Content: {
-                    const TimePoint t = tokstress::now();
-                    rec.content_events++;
-                    if (!first_token_seen) {
-                        first_token_seen = true;
-                        rec.first_token = t;
-                    } else if (!warmup) {
-                        itl_gaps.push_back(t - last_token_time);
-                    }
-                    last_token_time = t;
-                    shared_.control->on_token(t);
-                    if (!usage_received) {
-                        // Fallback counting; overwritten by the authoritative count if/when a
-                        // `usage` event arrives.
-                        rec.output_tokens++;
-                        rec.tokens_estimated = true;
-                    }
-                    break;
-                }
-                case backend::StreamEvent::Kind::Malformed:
-                    if (rec.error == ErrorKind::None) {
-                        rec.error = ErrorKind::MalformedResponse;
-                    }
-                    break;
-                case backend::StreamEvent::Kind::Done:
-                    terminator_seen = true;
-                    end_seen = true;
-                    break;
-                case backend::StreamEvent::Kind::Usage:  // handled below, it may accompany Content
-                case backend::StreamEvent::Kind::Empty:
-                    break;
-            }
-            if (ev.usage) {
-                rec.prompt_tokens = ev.usage->prompt_tokens;
-                rec.output_tokens = ev.usage->completion_tokens;
-                rec.tokens_estimated = false;
-                usage_received = true;
-                terminator_seen = true;
-            }
-            if (ev.cached_tokens) {
-                rec.cached_prompt_tokens = ev.cached_tokens;
-            }
-            if (ev.timings_prompt_tokens && !usage_received) {
-                rec.prompt_tokens = *ev.timings_prompt_tokens;
-            }
-        });
+        stream.assembler.feed(
+            chunk, [&](const sse::SseEvent& event) { on_stream_event(event.data, stream, rec); });
+        stream.first_token_late =
+            stream.first_token_seen && rec.first_token > deadlines.first_token;
         // A finished stream without any token has no first token left to wait for.
-        return end_seen || (first_token_seen && !first_token_late());
+        return stream.end_seen || (stream.first_token_seen && !stream.first_token_late);
     };
-    const auto deadlines = [&] {
+    const auto send_deadlines = [&] {
         return net::SendDeadlines{
-            first_byte_deadline, ttft_deadline,
+            deadlines.first_byte, deadlines.first_token,
             deadline_after(tokstress::now(), shared_.config->request_timeout)};
     };
+    std::string* const raw_capture = shared_.dumper != nullptr ? &stream.raw : nullptr;
 
     net::HttpOutcome outcome;
     try {
-        outcome = co_await client->send(request.http, on_body, deadlines(), raw_capture);
-        if (reused && outcome.error == ErrorKind::NoResponse) {
+        outcome = co_await connection.client->send(http, on_body, send_deadlines(), raw_capture);
+        if (connection.reused && outcome.error == ErrorKind::NoResponse) {
             // Stale keep-alive connection: reconnect (send() closed it) and resend, once. No body
-            // byte has been delivered, so `on_body`'s state is still pristine.
+            // byte has been delivered, so `stream` is still pristine.
             rec.retries = 1;
-            connect_deadline = deadline_after(tokstress::now(), shared_.config->connect_timeout);
-            may_connect = (co_await pool_.wait_to_connect(connect_deadline)).granted;
-            connect_err = std::optional(ErrorKind::ConnectTimeout);
-            if (may_connect) {
-                connect_err = co_await pool_.connect(client, connect_deadline);
+            const TimePoint connect_deadline =
+                deadline_after(tokstress::now(), shared_.config->connect_timeout);
+            std::optional<ErrorKind> connect_error = ErrorKind::ConnectTimeout;
+            if ((co_await pool_.wait_to_connect(connect_deadline)).granted) {
+                connect_error = co_await pool_.connect(connection.client, connect_deadline);
             }
-            if (connect_err) {
+            if (connect_error) {
                 outcome = net::HttpOutcome{};
-                outcome.error = *connect_err;
+                outcome.error = *connect_error;
             } else {
-                outcome = co_await client->send(request.http, on_body, deadlines(), raw_capture);
+                outcome =
+                    co_await connection.client->send(http, on_body, send_deadlines(), raw_capture);
             }
         }
     } catch (...) {
-        pool_.release(client, false);  // or the slot would leak and starve --max-connections
+        // Or the slot would leak and starve --max-connections.
+        pool_.release(connection.client, false);
         throw;
     }
     rec.completed = tokstress::now();
+    co_return outcome;
+}
+
+void Worker::on_stream_event(std::string_view data, StreamState& stream,
+                             stats::RequestRecord& rec) {
+    const backend::StreamEvent ev = shared_.backend->parse_event(data);
+    // The first real finish_reason stays: a router may send another chunk later, from another
+    // backend.
+    if (ev.finish_reason && *ev.finish_reason != FinishReason::Unknown &&
+        !stream.finish_reason_seen) {
+        rec.finish_reason = *ev.finish_reason;
+        stream.finish_reason_seen = true;
+        stream.terminator_seen = true;
+        stream.end_seen = true;
+    }
+    switch (ev.kind) {
+        case backend::StreamEvent::Kind::Content: {
+            const TimePoint t = tokstress::now();
+            rec.content_events++;
+            if (!stream.first_token_seen) {
+                stream.first_token_seen = true;
+                rec.first_token = t;
+            } else if (!rec.warmup) {
+                stream.itl_gaps.push_back(t - stream.last_token_time);
+            }
+            stream.last_token_time = t;
+            shared_.control->on_token(t);
+            if (!stream.usage_received) {
+                // Fallback counting; overwritten by the authoritative count if/when a `usage`
+                // event arrives.
+                rec.output_tokens++;
+                rec.tokens_estimated = true;
+            }
+            break;
+        }
+        case backend::StreamEvent::Kind::Malformed:
+            if (rec.error == ErrorKind::None) {
+                rec.error = ErrorKind::MalformedResponse;
+            }
+            break;
+        case backend::StreamEvent::Kind::Done:
+            stream.terminator_seen = true;
+            stream.end_seen = true;
+            break;
+        case backend::StreamEvent::Kind::Usage:  // handled below, it may accompany Content
+        case backend::StreamEvent::Kind::Empty:
+            break;
+    }
+    if (ev.usage) {
+        rec.prompt_tokens = ev.usage->prompt_tokens;
+        rec.output_tokens = ev.usage->completion_tokens;
+        rec.tokens_estimated = false;
+        stream.usage_received = true;
+        stream.terminator_seen = true;
+    }
+    if (ev.cached_tokens) {
+        rec.cached_prompt_tokens = ev.cached_tokens;
+    }
+    if (ev.timings_prompt_tokens && !stream.usage_received) {
+        rec.prompt_tokens = *ev.timings_prompt_tokens;
+    }
+}
+
+ErrorKind Worker::classify_response(const net::HttpOutcome& outcome, const StreamState& stream,
+                                    const stats::RequestRecord& rec) const {
+    if (rec.error != ErrorKind::None) {
+        return rec.error;  // a malformed event
+    }
+    if (!outcome.ok && outcome.error != ErrorKind::None) {
+        const bool timed_out = outcome.error == ErrorKind::FirstByteTimeout ||
+                               outcome.error == ErrorKind::TtftTimeout ||
+                               outcome.error == ErrorKind::RequestTimeout;
+        // The deadline passed while queueing or connecting (a retry was sent the first time).
+        const bool never_sent = timed_out && !outcome.request_sent && rec.retries == 0;
+        return never_sent ? ErrorKind::ConnectionWaitTimeout : outcome.error;
+    }
+    if (stream.first_token_late) {
+        return ErrorKind::TtftTimeout;  // read before the deadline, parsed just after it
+    }
+    // A clean HTTP end is judged by what was recognized in it.
+    if (!stream.first_token_seen) {
+        return ErrorKind::EmptyResponse;
+    }
+    if (!stream.terminator_seen) {
+        return ErrorKind::IncompleteStream;
+    }
+    if (!stream.usage_received && shared_.config->tokens_from == TokensFrom::UsageStrict) {
+        return ErrorKind::MissingUsage;
+    }
+    return ErrorKind::None;
+}
+
+void Worker::finish_record(const Connection& connection, const net::HttpOutcome& outcome,
+                           StreamState& stream, stats::RequestRecord& rec) {
     if (outcome.first_byte_at) {
         rec.first_byte = *outcome.first_byte_at;
     }
     rec.http_status = static_cast<std::uint16_t>(outcome.status);
-    retry_after = outcome.retry_after;
-    const bool timed_out = outcome.error == ErrorKind::FirstByteTimeout ||
-                           outcome.error == ErrorKind::TtftTimeout ||
-                           outcome.error == ErrorKind::RequestTimeout;
-    if (timed_out && !outcome.request_sent && rec.retries == 0) {
-        // The deadline passed while queueing or connecting (a retry was sent the first time).
-        outcome.error = ErrorKind::ConnectionWaitTimeout;
-    }
-
-    if (rec.error == ErrorKind::None && !outcome.ok) {
-        rec.error = outcome.error;
-    }
-    if (rec.error == ErrorKind::None && first_token_late()) {
-        rec.error = ErrorKind::TtftTimeout;  // read before the deadline, parsed just after it
-    }
-    // A clean HTTP end is judged by what was recognized in it.
-    if (rec.error == ErrorKind::None && !first_token_seen) {
-        rec.error = ErrorKind::EmptyResponse;
-    }
-    if (rec.error == ErrorKind::None && !terminator_seen) {
-        rec.error = ErrorKind::IncompleteStream;
-    }
-    if (rec.error == ErrorKind::None && !usage_received &&
-        shared_.config->tokens_from == TokensFrom::UsageStrict) {
-        rec.error = ErrorKind::MissingUsage;
-    }
-    if (rec.error == ErrorKind::None && !warmup) {
-        for (const Duration gap : itl_gaps) {
+    rec.error = classify_response(outcome, stream, rec);
+    if (rec.error == ErrorKind::None && !rec.warmup) {
+        for (const Duration gap : stream.itl_gaps) {
             recorder_.record_itl(gap);
         }
     }
-    pool_.release(client, outcome.keep_alive);
+    pool_.release(connection.client, outcome.keep_alive);
     if (shared_.dumper != nullptr) {
-        shared_.dumper->submit(rec.seq, std::move(raw));
+        shared_.dumper->submit(rec.seq, std::move(stream.raw));
     }
     finish_request(rec);
 }

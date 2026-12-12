@@ -6,6 +6,7 @@
 #include <atomic>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 #include "tokstress/arrival/arrival_process.hpp"
@@ -81,9 +82,42 @@ private:
     asio::awaitable<RequestResult> execute_one_request(PreparedRequest request, TimePoint scheduled,
                                                        bool warmup);
     asio::awaitable<void> execute_one_request_impl(const PreparedRequest& request,
-                                                   TimePoint scheduled, bool warmup,
                                                    stats::RequestRecord& rec,
                                                    std::optional<Duration>& retry_after);
+
+    // The steps of `execute_one_request_impl`. What they take by reference lives in its frame, its
+    // caller's or `recorder_`, and is valid whenever a step runs. No destructor in a step may use
+    // it, `pool_` or `recorder_`: frames still suspended at shutdown are destroyed with
+    // `io_context_`, after those two.
+    struct Connection;
+    struct ResponseDeadlines;
+    struct StreamState;
+    /// Waits for a connection and, if it is not open yet, for a turn to connect; sets `rec.sent`.
+    /// Without a connection in time, `rec` has the error.
+    asio::awaitable<Connection> acquire_connection(const ResponseDeadlines& deadlines,
+                                                   stats::RequestRecord& rec);
+    /// Connects unless already open. On failure, `rec` has the error and the client is released.
+    asio::awaitable<void> connect_if_needed(const Connection& connection,
+                                            stats::RequestRecord& rec);
+    /// Sends the request and reads the response into `stream` and `rec`, up to `rec.completed`.
+    /// Resends it once if a reused connection turns out to be closed. Releases the client only if
+    /// it throws.
+    asio::awaitable<net::HttpOutcome> send_and_stream(const net::HttpRequest& http,
+                                                      const Connection& connection,
+                                                      const ResponseDeadlines& deadlines,
+                                                      StreamState& stream,
+                                                      stats::RequestRecord& rec);
+    /// Applies one SSE event to `stream` and `rec`, timestamping its token.
+    void on_stream_event(std::string_view data, StreamState& stream, stats::RequestRecord& rec);
+    /// What went wrong with a response that has ended, if anything; `rec.error` comes first.
+    [[nodiscard]] ErrorKind classify_response(const net::HttpOutcome& outcome,
+                                              const StreamState& stream,
+                                              const stats::RequestRecord& rec) const;
+    /// Fills in the rest of `rec`, commits the ITL gaps of a success, releases the client and
+    /// finishes the request.
+    void finish_record(const Connection& connection, const net::HttpOutcome& outcome,
+                       StreamState& stream, stats::RequestRecord& rec);
+    /// Takes the request out of flight and counts its result.
     void finish_request(stats::RequestRecord& rec);
 
     [[nodiscard]] bool is_warmup(TimePoint t) const noexcept {
