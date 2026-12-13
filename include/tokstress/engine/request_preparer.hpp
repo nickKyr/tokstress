@@ -13,6 +13,7 @@
 #include "tokstress/backend/backend_adapter.hpp"
 #include "tokstress/config.hpp"
 #include "tokstress/net/http_request.hpp"
+#include "tokstress/time.hpp"
 #include "tokstress/workload/workload_source.hpp"
 
 namespace tokstress::engine {
@@ -25,6 +26,7 @@ struct PreparedRequest {
     std::uint64_t prompt_hash = 0;  ///< `workload::prompt_hash()` of its messages
     net::HttpRequest http;
     std::string error;  ///< set if preparing it failed; `http` is then unusable
+    Duration waited{};  ///< how long `pop()` blocked for it; zero if it was ready
 };
 
 /// Generates requests and their bodies ahead of time on its own thread, so that long prompts cost
@@ -48,7 +50,7 @@ public:
     void start();
     /// Blocks until the buffer is full.
     void wait_full();
-    /// The next request; blocks while none is ready.
+    /// The next request; blocks while none is ready, and says for how long in `waited`.
     [[nodiscard]] PreparedRequest pop();
 
 private:

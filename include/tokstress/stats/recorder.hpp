@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "tokstress/stats/histogram.hpp"
+#include "tokstress/stats/prepare_waits.hpp"
 #include "tokstress/stats/record.hpp"
 #include "tokstress/time.hpp"
 
@@ -62,16 +63,21 @@ public:
         schedule_delay_.record(d.count() < 0 ? 0 : d.count());
     }
 
+    /// The same goes for the wait for a request to be prepared: not for warm-up requests.
+    void record_prepare_wait(Duration waited) { prepare_waits_.record(waited); }
+
     [[nodiscard]] const std::deque<RequestRecord>& records() const noexcept { return records_; }
     [[nodiscard]] const Histogram& itl_histogram() const noexcept { return itl_; }
     [[nodiscard]] const Histogram& schedule_delay_histogram() const noexcept {
         return schedule_delay_;
     }
+    [[nodiscard]] const PrepareWaits& prepare_waits() const noexcept { return prepare_waits_; }
 
 private:
     std::deque<RequestRecord> records_;
     Histogram itl_;
     Histogram schedule_delay_;
+    PrepareWaits prepare_waits_;
 };
 
 }  // namespace tokstress::stats

@@ -66,6 +66,10 @@ TEST(JsonSummaryReporter, WritesParseableSummaryJson) {
     summary.mean_output_tokens = 37.5;
     summary.finished_stop = 8;
     summary.finished_length = 1;
+    summary.prepare_waits = {.count = 3,
+                             .total = std::chrono::milliseconds(12),
+                             .longest = std::chrono::milliseconds(7)};
+    summary.worst_worker_blocked_share = 0.0075;
 
     reporter.on_finish(summary, {});
 
@@ -90,7 +94,7 @@ TEST(JsonSummaryReporter, WritesParseableSummaryJson) {
     EXPECT_EQ(doc["cache_reported"], 9);
     EXPECT_DOUBLE_EQ(doc["mean_cached_prompt_tokens"].get<double>(), 128.0);
     EXPECT_DOUBLE_EQ(doc["cached_prompt_share"].get<double>(), 0.25);
-    EXPECT_EQ(doc["schema_version"], 5) << "bump on every layout change";
+    EXPECT_EQ(doc["schema_version"], 6) << "bump on every layout change";
     EXPECT_TRUE(doc["extra_body"].is_null());
     EXPECT_EQ(doc["seed"], 0);
     EXPECT_EQ(doc["seed_random"], false);
@@ -98,6 +102,10 @@ TEST(JsonSummaryReporter, WritesParseableSummaryJson) {
     EXPECT_EQ(doc["precise_timers"], false);
     EXPECT_EQ(doc["connection_waits"], 0);
     EXPECT_TRUE(doc["connection_wait"]["p50_ms"].is_null());
+    EXPECT_EQ(doc["prepare_waits"]["count"], 3);
+    EXPECT_DOUBLE_EQ(doc["prepare_waits"]["total_ms"].get<double>(), 12.0);
+    EXPECT_DOUBLE_EQ(doc["prepare_waits"]["longest_ms"].get<double>(), 7.0);
+    EXPECT_DOUBLE_EQ(doc["prepare_waits"]["worst_worker_blocked_share"].get<double>(), 0.0075);
     EXPECT_EQ(doc["client_saturated"], false);
     EXPECT_TRUE(doc["abort_reason"].is_null());
     EXPECT_TRUE(doc.contains("successful_requests_per_s"));
@@ -231,7 +239,7 @@ TEST(JsonSummaryReporter, WritesTheExtraBodyAsAnObjectOrNull) {
         } else {
             EXPECT_EQ(doc["extra_body"]["chat_template_kwargs"]["enable_thinking"], false);
         }
-        EXPECT_EQ(doc["schema_version"], 5);
+        EXPECT_EQ(doc["schema_version"], 6);
         std::filesystem::remove_all(dir);
     }
 }

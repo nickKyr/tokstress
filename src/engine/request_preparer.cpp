@@ -41,8 +41,14 @@ void RequestPreparer::wait_full() {
 
 PreparedRequest RequestPreparer::pop() {
     std::unique_lock<std::mutex> lock(mutex_);
-    ready_.wait(lock, [this] { return !queue_.empty(); });
+    Duration waited{};
+    if (queue_.empty()) {  // the clock is read only then
+        const TimePoint since = tokstress::now();
+        ready_.wait(lock, [this] { return !queue_.empty(); });
+        waited = tokstress::now() - since;
+    }
     PreparedRequest request = std::move(queue_.front());
+    request.waited = waited;
     queue_.pop_front();
     buffered_bytes_ -= request.http.body.size();
     lock.unlock();

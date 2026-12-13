@@ -41,6 +41,7 @@ add_executable(
   integration/test_warmup_exclusion.cpp
   integration/test_outputs.cpp
   integration/test_prompts.cpp
+  integration/test_prepare_waits.cpp
   integration/test_extra_body.cpp
   integration/test_stream_framing.cpp
   unit/test_stream_fixture.cpp

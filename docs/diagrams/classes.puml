@@ -105,7 +105,7 @@ package engine {
   class RequestPreparer <<thread>> {
     + start()
     + wait_full()
-    + pop() : PreparedRequest
+    + pop() : PreparedRequest (and how long it waited)
   }
   note right of RequestPreparer : computes prompt_hash() and appends\n--extra-body members, off the timed path
   class FailureBackoff {
@@ -236,6 +236,11 @@ package stats {
   class WorkerRecorder {
     + records : deque<RequestRecord>
     + itl, schedule_delay : HdrHistogram
+    + prepare_waits : PrepareWaits
+  }
+  class PrepareWaits {
+    + count : uint64
+    + total, longest : Duration
   }
   class HdrHistogram {
     + record(value : int64)
@@ -265,7 +270,10 @@ package stats {
     + finished_stop, finished_length, finished_other, finished_unknown : uint64
     + schedule_delay, connection_wait : Percentiles
     + connection_waits : uint64
+    + prepare_waits : PrepareWaits
+    + worst_worker_blocked_share : double
   }
+  WorkerRecorder *--> PrepareWaits
   WorkerRecorder o--> "2" HdrHistogram
   WorkerRecorder o--> "*" RequestRecord
   Worker --> LiveCounters

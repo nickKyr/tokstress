@@ -12,7 +12,7 @@ namespace tokstress::report {
 namespace {
 
 /// Bump whenever a field is added, renamed, removed or changes meaning. Files without it are 1.
-constexpr int kSchemaVersion = 5;
+constexpr int kSchemaVersion = 6;
 
 nlohmann::json percentiles_json(const stats::Percentiles& p) {
     if (p.count == 0) {
@@ -87,6 +87,11 @@ nlohmann::json summary_json(const stats::RunSummary& summary, std::string_view e
         {"schedule_delay", percentiles_json(summary.schedule_delay)},
         {"connection_wait", percentiles_json(summary.connection_wait)},
         {"connection_waits", summary.connection_waits},
+        {"prepare_waits",
+         {{"count", summary.prepare_waits.count},
+          {"total_ms", tokstress::to_millis(summary.prepare_waits.total)},
+          {"longest_ms", tokstress::to_millis(summary.prepare_waits.longest)},
+          {"worst_worker_blocked_share", summary.worst_worker_blocked_share}}},
     };
 }
 

@@ -1,6 +1,7 @@
 #include "tokstress/report/sweep_report.hpp"
 
 #include <fmt/format.h>
+#include <fmt/ranges.h>
 
 #include <filesystem>
 #include <fstream>
@@ -8,8 +9,10 @@
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <stdexcept>
+#include <vector>
 
 #include "csv_field.hpp"
+#include "saturation.hpp"
 #include "summary_json.hpp"
 #include "tokstress/report/failure_hint.hpp"
 
@@ -83,6 +86,52 @@ constexpr int kSweepSchemaVersion = 1;
                                           : "gain < " + share(base.sweep.plateau);
 }
 
+/// What saturated the client, when there is one cause (several: `merged_saturation_advice`).
+[[nodiscard]] std::string saturation_cause(const stats::RunSummary& s) {
+    std::vector<std::string> causes;
+    if (s.sends_late()) {
+        causes.push_back(fmt::format("requests were sent late: schedule delay p50 {:.2f}ms",
+                                     tokstress::to_millis(s.schedule_delay.p50)));
+    }
+    if (s.waits_to_connect()) {
+        causes.push_back(fmt::format("requests waited for their turn to connect: p50 {:.2f}ms",
+                                     tokstress::to_millis(s.connect_turn_wait.p50)));
+    }
+    if (s.waits_for_preparation()) {
+        causes.push_back(fmt::format("request preparation blocked a worker for {:.1f}% of the run",
+                                     s.worst_worker_blocked_share * 100.0));
+    }
+    return causes.empty() ? std::string() : causes.front();
+}
+
+/// What to do about it, when there is one cause.
+[[nodiscard]] std::string saturation_remedy(const stats::RunSummary& s, const RunConfig& base,
+                                            Platform platform) {
+    std::vector<std::string> remedies;
+    if (s.sends_late()) {
+        // On macOS, late sends in open loop without --precise-timers are usually timer slack (a
+        // sleeping thread wakes about 1 ms late), not a busy client.
+        const bool timer_slack = base.mode != LoadMode::ClosedLoop &&
+                                 suggest_precise_timers(base.precise_timers, platform);
+        const std::string lower = fmt::format("sweep lower --{} levels", engine::level_name(base));
+        remedies.push_back(
+            timer_slack
+                ? fmt::format("rerun with --precise-timers (macOS timers wake about 1 ms late), "
+                              "add --workers, or {}",
+                              lower)
+                : fmt::format("add --workers, {}, stop other processes competing for the CPU, or "
+                              "run tokstress on another machine",
+                              lower));
+    }
+    if (s.waits_to_connect()) {
+        remedies.emplace_back("raise --connect-concurrency or lower the load");
+    }
+    if (s.waits_for_preparation()) {
+        remedies.emplace_back("add --workers or use shorter prompts");
+    }
+    return remedies.empty() ? std::string() : remedies.front();
+}
+
 /// The level the sweep stopped at: the last recorded step, or the one that could not start.
 [[nodiscard]] double stopped_level(const SweepResult& result) {
     if (result.stop == SweepStop::StartupFailed && result.steps.size() < result.levels.size()) {
@@ -126,28 +175,31 @@ constexpr int kSweepSchemaVersion = 1;
                            "(highest tested: {}); rerun with higher levels\n",
                            share(base.sweep.plateau), highest);
         }
+    } else if (result.stop == SweepStop::ClientSaturated &&
+               saturation_cause_count(result.steps.back().summary) > 1) {
+        const AdviceContext ctx{
+            .sweep = true,
+            .level_name = name,
+            .precise_timers_help = base.mode != LoadMode::ClosedLoop &&
+                                   suggest_precise_timers(base.precise_timers, platform)};
+        fmt::format_to(it,
+                       "no knee: tokstress could not keep up at {} {}, so the server's limit was "
+                       "not reached. {}\n",
+                       name, format_level(stopped_level(result)),
+                       merged_saturation_advice(result.steps.back().summary, ctx));
+    } else if (result.stop == SweepStop::ClientSaturated) {
+        const auto& last = result.steps.back().summary;
+        fmt::format_to(it,
+                       "no knee: tokstress could not keep up at {} {} ({}), so the server's limit "
+                       "was not reached; {}\n",
+                       name, format_level(stopped_level(result)), saturation_cause(last),
+                       saturation_remedy(last, base, platform));
     } else if (result.basis == KneeBasis::None) {
         fmt::format_to(it, "no knee: no SLO is set and --sweep-plateau is 0\n");
     } else {
         const std::string level = format_level(stopped_level(result));
         const std::string detail = result.stop_detail.value_or("");
         switch (result.stop) {
-            case SweepStop::ClientSaturated: {
-                // On macOS, late sends in open loop without --precise-timers are usually timer
-                // slack (a sleeping thread wakes about 1 ms late), not a busy client.
-                const auto& last = result.steps.back().summary;
-                const bool timer_slack = base.mode != LoadMode::ClosedLoop && last.sends_late() &&
-                                         suggest_precise_timers(base.precise_timers, platform);
-                fmt::format_to(it,
-                               "no knee: tokstress could not keep up at {} {} (schedule delay p50 "
-                               "{:.2f}ms), so the server's limit was not reached; {}\n",
-                               name, level, tokstress::to_millis(last.schedule_delay.p50),
-                               timer_slack ? "rerun with --precise-timers (macOS timers wake about "
-                                             "1 ms late), or add --workers"
-                                           : "add --workers, stop other processes competing for "
-                                             "the CPU, or run tokstress on another machine");
-                break;
-            }
             case SweepStop::StartupFailed:
                 fmt::format_to(it, "no knee: {} {} could not start (the error follows)\n", name,
                                level);
@@ -171,6 +223,7 @@ constexpr int kSweepSchemaVersion = 1;
                 break;
             case SweepStop::Plateau:
             case SweepStop::Completed:
+            case SweepStop::ClientSaturated:  // handled above
                 fmt::format_to(it, "no knee\n");
                 break;
         }
@@ -209,10 +262,16 @@ std::string format_sweep_step(const SweepResult& so_far, const RunConfig& base) 
     if (s.abort_reason) {
         fmt::format_to(it, "  note: aborted: {}\n", *s.abort_reason);
     }
-    if (s.client_saturated()) {
+    if (saturation_cause_count(s) > 1) {
         fmt::format_to(it,
-                       "  note: tokstress fell behind its schedule (client saturated): this level "
-                       "measures the client, not the server\n");
+                       "  note: client saturated: this level measures the client, not the server. "
+                       "{}\n",
+                       saturation_causes_text(s));
+    } else if (s.client_saturated()) {
+        fmt::format_to(it,
+                       "  note: client saturated ({}): this level measures the client, not the "
+                       "server\n",
+                       saturation_cause(s));
     }
     if (s.prompts_seen_before()) {
         fmt::format_to(it,

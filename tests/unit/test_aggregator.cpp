@@ -1,7 +1,9 @@
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cstdint>
 #include <map>
+#include <vector>
 
 #include "tokstress/stats/aggregator.hpp"
 
@@ -359,4 +361,26 @@ TEST(Aggregator, CachedPromptTokensOverRequestsThatReportThem) {
                                             Histogram{}, Slo{}, std::chrono::seconds(1));
     EXPECT_FALSE(none.mean_cached_prompt_tokens.has_value());
     EXPECT_FALSE(none.cached_prompt_share.has_value());
+}
+
+TEST(Aggregator, PrepareWaitsAreSummedButTheBlockedShareIsTheWorstWorkers) {
+    using namespace std::chrono_literals;
+    PrepareWaits a;
+    a.record(5ms);
+    a.record(15ms);
+    PrepareWaits b;
+    b.record(12ms);
+    const std::vector<PrepareWaits> workers{a, PrepareWaits{}, b};
+
+    RunSummary summary;
+    Aggregator::add_prepare_waits(summary, workers, 1s);
+    EXPECT_EQ(summary.prepare_waits.count, 3U);
+    EXPECT_EQ(summary.prepare_waits.total, Duration(32ms));
+    EXPECT_EQ(summary.prepare_waits.longest, Duration(15ms));
+    EXPECT_DOUBLE_EQ(summary.worst_worker_blocked_share, 0.02) << "each worker has its own loop";
+    EXPECT_TRUE(summary.waits_for_preparation());
+
+    RunSummary aborted_in_warmup;
+    Aggregator::add_prepare_waits(aborted_in_warmup, workers, Duration::zero());
+    EXPECT_EQ(aborted_in_warmup.worst_worker_blocked_share, 0.0) << "nothing was measured";
 }

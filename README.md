@@ -186,7 +186,7 @@ Plus, in `--output-dir` (default `results/`):
 
 | file | contents |
 |---|---|
-| `summary.json` | the same numbers as the stdout table, as JSON; `schema_version` (currently 5) changes whenever the layout does. `successful_requests_per_s` counts successful requests, `attempted_requests_per_s` all measured ones, `timed_out` those that hit a time limit, `seed` the seed the run used (`seed_random` if it was drawn), `prompts_seen_before` whether the cache warning below was printed, `extra_body` the `--extra-body` object (`null` without) |
+| `summary.json` | the same numbers as the stdout table, as JSON; `schema_version` (currently 6) changes whenever the layout does. `successful_requests_per_s` counts successful requests, `attempted_requests_per_s` all measured ones, `timed_out` those that hit a time limit, `seed` the seed the run used (`seed_random` if it was drawn), `prompts_seen_before` whether the cache warning below was printed, `extra_body` the `--extra-body` object (`null` without), `prepare_waits` the waits for requests that were not prepared in time (`count`, `total_ms` and `longest_ms` over all workers, and `worst_worker_blocked_share`, 0-1; see [request preparation](#how-to-read-the-metrics)) |
 | `raw.jsonl` | one JSON object per request (including warm-up/truncated ones, flagged - not omitted), with `max_output_tokens`, `finish_reason`, `retries`, `prompt_hash` (16 hex digits, the same for the same messages, in any run) and, if reported, `cached_prompt_tokens` |
 | `report.csv` | the same per-request data as `raw.jsonl`, for spreadsheets |
 | `config.toml` | the run's settings as a config file, with the seed it used and never the API key: `tokstress --config results/config.toml` repeats the run (see [Config files](#config-files)) |
@@ -405,6 +405,7 @@ tokstress --config tokstress.toml       # the same run
 | **E2E** | total time from scheduled/sent to the final `[DONE]` |
 | **connection_wait** | time a request queued for a free connection under `--max-connections`, or for its turn to connect; part of its TTFT and E2E, since both run from the planned send time. Percentiles are over all measured requests; the row appears only if any request waited. Because the TTFT limits run from the planned time too, an overloaded queue fails requests as `connection_wait_timeout`, or as `ttft_timeout` if a connection came free too late: check this row before blaming the server |
 | **schedule_delay** | `sent - scheduled - connection_wait`; always ~0 in closed loop. In open loop, this is the client-health signal: if its p50 is above ~1ms, the client itself is saturated and the run's other numbers are no longer trustworthy - tokstress prints a *client saturated* warning (also if the p50 wait for a turn to connect is above 1 ms; waiting for one of the `--max-connections` you set is only a note); rerun with more `--workers`, a lower `--rate` or fewer other processes on the machine, or on macOS `--precise-timers` (see [Timer precision](#timer-precision)) |
+| **request preparation** | `prepare_waits` in `summary.json`. Each worker has its requests prepared ahead of time; if the next one is not ready, the worker waits for it and cannot read the tokens of its other streams meanwhile. `count` is how many measured requests were waited for (warm-up excluded), `total_ms` and `longest_ms` how long, over all workers, and `worst_worker_blocked_share` the share of the measured time the most affected worker spent waiting. Above 0.01 (1%) tokstress prints a *client saturated* warning that names this cause: rerun with more `--workers` or shorter prompts. If other causes apply too, one warning names them all and lists each remedy once. Expect it only with very long prompts (around 100k tokens) on few workers |
 | **req/s, tok/s** | **successful** requests and their tokens over the measurement window (warm-up excluded); `attempted` counts every measured request; `tok/s` is marked "(est.)" if any request fell back to counting SSE delta events because the server never sent `usage` |
 | **tokens/request** | means over succeeded requests: prompt tokens (from `usage`; `n/a` if the server never sent it), output tokens, and the `max_tokens` cap requested. An output mean well below the cap means the model is stopping early, which changes how TPOT and tok/s should be read |
 | **cached prompt tokens** | mean over succeeded requests, and share of their input, that the server answered from its prompt (prefix) cache: `usage.prompt_tokens_details.cached_tokens`, or llama.cpp's `timings.cache_n`. `n/a` if the server reports neither (vLLM needs `--enable-prompt-tokens-details`). Cached tokens cost almost no prefill, so a high share means a TTFT that uncached prompts would not get (see [Prompts and the prompt cache](#prompts-and-the-prompt-cache)) |
@@ -505,7 +506,8 @@ which prompts two runs had in common.
 `--input-mean`, `--input-spread`, `--input-min`/`--input-max` and `--prefix-tokens` are approximate. There is no tokenizer, prompts are sized at 4
 characters per token, and the server adds its chat template; `input mean` in the summary is the real size.
 Prompts and request bodies are built ahead of time, off the timed path, so their length does not
-add to `schedule_delay`.
+add to `schedule_delay`, unless very long prompts are sent faster than they can be built: tokstress
+then says so (*request preparation* under [the metrics](#how-to-read-the-metrics)).
 
 ### Connecting and reconnecting
 
@@ -615,8 +617,9 @@ A level **passes**:
 
 The sweep also stops when a level fails outright: every request failed, the run was aborted
 (`--abort-after`: the server stopped responding), the client was saturated (tokstress fell behind,
-so higher levels would measure tokstress; add `--workers`, or on macOS try `--precise-timers` in
-open loop, see [Timer precision](#timer-precision)), or the level could not start. A server that fails under
+so higher levels would measure tokstress; the conclusion names the cause and what to do: for late sends
+add `--workers` or sweep lower levels, or on macOS try `--precise-timers` in open loop, see
+[Timer precision](#timer-precision); for request preparation add `--workers` or use shorter prompts), or the level could not start. A server that fails under
 overload after a level passed is past its knee: that level is reported as the knee.
 
 Against the mock server with `--max-parallel 4` (4 requests generate at once, the rest queue, so

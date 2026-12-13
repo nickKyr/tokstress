@@ -23,6 +23,10 @@ public:
     [[nodiscard]] static RunSummary aggregate(std::span<const RequestRecord> records,
                                               const Histogram& itl, const Histogram& schedule_delay,
                                               const Slo& slo, Duration measurement_window);
+
+    /// Sets `summary.prepare_waits` and `worst_worker_blocked_share` from each worker's waits.
+    static void add_prepare_waits(RunSummary& summary, std::span<const PrepareWaits> per_worker,
+                                  Duration measurement_window);
 };
 
 }  // namespace tokstress::stats

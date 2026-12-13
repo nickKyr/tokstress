@@ -171,4 +171,18 @@ RunSummary Aggregator::aggregate(std::span<const RequestRecord> records, const H
     return summary;
 }
 
+void Aggregator::add_prepare_waits(RunSummary& summary, std::span<const PrepareWaits> per_worker,
+                                   Duration measurement_window) {
+    Duration worst{};
+    for (const auto& waits : per_worker) {
+        summary.prepare_waits.merge_from(waits);
+        worst = std::max(worst, waits.total);
+    }
+    if (measurement_window > Duration::zero()) {
+        summary.worst_worker_blocked_share =
+            std::chrono::duration<double>(worst).count() /
+            std::chrono::duration<double>(measurement_window).count();
+    }
+}
+
 }  // namespace tokstress::stats

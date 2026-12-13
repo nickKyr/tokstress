@@ -345,6 +345,16 @@ TEST(SweepRunner, ASaturatedClientEndsTheSweepWithoutAKnee) {
     EXPECT_TRUE(run(sweep_config("1,2"), {saturated(10, 1.0)}).failed());
 }
 
+TEST(SweepRunner, AWorkerBlockedByRequestPreparationSaturatesTheClient) {
+    auto blocked = step(50, 1.0);
+    blocked.worst_worker_blocked_share = 0.02;
+    const auto result = run(sweep_config("1,2,4"), {step(10, 1.0), blocked});
+    EXPECT_EQ(result.stop, SweepStop::ClientSaturated);
+    EXPECT_EQ(result.steps.size(), 2U);
+    EXPECT_FALSE(result.steps[1].passed);
+    EXPECT_FALSE(result.knee.has_value());
+}
+
 TEST(SweepRunner, WithoutAnSloTheKneeIsWhereThroughputStopsGrowing) {
     const auto result =
         run(sweep_config("1:16:x2", /*slo=*/false), {step(100), step(190), step(195)});

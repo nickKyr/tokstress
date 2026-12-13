@@ -1,12 +1,14 @@
 #include <gtest/gtest.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include "tokstress/engine/sweep_runner.hpp"
 #include "tokstress/report/json_summary_reporter.hpp"
@@ -237,13 +239,14 @@ TEST(SweepTable, ASaturatedOpenLoopClientIsAdvisedToUsePreciseTimersOnlyOnMacOs)
     RunConfig base = base_config();
     base.mode = LoadMode::Poisson;
     const std::string other_remedies =
-        "add --workers, stop other processes competing for the CPU, or run tokstress on another "
-        "machine";
+        "add --workers, sweep lower --rate levels, stop other processes competing for the CPU, or "
+        "run tokstress on another machine";
 
     EXPECT_NE(report::format_sweep_table(r, base, Platform::MacOs)
-                  .find("could not keep up at rate 1 (schedule delay p50 1.20ms), so the server's "
-                        "limit was not reached; rerun with --precise-timers (macOS timers wake "
-                        "about 1 ms late), or add --workers"),
+                  .find("could not keep up at rate 1 (requests were sent late: schedule delay p50 "
+                        "1.20ms), so the server's limit was not reached; rerun with "
+                        "--precise-timers (macOS timers wake about 1 ms late), add --workers, or "
+                        "sweep lower --rate levels\n"),
               std::string::npos);
     const std::string linux_table = report::format_sweep_table(r, base, Platform::Linux);
     EXPECT_EQ(linux_table.find("--precise-timers"), std::string::npos) << linux_table;
@@ -255,6 +258,125 @@ TEST(SweepTable, ASaturatedOpenLoopClientIsAdvisedToUsePreciseTimersOnlyOnMacOs)
         EXPECT_EQ(table.find("rerun with --precise-timers"), std::string::npos) << table;
         EXPECT_NE(table.find(other_remedies), std::string::npos) << table;
     }
+}
+
+TEST(SweepTable, ASaturatedClientsCauseDecidesTheRemedy) {
+    SweepResult r = knee_at_two();
+    r.steps.resize(1);
+    r.stop = SweepStop::ClientSaturated;
+    auto& s = r.steps[0].summary;
+    s.worst_worker_blocked_share = 0.121;
+    RunConfig base = base_config();
+    base.mode = LoadMode::Poisson;
+    const std::string preparation = "request preparation blocked a worker for 12.1% of the run";
+    const std::string shorter = "add --workers or use shorter prompts\n";
+
+    for (const KneeBasis basis : {KneeBasis::Slo, KneeBasis::Throughput, KneeBasis::None}) {
+        r.basis = basis;
+        engine::conclude(r);
+        const std::string table = report::format_sweep_table(r, base, Platform::MacOs);
+        EXPECT_NE(table.find("no knee: tokstress could not keep up at rate 1 (" + preparation +
+                             "), so the server's limit was not reached; " + shorter),
+                  std::string::npos)
+            << table;
+        EXPECT_EQ(table.find("sent late"), std::string::npos) << table;
+    }
+    EXPECT_NE(report::format_sweep_step(r, base).find("note: client saturated (" + preparation +
+                                                      "): this level measures the client"),
+              std::string::npos);
+
+    // Both: both causes and one list of remedies, and the late sends are not blamed on macOS
+    // timers.
+    s.schedule_delay.count = 5;
+    s.schedule_delay.p50 = 3ms;
+    const std::string both = report::format_sweep_table(r, base, Platform::MacOs);
+    EXPECT_NE(both.find("no knee: tokstress could not keep up at rate 1, so the server's limit was "
+                        "not reached. Causes: late sends (schedule delay p50 3.00 ms), request "
+                        "preparation (a worker blocked for 12.1% of the run). Try: more --workers, "
+                        "sweeping lower --rate levels, shorter prompts, fewer other processes "
+                        "competing for the CPU, running tokstress on another machine.\n"),
+              std::string::npos)
+        << both;
+    EXPECT_EQ(both.find("--precise-timers"), std::string::npos) << both;
+    EXPECT_NE(report::format_sweep_step(r, base).find(
+                  "  note: client saturated: this level measures the client, not the server. "
+                  "Causes: late sends (schedule delay p50 3.00 ms), request preparation (a worker "
+                  "blocked for 12.1% of the run).\n"),
+              std::string::npos);
+
+    // Waiting to connect is a cause of its own, not a late send.
+    s.schedule_delay.count = 0;
+    s.worst_worker_blocked_share = 0.0;
+    s.connect_turn_wait.count = 5;
+    s.connect_turn_wait.p50 = 2ms;
+    const std::string connecting = report::format_sweep_table(r, base);
+    EXPECT_NE(connecting.find("(requests waited for their turn to connect: p50 2.00ms), so the "
+                              "server's limit was not reached; raise --connect-concurrency"),
+              std::string::npos)
+        << connecting;
+}
+
+namespace {
+
+/// The remedies after "Try: ", up to the end of that sentence.
+std::vector<std::string> remedies_in(const std::string& text) {
+    const auto start = text.find("Try: ");
+    if (start == std::string::npos) {
+        return {};
+    }
+    const auto end = text.find(".\n", start);
+    std::vector<std::string> out;
+    std::stringstream list(text.substr(start + 5, end - start - 5));
+    for (std::string item; std::getline(list, item, ',');) {
+        out.push_back(item.substr(item.find_first_not_of(' ')));
+    }
+    return out;
+}
+
+std::size_t count_of(const std::string& text, const std::string& what) {
+    std::size_t n = 0;
+    for (auto at = text.find(what); at != std::string::npos; at = text.find(what, at + 1)) {
+        ++n;
+    }
+    return n;
+}
+
+}  // namespace
+
+TEST(SweepTable, SeveralCausesListEachRemedyOnce) {
+    SweepResult r = knee_at_two();
+    r.steps.resize(1);
+    r.stop = SweepStop::ClientSaturated;
+    auto& s = r.steps[0].summary;
+    s.schedule_delay.count = 5;
+    s.schedule_delay.p50 = 3ms;
+    s.connect_turn_wait.count = 5;
+    s.connect_turn_wait.p50 = 2ms;
+    RunConfig base = base_config();
+    base.mode = LoadMode::Poisson;
+    engine::conclude(r);
+
+    // Late sends and waiting to connect both call for a lower load: listed once. Without
+    // preparation as a cause, --precise-timers is suggested on macOS.
+    const std::string two = report::format_sweep_table(r, base, Platform::MacOs);
+    EXPECT_NE(two.find("Causes: late sends (schedule delay p50 3.00 ms), waiting to connect (p50 "
+                       "2.00 ms for a turn). Try: more --workers, --precise-timers (macOS timers "
+                       "wake about 1 ms late), sweeping lower --rate levels, a higher "
+                       "--connect-concurrency.\n"),
+              std::string::npos)
+        << two;
+
+    s.worst_worker_blocked_share = 0.05;  // all three: --workers is wanted by two of them
+    const std::string three = report::format_sweep_table(r, base, Platform::MacOs);
+    const auto remedies = remedies_in(three);
+    ASSERT_FALSE(remedies.empty()) << three;
+    EXPECT_EQ(remedies.front(), "more --workers") << "first, always";
+    for (const auto& remedy : remedies) {
+        EXPECT_EQ(std::count(remedies.begin(), remedies.end(), remedy), 1) << remedy;
+    }
+    EXPECT_EQ(count_of(three, "--workers"), 1U) << three;
+    EXPECT_EQ(count_of(three, "lower --rate"), 1U) << three;
+    EXPECT_EQ(three.find("--precise-timers"), std::string::npos) << "preparation explains it";
 }
 
 TEST(SweepFiles, JsonHasTheDocumentedFieldsAndEachStepsSummaryJson) {

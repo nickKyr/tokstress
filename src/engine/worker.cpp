@@ -201,6 +201,9 @@ asio::awaitable<Worker::RequestResult> Worker::execute_one_request(PreparedReque
     rec.scheduled = scheduled;
     in_flight_.push_back(&rec);
     live_.started.fetch_add(1, std::memory_order_relaxed);
+    if (!warmup && request.waited > Duration::zero()) {
+        recorder_.record_prepare_wait(request.waited);
+    }
 
     // `drive_open_loop` spawns this detached (sending must never wait on a previous request),
     // which has nowhere to deliver an exception: left uncaught, asio calls

@@ -4,6 +4,23 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- tokstress reports when it cannot prepare requests as fast as it sends them (very long prompts on few
+  workers). The worker then waits, which delays the tokens of all its streams; until now nothing said
+  so. `summary.json` has `prepare_waits`: `count`, `total_ms`, `longest_ms` and
+  `worst_worker_blocked_share`, without warm-up. If the worst worker was blocked for more than 1% of
+  the measured time, the run counts as `client_saturated`: a warning suggests more `--workers` or
+  shorter prompts, and a sweep stops at that level.
+- `schema_version` in `summary.json` is 6 (adds `prepare_waits`).
+
+### Changed
+
+- A sweep stopped by a saturated client names the cause (late sends, waiting to connect or request
+  preparation) with the matching remedy. It used to blame the schedule delay in every case.
+- When several causes saturate the client, the run's warning and the sweep's note and conclusion name
+  them all in one message and list each remedy once, instead of one warning per cause.
+
 ## [0.3.1] - 2026-12-12
 
 ### Added

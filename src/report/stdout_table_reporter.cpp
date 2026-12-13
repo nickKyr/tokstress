@@ -5,6 +5,8 @@
 #include <iostream>
 #include <iterator>
 
+#include "saturation.hpp"
+
 namespace tokstress::report {
 
 namespace {
@@ -115,25 +117,45 @@ std::string format_summary(const stats::RunSummary& summary, Platform platform) 
                        n, n == 1 ? "request" : "requests", summary.timed_out_rate() * 100.0,
                        n == 1 ? "is" : "are");
     }
-    if (summary.sends_late()) {
+    // One cause keeps its own warning; several get one, with every remedy once.
+    const int causes = saturation_cause_count(summary);
+    if (causes > 1) {
         fmt::format_to(
-            it,
-            "WARNING: client saturated: requests were sent {:.2f} ms late (schedule_delay "
-            "p50), which is included in the latencies above. Use more --workers or a lower "
-            "--rate",
-            tokstress::to_millis(summary.schedule_delay.p50));
-        fmt::format_to(it, "{}\n",
-                       suggest_precise_timers(summary.precise_timers, platform)
-                           ? ", or --precise-timers if the client is mostly idle (macOS timers "
-                             "wake ~1 ms late)."
-                           : ", or stop other processes competing for the CPU.");
-    }
-    if (summary.waits_to_connect()) {
-        fmt::format_to(it,
-                       "WARNING: client saturated: requests waited {:.2f} ms for their turn to "
-                       "connect (p50), which is included in the latencies above. Raise "
-                       "--connect-concurrency or lower the load.\n",
-                       tokstress::to_millis(summary.connect_turn_wait.p50));
+            it, "WARNING: client saturated, which is included in the latencies above. {}\n",
+            merged_saturation_advice(summary, {.precise_timers_help = suggest_precise_timers(
+                                                   summary.precise_timers, platform)}));
+    } else if (causes == 1) {
+        if (summary.sends_late()) {
+            fmt::format_to(
+                it,
+                "WARNING: client saturated: requests were sent {:.2f} ms late (schedule_delay "
+                "p50), which is included in the latencies above. Use more --workers or a lower "
+                "--rate",
+                tokstress::to_millis(summary.schedule_delay.p50));
+            fmt::format_to(it, "{}\n",
+                           suggest_precise_timers(summary.precise_timers, platform)
+                               ? ", or --precise-timers if the client is mostly idle (macOS timers "
+                                 "wake ~1 ms late)."
+                               : ", or stop other processes competing for the CPU.");
+        }
+        if (summary.waits_to_connect()) {
+            fmt::format_to(it,
+                           "WARNING: client saturated: requests waited {:.2f} ms for their turn to "
+                           "connect (p50), which is included in the latencies above. Raise "
+                           "--connect-concurrency or lower the load.\n",
+                           tokstress::to_millis(summary.connect_turn_wait.p50));
+        }
+        if (summary.waits_for_preparation()) {
+            fmt::format_to(
+                it,
+                "WARNING: client saturated: request preparation blocked a worker for "
+                "{:.1f}% of the run ({} {} not ready in time, the longest wait was {:.2f} "
+                "ms), which also delays the tokens of its other streams. Use more --workers "
+                "or shorter prompts.\n",
+                summary.worst_worker_blocked_share * 100.0, summary.prepare_waits.count,
+                summary.prepare_waits.count == 1 ? "request was" : "requests were",
+                tokstress::to_millis(summary.prepare_waits.longest));
+        }
     }
     if (summary.waits_for_free_connection()) {
         fmt::format_to(it,

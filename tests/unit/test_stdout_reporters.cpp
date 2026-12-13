@@ -197,6 +197,69 @@ TEST(FormatSummary, ClientSaturatedWarningCoversWaitingToConnect) {
     EXPECT_FALSE(summary.client_saturated()) << "nothing succeeded: blame the server";
 }
 
+TEST(FormatSummary, ClientSaturatedWarningCoversWaitingForPreparation) {
+    RunSummary summary;
+    summary.prepare_waits = {.count = 206,
+                             .total = std::chrono::milliseconds(603),
+                             .longest = std::chrono::microseconds(5370)};
+    summary.worst_worker_blocked_share = RunSummary::kMaxBlockedShare;
+    EXPECT_FALSE(summary.client_saturated()) << "1% exactly is still fine";
+    EXPECT_EQ(format_summary(summary).find("WARNING"), std::string::npos);
+    summary.worst_worker_blocked_share = 0.121;
+    EXPECT_TRUE(summary.client_saturated());
+    const std::string out = format_summary(summary);
+    EXPECT_NE(out.find("WARNING: client saturated: request preparation blocked a worker for 12.1% "
+                       "of the run (206 requests were not ready in time, the longest wait was 5.37 "
+                       "ms), which also delays the tokens of its other streams. Use more --workers "
+                       "or shorter prompts."),
+              std::string::npos)
+        << out;
+    EXPECT_EQ(out.find("were sent"), std::string::npos) << "not the schedule_delay warning";
+    summary.prepare_waits.count = 1;
+    EXPECT_NE(format_summary(summary).find("(1 request was not ready"), std::string::npos);
+}
+
+TEST(FormatSummary, SeveralSaturationCausesShareOneWarningWithEachRemedyOnce) {
+    RunSummary summary;
+    summary.succeeded = 10;
+    summary.schedule_delay.count = 10;
+    summary.schedule_delay.p50 = std::chrono::microseconds(1500);
+    summary.worst_worker_blocked_share = 0.121;
+    const std::string out = format_summary(summary, Platform::MacOs);
+    EXPECT_NE(out.find("WARNING: client saturated, which is included in the latencies above. "
+                       "Causes: late sends (schedule delay p50 1.50 ms), request preparation (a "
+                       "worker blocked for 12.1% of the run). Try: more --workers, a lower --rate, "
+                       "shorter prompts, fewer other processes competing for the CPU.\n"),
+              std::string::npos)
+        << out;
+    EXPECT_EQ(out.find("--workers"), out.rfind("--workers")) << "once: " << out;
+    EXPECT_EQ(out.find("WARNING"), out.rfind("WARNING")) << "one warning, not one per cause";
+    EXPECT_EQ(out.find("--precise-timers"), std::string::npos) << "preparation explains it";
+
+    // Without preparation, late sends on macOS may be timer slack.
+    summary.worst_worker_blocked_share = 0.0;
+    summary.connect_turn_wait.count = 10;
+    summary.connect_turn_wait.p50 = std::chrono::milliseconds(2);
+    const std::string late_and_connect = format_summary(summary, Platform::MacOs);
+    EXPECT_NE(late_and_connect.find(
+                  "Causes: late sends (schedule delay p50 1.50 ms), waiting to connect (p50 2.00 "
+                  "ms for a turn). Try: more --workers, --precise-timers if the client is mostly "
+                  "idle (macOS timers wake ~1 ms late), a lower --rate, a higher "
+                  "--connect-concurrency.\n"),
+              std::string::npos)
+        << late_and_connect;
+    EXPECT_EQ(format_summary(summary, Platform::Linux).find("--precise-timers"), std::string::npos);
+
+    // Waiting to connect asks for a lower load of its own, not only through late sends.
+    summary.schedule_delay.count = 0;
+    summary.worst_worker_blocked_share = 0.05;
+    const std::string connect_and_preparation = format_summary(summary);
+    EXPECT_NE(connect_and_preparation.find("Try: more --workers, a lower load, a higher "
+                                           "--connect-concurrency, shorter prompts.\n"),
+              std::string::npos)
+        << connect_and_preparation;
+}
+
 TEST(FormatSummary, WaitingForMaxConnectionsIsOnlyANote) {
     RunSummary summary;
     summary.succeeded = 10;

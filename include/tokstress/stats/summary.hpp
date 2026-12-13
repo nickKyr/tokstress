@@ -8,6 +8,7 @@
 
 #include "tokstress/error.hpp"
 #include "tokstress/stats/percentiles.hpp"
+#include "tokstress/stats/prepare_waits.hpp"
 
 namespace tokstress::stats {
 
@@ -42,6 +43,11 @@ struct RunSummary {
     Percentiles pool_wait;               ///< the --max-connections part of it
     Percentiles connect_turn_wait;       ///< the --connect-concurrency part of it
     std::uint64_t connection_waits = 0;  ///< requests that had to wait
+
+    /// Waits for a request to be prepared, over all workers and measured requests.
+    PrepareWaits prepare_waits;
+    /// Share of the measured time (0-1) that those waits blocked the worst worker's event loop.
+    double worst_worker_blocked_share = 0.0;
 
     double requests_per_s = 0.0;   ///< succeeded requests only
     double attempted_per_s = 0.0;  ///< every measured request
@@ -88,8 +94,17 @@ struct RunSummary {
     [[nodiscard]] bool waits_for_free_connection() const noexcept {
         return pool_wait.count > 0 && pool_wait.p50 > std::chrono::milliseconds(1);
     }
+    /// The largest `worst_worker_blocked_share` that is still fine. While a worker is blocked, the
+    /// tokens of all its streams are read late: for more than 1% of the time, that can reach the
+    /// p99s.
+    static constexpr double kMaxBlockedShare = 0.01;
+
+    /// Preparing requests cannot keep up with sending them on at least one worker.
+    [[nodiscard]] bool waits_for_preparation() const noexcept {
+        return worst_worker_blocked_share > kMaxBlockedShare;
+    }
     [[nodiscard]] bool client_saturated() const noexcept {
-        return sends_late() || waits_to_connect();
+        return sends_late() || waits_to_connect() || waits_for_preparation();
     }
 
     /// Cached share of the prompt above which unique prompts cannot explain it: the server had seen

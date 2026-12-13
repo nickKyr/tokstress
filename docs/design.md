@@ -461,7 +461,16 @@ Dead or failing servers:
   ahead of time into a bounded queue (as many as the worker has slots, 2-256; 64 in open loop; at most
   16 MiB, but always one). Done on the event loop instead, a long prompt would count as schedule delay
   or delay the token timestamps of other streams. The queue is filled before `t0`. If it ever runs
-  empty, the worker waits for the next request, which then does show up as schedule delay. `seq` is
+  empty, `pop()` blocks the event loop until the next request is ready: that request is sent late, which
+  shows up as schedule delay, and the tokens of the worker's other streams are read late, which shows up
+  nowhere else. Each wait is therefore timed (the clock is read only if the queue is empty) and, except
+  for warm-up requests, added to the worker's `PrepareWaits` (count, total, longest). The summary has
+  their sum over all workers and `worst_worker_blocked_share`, the longest total of any one worker over
+  the measured time, since each worker blocks only its own streams. Above 1%
+  (`RunSummary::kMaxBlockedShare`; more can reach the p99s) it counts as `client_saturated()`. An
+  asynchronous hand-off would spare the other streams but not send the late request any sooner, so it
+  would need the same report; waits are rare enough (very long prompts on few workers) not to
+  need it. `seq` is
   assigned when a request is prepared, so the last few numbers may never be sent.
 - On abort, workers stop issuing, in-flight requests are marked truncated, results so far are
   reported with `RunSummary::abort_reason`, rates use the time actually measured, and the CLI exits 1.
@@ -661,7 +670,11 @@ step reports that step as the knee. There is no knee when:
 - the client saturated: the server's limit was not reached; the step line and table say which level
   tokstress could not drive, and suggest `--precise-timers` when late open-loop sends without it
   caused it on macOS (a sleeping thread wakes about 1 ms late there); on Linux, where timers are
-  already punctual, they suggest more `--workers`, fewer other processes or another machine;
+  already punctual, they suggest more `--workers`, fewer other processes or another machine. Both name
+  the cause (late sends, waiting to connect, request preparation) with its remedy: for preparation, more
+  `--workers` or shorter prompts. Several causes share one message that names each and lists every
+  remedy once, more `--workers` first (`src/report/saturation.hpp`, also used by the run's summary
+  warning); `--precise-timers` stays in the list only when preparation does not explain the late sends;
 - a step could not start, or the criterion is off (no SLO and `--sweep-plateau 0`).
 
 **The knee is always one of the levels that ran**, never interpolated: the real limit lies somewhere
@@ -789,7 +802,8 @@ measured. The fix has three parts, and all three are needed:
    E2E include any client-side queueing. `schedule_delay = sent - scheduled - connection_wait` is
    reported separately (p50/p99/max): if its p50 exceeds 1 ms, tokstress prints a *client saturated*
    warning (likewise for the p50 wait to connect, unless no request succeeded: queueing for an
-   unreachable server is not the client's doing; waiting under `--max-connections` is only a note), because at that point it is measuring itself and the run should be rejected or spread
+   unreachable server is not the client's doing; waiting under `--max-connections` is only a note; and if waiting for requests to be prepared blocked a
+   worker for more than 1% of the measured time, see 2.9), because at that point it is measuring itself and the run should be rejected or spread
    over more workers. Honest self-measurement is the point. A late OS timer looks the same: macOS
    wakes sleeping threads about 1 ms late. `--precise-timers` (off by default) polls for the last
    2 ms before each scheduled send (`run_precise()` in `event_loop.hpp`, shared with the mock),

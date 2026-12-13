@@ -317,6 +317,7 @@ stats::RunSummary Engine::run(report::Reporter& reporter) {
     std::vector<stats::RequestRecord> all_records;
     stats::Histogram merged_itl;
     stats::Histogram merged_schedule_delay;
+    std::vector<stats::PrepareWaits> prepare_waits;
     for (const auto& worker : workers) {
         const auto& recorder = worker->recorder();
         for (const auto& rec : recorder.records()) {
@@ -324,6 +325,7 @@ stats::RunSummary Engine::run(report::Reporter& reporter) {
         }
         merged_itl.merge_from(recorder.itl_histogram());
         merged_schedule_delay.merge_from(recorder.schedule_delay_histogram());
+        prepare_waits.push_back(recorder.prepare_waits());
     }
 
     // Aggregator excludes warm-up records itself, so `all_records` (used as-is below for the
@@ -337,6 +339,7 @@ stats::RunSummary Engine::run(report::Reporter& reporter) {
     }
     stats::RunSummary summary = stats::Aggregator::aggregate(
         all_records, merged_itl, merged_schedule_delay, config_.slo, window);
+    stats::Aggregator::add_prepare_waits(summary, prepare_waits, window);
     summary.precise_timers = config_.precise_timers;
     summary.seed = *config_.seed;
     summary.seed_random = config_.seed_random;

@@ -45,7 +45,7 @@ end note
 worker -> worker : steady_timer.expires_at(t_k)
 
 == at t_k: send regardless of what is in flight ==
-worker -> prep : pop() (prepared before t_k)
+worker -> prep : pop() (prepared before t_k; if not, the wait is counted)
 worker -> conn : acquire from pool, write(http)
 note left of conn
   reuse (idle < --max-idle), open (--connect-concurrency at once), or

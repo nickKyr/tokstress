@@ -88,6 +88,28 @@ TEST(RequestPreparer, BuffersAtMostSomeMegabytesButAlwaysOneRequest) {
     EXPECT_GE(f.preparer.pop().http.body.size(), RequestPreparer::kMaxBufferedBytes);
 }
 
+TEST(RequestPreparer, SaysHowLongPopWaitedAndZeroIfARequestWasReady) {
+    class SlowWorkload final : public workload::WorkloadSource {
+    public:
+        workload::GeneratedRequest next(std::uint64_t /*seq*/) override {
+            std::this_thread::sleep_for(100ms);
+            return {};
+        }
+        [[nodiscard]] bool is_deterministic() const override { return true; }
+    };
+    std::atomic<std::uint64_t> next_seq{0};
+    const backend::OpenAiChatAdapter backend;
+    const RunConfig config;
+    RequestPreparer preparer(std::make_unique<SlowWorkload>(), backend, config, next_seq, 1);
+    preparer.start();
+    preparer.wait_full();
+    EXPECT_EQ(preparer.pop().waited, Duration::zero()) << "it was ready";
+    const TimePoint before = tokstress::now();
+    const Duration waited = preparer.pop().waited;  // the next one has only just been started
+    EXPECT_GT(waited, Duration(10ms));
+    EXPECT_LE(waited, tokstress::now() - before);
+}
+
 TEST(RequestPreparer, CanBeDestroyedWithoutEverStarting) {
     const Fixture f(2, 10);
 }
