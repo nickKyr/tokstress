@@ -28,7 +28,7 @@ enum class Remedy {
 /// Where the advice is printed: a run's summary, or a sweep (whose load is its levels).
 struct AdviceContext {
     bool sweep = false;
-    std::string_view level_name;  ///< sweep only: "concurrency" or "rate"
+    std::string_view level_name{};  ///< sweep only: "concurrency" or "rate"
     /// --precise-timers could fix late sends (macOS, not on yet; for a sweep, open loop).
     bool precise_timers_help = false;
 };

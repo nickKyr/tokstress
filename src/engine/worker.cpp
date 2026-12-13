@@ -233,8 +233,8 @@ struct Worker::Connection {
 };
 
 struct Worker::ResponseDeadlines {
-    TimePoint first_byte;
-    TimePoint first_token;
+    TimePoint first_byte{};
+    TimePoint first_token{};
 };
 
 /// What is known about a response while it streams in, apart from its `RequestRecord`.
