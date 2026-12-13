@@ -4,6 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-13
+
 ### Added
 
 - tokstress reports when it cannot prepare requests as fast as it sends them (very long prompts on few
@@ -13,6 +15,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the measured time, the run counts as `client_saturated`: a warning suggests more `--workers` or
   shorter prompts, and a sweep stops at that level.
 - `schema_version` in `summary.json` is 6 (adds `prepare_waits`).
+- Releases also appear on the GitLab mirror (<https://gitlab.com/NikolausK/tokstress>): the same
+  notes, with links to the GitHub release's binaries and checksums.
 
 ### Changed
 
