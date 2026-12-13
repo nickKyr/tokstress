@@ -2,6 +2,7 @@
 
 #include <CLI/CLI.hpp>
 #include <algorithm>
+#include <array>
 #include <memory>
 #include <sstream>
 #include <utility>
@@ -262,6 +263,9 @@ void add_settings(CLI::App& app, RunConfig& cfg) {
         ->type_name("DIR");
     add_switch(app, "--progress,!--no-progress", cfg.progress,
                "live terminal progress line (off anyway when stdout is not a terminal)");
+    add_switch(app, "--html,!--no-html", cfg.html,
+               "write report.html, a self-contained page of the results, next to summary.json "
+               "(and for a sweep, its own page and one per level)");
 
     app.option_defaults()->group("Timeouts and failure handling (0 = no limit)");
     add_duration(app, "--abort-after", cfg.abort_after,
@@ -312,6 +316,22 @@ std::variant<CommandLine, CommandLineExit> parse_command_line(int argc, const ch
         return CommandLineExit{success ? exit_code::kSuccess : exit_code::kUsage, out.str()};
     }
     return result;
+}
+
+std::variant<RunConfig, std::string> read_config_file(const std::string& path) {
+    RunConfig config;
+    CLI::App app{kDescription, "tokstress"};
+    app.set_config("--config");
+    app.config_formatter(std::make_shared<ConfigFile>(app));
+    app.allow_config_extras(CLI::config_extras_mode::ignore);
+    add_settings(app, config);
+    const std::array<const char*, 3> argv{"tokstress", "--config", path.c_str()};
+    try {
+        app.parse(static_cast<int>(argv.size()), argv.data());
+    } catch (const CLI::ParseError& e) {
+        return std::string(e.what());
+    }
+    return config;
 }
 
 std::string config_file(const RunConfig& config) {

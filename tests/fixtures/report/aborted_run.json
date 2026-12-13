@@ -1,0 +1,142 @@
+{
+  "client_health": {
+    "connect_turn_wait": {
+      "p50_ms": 0.0,
+      "p99_ms": 0.0,
+      "status": "ok"
+    },
+    "connection_wait": {
+      "p50_ms": 0.0,
+      "p99_ms": 0.0,
+      "pool_p50_ms": 0.0,
+      "status": "ok",
+      "waits": 0
+    },
+    "prepare_waits": {
+      "count": 0,
+      "longest_ms": 0.0,
+      "status": "ok",
+      "total_ms": 0.0,
+      "worst_worker_blocked_share": 0.0
+    },
+    "schedule_delay": {
+      "p50_ms": 0.100031,
+      "p99_ms": 0.100031,
+      "status": "ok"
+    }
+  },
+  "config_toml": "url = \"http://localhost:8080/v1\"\n",
+  "distributions": {
+    "e2e": {
+      "bins": [[279.16997956230597,304.4370214406966,40]],
+      "count": 40,
+      "p50_ms": 300.154879,
+      "p90_ms": 300.154879,
+      "p99_ms": 300.154879
+    },
+    "itl": {
+      "bins": [[16.0,17.448123722644123,600]],
+      "count": 600,
+      "p50_ms": 16.670719,
+      "p90_ms": 16.670719,
+      "p99_ms": 16.670719
+    },
+    "tpot": {
+      "bins": [[16.0,17.448123722644123,40]],
+      "count": 40,
+      "p50_ms": 16.670719,
+      "p90_ms": 16.670719,
+      "p99_ms": 16.670719
+    },
+    "ttft": {
+      "bins": [[49.350746413054104,53.81737057623773,40]],
+      "count": 40,
+      "p50_ms": 50.003967,
+      "p90_ms": 50.003967,
+      "p99_ms": 50.003967
+    }
+  },
+  "generated_at": "2026-12-13T12:00:00Z",
+  "generator": "tokstress test",
+  "headline": {
+    "cached_prompt_share": null,
+    "error_rate": 0.32786885245901637,
+    "goodput": null,
+    "output_tps": 106.66666666666667,
+    "output_tps_estimated": false,
+    "successful_rps": 6.666666666666667,
+    "tpot_p50_ms": 16.670719,
+    "ttft_p50_ms": 50.003967,
+    "ttft_p99_ms": 50.003967
+  },
+  "kind": "run",
+  "outcomes": {
+    "errors_by_kind": {
+      "connect_refused": 20
+    },
+    "finish_reasons": {
+      "length": 40,
+      "other": 0,
+      "stop": 0,
+      "unknown": 0
+    },
+    "http_errors_by_status": {},
+    "retries": 0,
+    "succeeded": 40,
+    "timed_out": 0,
+    "total": 61,
+    "truncated": 1
+  },
+  "report_schema_version": 1,
+  "run": {
+    "backend": "openai_chat",
+    "concurrency": 4,
+    "duration_s": 10.0,
+    "mode": "closed_loop",
+    "model": "test-model",
+    "platform": "test platform",
+    "rate_per_s": null,
+    "seed": "42",
+    "seed_random": false,
+    "slo": {
+      "e2e_ms": null,
+      "tpot_ms": null,
+      "ttft_ms": null
+    },
+    "sweep_step": null,
+    "tokstress_version": "0.5.0-test",
+    "url": "http://localhost:8080/v1",
+    "warmup_s": 0.0,
+    "workers": 2
+  },
+  "timeline": {
+    "abort_s": 6.0,
+    "bucket_s": 0.5,
+    "e2e_p50_ms": [301.175,301.175,301.175,301.175,301.175,301.175,301.175,301.175,null,null,null,null],
+    "e2e_p90_ms": [null,null,null,null,null,null,null,null,null,null,null,null],
+    "e2e_p99_ms": [null,null,null,null,null,null,null,null,null,null,null,null],
+    "end_s": 5.901,
+    "errors": {
+      "connect_refused": [0,0,0,0,0,0,0,0,5,5,5,5]
+    },
+    "in_flight": [2.399,2.999,2.999,2.999,2.999,2.999,2.999,3.199,1.609,1.009,1.009,0.811],
+    "latency_samples": [5,5,5,5,5,5,5,5,0,0,0,0],
+    "measure_end_s": 10.0,
+    "output_tps": [64.0,160.0,160.0,160.0,160.0,160.0,160.0,160.0,96.0,0.0,0.0,0.0],
+    "requests": [5,5,5,5,5,5,5,6,5,5,5,5],
+    "start_s": 0.0,
+    "successful_rps": [4.0,10.0,10.0,10.0,10.0,10.0,10.0,10.0,6.0,0.0,0.0,0.0],
+    "t_s": [0.0,0.5,1.0,1.5,2.0,2.5,3.0,3.5,4.0,4.5,5.0,5.5],
+    "tpot_p50_ms": [16.529,16.529,16.529,16.529,16.529,16.529,16.529,16.529,null,null,null,null],
+    "ttft_p50_ms": [49.891,49.891,49.891,49.891,49.891,49.891,49.891,49.891,null,null,null,null],
+    "ttft_p90_ms": [null,null,null,null,null,null,null,null,null,null,null,null],
+    "ttft_p99_ms": [null,null,null,null,null,null,null,null,null,null,null,null],
+    "warmup_end_s": 0.0
+  },
+  "verdict": [
+    {
+      "level": "warning",
+      "text": "aborted: no token and no successful request for 2 s (test); results are partial"
+    }
+  ]
+}

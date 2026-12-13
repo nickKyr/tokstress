@@ -61,24 +61,64 @@ package report {
   class JsonSummaryReporter
   class JsonlRawReporter
   class CsvReporter
+  class HtmlReporter {
+    + on_run_start(cfg)
+    + on_finish(sum, recs)
+  }
+  note right of HtmlReporter : added last; catches every error:\na failed page never fails the run
   class MultiReporter <<composite>>
   Reporter <|.. StdoutTableReporter
   Reporter <|.. ProgressReporter
   Reporter <|.. JsonSummaryReporter
   Reporter <|.. JsonlRawReporter
   Reporter <|.. CsvReporter
+  Reporter <|.. HtmlReporter
   Reporter <|.. MultiReporter
   MultiReporter o--> "*" Reporter
   class run_reporter_factory <<function>> {
-    + make_run_reporter(summary_table : bool) : MultiReporter
+    + make_run_reporter(summary_table : bool, sweep_step : optional<SweepStepLink>) : MultiReporter
   }
-  run_reporter_factory ..> MultiReporter : progress, json, jsonl, csv\n(+ table for a single run)
+  run_reporter_factory ..> MultiReporter : progress, json, jsonl, csv, html (last)\n(+ table for a single run)
   class sweep_report <<functions>> {
     + format_sweep_step(step, info) : string
     + format_sweep_table(result) : string
     + write_sweep_files(result, base)
   }
   note bottom of sweep_report : sweep.json embeds each step's\nsummary.json via summary_json()
+  class ReportRecord <<ms offsets>> {
+    + t_ms, sent_ms, end_ms
+    + ttft_ms, tpot_ms, e2e_ms
+    + error, http_status, finish_reason, output_tokens, warmup, truncated
+  }
+  class report_data <<functions>> {
+    + visit_records(records, window_start) : RecordVisitor
+    + build_run_report(RunReportInput) : json
+    + build_sweep_report(result, base, page, complete) : json
+    + timeline_bucket_ms(first_ms, last_ms, requests) : int64
+  }
+  note bottom of report_data : RecordVisitor: two passes over ReportRecords,\nfrom memory or from raw.jsonl, so both pages\nare byte-identical; timelines from log-binned\nper-bucket histograms
+  class html_page <<functions>> {
+    + render_html(data : json) : string
+    + escape_json_for_script(text) : string
+    + page_csp() : string
+  }
+  note bottom of html_page : template, CSS and JS embedded at build time\n(html_assets.hpp); CSP hashes via OpenSSL
+  class html_writing <<functions>> {
+    + write_file_atomically(path, text)
+    + write_sweep_page(result, base, complete) : optional<error>
+  }
+  HtmlReporter ..> report_data
+  HtmlReporter ..> html_page
+  HtmlReporter ..> html_writing
+  report_data ..> ReportRecord
+  class report_command <<functions>> {
+    + report_command(argc, argv, out, err) : int
+    + summary_from_json(json) : RunSummary
+    + visit_raw_jsonl(path) : RecordVisitor
+  }
+  report_command ..> report_data : from summary.json,\nraw.jsonl, config.toml, sweep.json
+  report_command ..> html_page
+  report_command ..> html_writing
 }
 
 package engine {
@@ -272,6 +312,9 @@ package stats {
     + connection_waits : uint64
     + prepare_waits : PrepareWaits
     + worst_worker_blocked_share : double
+    + window_start : TimePoint (not in summary.json)
+    + window : Duration (not in summary.json)
+    + itl_bins (planned, schema 7)
   }
   WorkerRecorder *--> PrepareWaits
   WorkerRecorder o--> "2" HdrHistogram

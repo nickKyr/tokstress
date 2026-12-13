@@ -17,6 +17,7 @@
 #include "tokstress/engine/thread_affinity.hpp"
 #include "tokstress/engine/worker.hpp"
 #include "tokstress/net/http_request.hpp"
+#include "tokstress/report/platform.hpp"
 #include "tokstress/stats/aggregator.hpp"
 #include "tokstress/workload/jsonl_replay_workload.hpp"
 #include "tokstress/workload/random_text.hpp"
@@ -340,6 +341,10 @@ stats::RunSummary Engine::run(report::Reporter& reporter) {
     stats::RunSummary summary = stats::Aggregator::aggregate(
         all_records, merged_itl, merged_schedule_delay, config_.slo, window);
     stats::Aggregator::add_prepare_waits(summary, prepare_waits, window);
+    summary.window_start = t0 + config_.warmup;
+    summary.window = window;
+    summary.tokstress_version = TOKSTRESS_VERSION;
+    summary.platform = report::kPlatformName;
     summary.precise_timers = config_.precise_timers;
     summary.seed = *config_.seed;
     summary.seed_random = config_.seed_random;

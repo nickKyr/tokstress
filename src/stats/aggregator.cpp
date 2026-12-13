@@ -31,6 +31,20 @@ namespace {
     return true;
 }
 
+/// Percentiles of waits, most of which are zero. HdrHistogram records 0 as its floor of 1 ns, which
+/// would read as "1e-06 ms" for requests that did not wait at all: 1 ns or less is reported as 0,
+/// and the mean comes from the exact `sum` instead of the floored values.
+[[nodiscard]] Percentiles wait_percentiles(const Histogram& h, Duration sum) {
+    Percentiles p = percentiles_from(h);
+    for (Duration* v : {&p.p50, &p.p90, &p.p99, &p.max}) {
+        if (*v <= Duration(1)) {
+            *v = Duration::zero();
+        }
+    }
+    p.mean = p.count > 0 ? sum / p.count : Duration::zero();
+    return p;
+}
+
 }  // namespace
 
 RunSummary Aggregator::aggregate(std::span<const RequestRecord> records, const Histogram& itl,
@@ -50,6 +64,10 @@ RunSummary Aggregator::aggregate(std::span<const RequestRecord> records, const H
     std::uint64_t cached_of_total = 0;  ///< prompt tokens of the requests counted there
     std::uint64_t max_known = 0;        ///< succeeded requests with a known `max_tokens` cap
     std::uint64_t max_output_total = 0;
+    // Summed exactly, for the means: the histograms count a zero wait as their 1 ns floor.
+    Duration wait_sum{};
+    Duration pool_wait_sum{};
+    Duration turn_wait_sum{};
 
     for (const auto& rec : records) {
         if (rec.warmup) {
@@ -69,6 +87,9 @@ RunSummary Aggregator::aggregate(std::span<const RequestRecord> records, const H
         wait_hist.record(rec.connection_wait.count());
         pool_wait_hist.record((rec.connection_wait - rec.connect_turn_wait).count());
         turn_wait_hist.record(rec.connect_turn_wait.count());
+        wait_sum += rec.connection_wait;
+        pool_wait_sum += rec.connection_wait - rec.connect_turn_wait;
+        turn_wait_sum += rec.connect_turn_wait;
         if (rec.connection_wait > Duration::zero()) {
             summary.connection_waits++;
         }
@@ -131,9 +152,14 @@ RunSummary Aggregator::aggregate(std::span<const RequestRecord> records, const H
     summary.tpot = percentiles_from(tpot_hist);
     summary.e2e = percentiles_from(e2e_hist);
     summary.itl = percentiles_from(itl);
-    summary.connection_wait = percentiles_from(wait_hist);
-    summary.pool_wait = percentiles_from(pool_wait_hist);
-    summary.connect_turn_wait = percentiles_from(turn_wait_hist);
+    LogBinner itl_binner;
+    itl.for_each_recorded([&itl_binner](std::int64_t value_ns, std::int64_t count) {
+        itl_binner.add(static_cast<double>(value_ns) / 1e6, static_cast<std::uint64_t>(count));
+    });
+    summary.itl_bins = itl_binner.bins();
+    summary.connection_wait = wait_percentiles(wait_hist, wait_sum);
+    summary.pool_wait = wait_percentiles(pool_wait_hist, pool_wait_sum);
+    summary.connect_turn_wait = wait_percentiles(turn_wait_hist, turn_wait_sum);
     summary.schedule_delay = percentiles_from(schedule_delay);
 
     const double window_s = std::chrono::duration<double>(measurement_window).count();

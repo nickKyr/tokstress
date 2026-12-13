@@ -20,6 +20,16 @@ namespace tokstress::report {
 [[nodiscard]] std::string format_sweep_table(const engine::SweepResult& result,
                                              const RunConfig& base, Platform platform = kPlatform);
 
+/// Why step `i` of `result` passed or not: "passed", "aborted", "client saturated", "goodput <
+/// 90%"...
+[[nodiscard]] std::string sweep_step_verdict(const engine::SweepResult& result, std::size_t i,
+                                             const RunConfig& base);
+
+/// The conclusion that ends `format_sweep_table`: the knee and where the limit lies, or why there
+/// is none, and the throughput peak; one line each. Pure.
+[[nodiscard]] std::string sweep_conclusion(const engine::SweepResult& result, const RunConfig& base,
+                                           Platform platform = kPlatform);
+
 /// Writes `sweep.json` and `sweep.csv` to `base.output_dir`; throws `std::runtime_error` if it
 /// cannot.
 void write_sweep_files(const engine::SweepResult& result, const RunConfig& base);

@@ -426,8 +426,8 @@ except the progress reporter, which the main thread ticks at 10 Hz while the wor
 runs drain in well under it. While draining (past warm-up+duration with requests in flight) the
 line caps elapsed at the planned length and appends `drain <t> / <drain-timeout>`.
 `format_summary()` and `format_progress_line()` are pure string functions so both outputs are
-unit-tested. An `HtmlReporter`
-(phase 2) is one more implementation.
+unit-tested. `HtmlReporter` (`report.html`) is one more implementation: see
+[section 10](#10-html-report-reporthtml).
 
 ### 2.9 `engine` - orchestration
 
@@ -720,7 +720,7 @@ A warning, not an error: the sweep may stop long before that level.
 | Needed for a sweep | Comes from |
 |---|---|
 | running a step, all its measurement guarantees | `Engine::run()`, unchanged |
-| per-step files | `JsonSummaryReporter`, `JsonlRawReporter`, `CsvReporter`, `ProgressReporter`, unchanged; they already write to `config.output_dir` from `on_run_start` |
+| per-step files | `JsonSummaryReporter`, `JsonlRawReporter`, `CsvReporter`, `ProgressReporter`, unchanged; they already write to `config.output_dir` from `on_run_start`. `HtmlReporter` too, with a `SweepStepLink` back to the sweep's page (10.10) |
 | the per-run reporter set | `make_run_reporter(bool summary_table)` (new, `report/`), now also used by `main` for a single run, so the list exists once |
 | `summary` objects in `sweep.json` | `summary_json()`, extracted from `JsonSummaryReporter::on_finish` into a private header (`src/report/summary_json.hpp`); `summary.json` stays byte-identical |
 | per-step `config.toml` | `config_file()` from `cli.hpp`, via `main`'s existing `write_config_file` |
@@ -991,7 +991,11 @@ step in the README, per the acceptance criteria.
    previous run's prompts, which llama.cpp then served from its prompt cache: TTFT p50 about 2x too
    good in Poisson 2/s (2.2). The seed is now random per run, printed at startup and stored in
    `summary.json`; `--seed N` keeps runs reproducible. For an A/B comparison use the same `--seed`
-   and restart the server (or clear its cache) between the runs.
+   and restart the server (or clear its cache) between the runs. *Revised 2026-12-13:* random
+   seeds are drawn below 2^53 - 100 (`kRandomSeedLimit`), so that every seed a run or sweep uses is
+   below 2^53: TOML integers are signed 64-bit (half of all 64-bit seeds made `config.toml`
+   invalid TOML for strict parsers), and JSON readers that use doubles (JavaScript, jq) rounded
+   99.95% of them. `--seed` still takes any 64-bit value, with a warning (`seed_warning()`).
 
 ## 8. Phase-2 hooks
 
@@ -1000,7 +1004,7 @@ step in the README, per the acceptance criteria.
 | Burst arrivals, trace replay | new `ArrivalProcess` implementations |
 | TGI native adapter | new `BackendAdapter` |
 | `--record-tokens` (planned, phase 2): per-token timestamps in `raw.jsonl` | `WorkerRecorder`, filled where `Worker` records ITL gaps |
-| HTML report with charts | new `Reporter` |
+| HTML report with charts | built in 0.5.0, see [section 10](#10-html-report-reporthtml): an `HtmlReporter` plus `tokstress report <dir>` |
 | Sweep mode (step load, find the knee) | designed in 2.11: a `SweepRunner` that calls `Engine::run()` per step and compares goodput against a threshold; no change to the engine |
 
 ## 9. Dependencies
@@ -1026,3 +1030,423 @@ No Boost, no GPL. `asio` is the standalone, header-only port (`ASIO_STANDALONE`)
 New CMake targets: `tokstress` (library), `tokstress_cli` (the binary, output name `tokstress`),
 `tokstress_mock` + `tokstress_mock_server` (under `tools/`), `tokstress_tests`, `tokstress_bench`.
 `LICENSE` (Apache-2.0) is added at the repo root as the constraints require.
+
+## 10. HTML report (`report.html`)
+
+Status: **implemented for 0.5.0** (design approved 2026-12-13, built in six reviewed steps). Spec:
+[html-report.md](html-report.md). The decisions taken in review are listed in 10.14; where they
+changed the spec, or the build differs from the first design, this section says so.
+
+### 10.1 Where it runs, and how 3.1-3.4 of the spec hold
+
+```
+Engine::run()                                  (unchanged up to here)
+  workers joined -> records merged -> Aggregator -> RunSummary
+  reporter.on_finish(summary, records)         MultiReporter, in this order:
+      StdoutTableReporter, JsonSummaryReporter, JsonlRawReporter, CsvReporter,
+      HtmlReporter                             <- new, always last
+main: run_sweep, after each level (OnStep)     the level's run has fully ended; the next not started:
+      write_sweep_page(so_far, cfg, false)     <- new: the sweep page, rewritten
+main: run_sweep, at the end                    after the sweep table and sweep.json/.csv:
+      write_sweep_page(result, cfg, true)      <- the final sweep page
+```
+
+- **After the run (3.1).** `HtmlReporter` is a `Reporter` whose only work is in `on_finish()`, which
+  `Engine::run()` calls after the workers are joined, the records merged, `RunSummary` computed and,
+  because `make_run_reporter()` adds it last, after `summary.json`, `raw.jsonl` and `report.csv` are
+  written. It reads `RunSummary` and the records through `const` references and changes neither, so
+  nothing it does can reach a written value, a duration or a rate. In a sweep, a level's page is
+  written by that level's `HtmlReporter` when its `Engine::run()` has fully ended, and the sweep page
+  is rewritten in the `OnStep` callback, before `SweepRunner` starts the next level: the gap between
+  two levels is part of no measurement, so neither page can affect one. The final sweep page is
+  written once more after `write_sweep_files()`.
+- **No hot-path change (3.2).** Nothing in `Worker`, `net`, `sse`, the adapters or `RequestRecord`
+  changes. Three things outside the hot path do: (1) `Engine` stores two values it already computes
+  in `RunSummary`, `window_start` (t0 + warm-up, a `TimePoint`) and `window` (the measured duration,
+  shortened on abort), as members that `summary.json` does not write; (2) `RecordField`'s value
+  function takes a small context with `window_start`, so `t_ms` can be computed (10.2); (3) the ITL
+  histogram's bins are kept in `RunSummary` (10.6). The overhead benchmark and the accuracy tests are
+  rerun as in the 0.4.0 pre-release check before the feature is done.
+- **A failed report never fails the run (3.4).** `HtmlReporter::on_finish()` catches every
+  exception (including `std::bad_alloc`), prints one line, `tokstress: warning: <path> not
+  written: <reason>`, and returns. It writes `report.html.tmp` and renames it, so a failure never
+  leaves half a page; the temporary file is removed on failure. It runs last, so nothing after it
+  depends on it. The sweep page uses the same function and the same rule. The exit code is decided
+  from `RunSummary` / `SweepResult` exactly as today, never from the report.
+- **Memory (3.7).** The report reads the records in place (`std::span`); it never copies them. Its own
+  memory is the time buckets and histogram bins (10.4, 10.5): at most ~11 MB for 1,000 buckets,
+  whatever the number of requests.
+
+### 10.2 The `t_ms` field and the records the report reads
+
+`t_ms` = `scheduled - window_start` in ms, full precision, negative for warm-up requests; appended
+to `kRecordFields`, with `end_ms` after it, so they are the last CSV columns and new keys in
+`raw.jsonl`. `RecordField`'s value function takes a `RecordContext` with `window_start`; when that
+is unknown (the epoch: a `RunSummary` that did not come from `Engine::run()`) both fields are left
+out rather than written relative to the clock's epoch.
+
+The report does **not** read `RequestRecord` directly. Both paths, the end of a run and
+`tokstress report <dir>`, first turn each request into the same `ReportRecord` of millisecond
+offsets, built from the same `kRecordFields` values that `raw.jsonl` writes. The page built from
+memory and the page rebuilt from the files are then computed from identical numbers, so they are
+byte-identical (a test checks it). Because `raw.jsonl` writes doubles in their shortest exact form,
+nothing is lost on the way through the file.
+
+| `ReportRecord` | From |
+|---|---|
+| scheduled | `t_ms` |
+| sent | `t_ms + schedule_delay_ms + connection_wait_ms` (exact: that is how `schedule_delay` is defined) |
+| completed | `end_ms` (below) |
+| ttft, tpot, e2e | `ttft_ms`, `tpot_ms`, `e2e_ms` (successful requests only, as today) |
+| error, http_status, finish_reason, output_tokens, warmup, truncated | as named |
+
+**`end_ms`, a second new field (D2; the spec allowed one).** The timelines need every request's
+completion time, and before this only successful requests had one in the files (`e2e_ms` is empty
+for failures, which is right for a latency). Without it, a page rebuilt from files could not place
+errors by completion time, nor count failed requests in flight (a timed-out request is in flight for
+the whole timeout), and would differ from the page written at the end of the run. So `end_ms` =
+`completed - window_start` in ms, for every request that completed, successful or not (empty for
+truncated ones). The CSV's last two columns are `t_ms`, `end_ms`; nothing before them moves. Like
+`t_ms`, the value is already in memory.
+
+### 10.3 Embedded data (`report_schema_version` 1)
+
+One JSON object in `<script type="application/json" id="tokstress-data">`. Columnar arrays keep it
+small. Every optional part is `null` when it does not apply, and the page shows "no data" with the
+reason for it.
+
+```jsonc
+{
+  "report_schema_version": 1,
+  "kind": "run",                         // or "sweep" (below)
+  "generated_at": "2026-12-13T10:15:00Z", // the only value that differs between two builds
+  "generator": "tokstress 0.5.0",         // the tokstress that built the page
+  "run": {
+    "tokstress_version": "0.5.0",         // the tokstress that ran it (config.toml's header)
+    "platform": "macOS arm64",            // from summary.json; null for older results (D3)
+    "url": "...", "model": "...", "backend": "openai_chat",
+    "mode": "closed_loop", "concurrency": 8, "rate_per_s": null,
+    "duration_s": 30, "warmup_s": 5, "workers": 8,
+    "seed": "123", "seed_random": true,  // a string: JavaScript numbers lose 64-bit seeds
+    "slo": {"ttft_ms": 500, "tpot_ms": null, "e2e_ms": null},
+    "sweep_step": {"step": 3, "level": 4, "sweep_page": "../report.html"}   // or null
+  },
+  "verdict": [ {"level": "warning", "text": "..."}, {"level": "note", "text": "..."} ],
+  "headline": {
+    "successful_rps": 5.27, "output_tps": 287.4, "output_tps_estimated": false,
+    "ttft_p50_ms": 60.1, "ttft_p99_ms": 87.6, "tpot_p50_ms": 13.0,
+    "goodput": null, "error_rate": 0.0, "cached_prompt_share": 0.427
+  },
+  "timeline": {                          // only {"reason": ...} when there is none: "no_times"
+                                         // (results without t_ms), "no_records" (no raw.jsonl),
+                                         // "no_requests"
+    "bucket_s": 1, "start_s": -5, "warmup_end_s": 0, "measure_end_s": 30,
+    "abort_s": null, "end_s": 31,
+    "t_s":         [-5, -4, ...],          // bucket starts
+    "requests":    [...],                  // scheduled in the bucket (all, warm-up included)
+    "latency_samples": [...],              // successful requests among them: decides p50/p90/p99
+    "ttft_p50_ms": [...], "ttft_p90_ms": [...], "ttft_p99_ms": [...],  // by scheduled time;
+    "e2e_p50_ms":  [...], "e2e_p90_ms":  [...], "e2e_p99_ms":  [...],  // null = too few samples (D7)
+    "tpot_p50_ms": [...],
+    "successful_rps": [...], "output_tps": [...],  // by completion time
+    "in_flight":   [...],                  // time-weighted mean, sent -> completed
+    "errors":      {"ttft_timeout": [...], "connect_refused": [...]}  // kinds present only
+  },
+  "distributions": {                     // measured requests only, as the summary
+    "ttft": {"bins": [[lo_ms, hi_ms, count], ...], "p50_ms": .., "p90_ms": .., "p99_ms": ..},
+    "tpot": {...}, "e2e": {...},
+    "itl":  {...}                          // from summary.json's itl_bins; percentiles only for
+                                           // older results (D4)
+  },
+  "outcomes": {
+    "total": 158, "succeeded": 158, "truncated": 0, "timed_out": 0, "retries": 0,
+    "errors_by_kind": {}, "http_errors_by_status": {},
+    "finish_reasons": {"stop": 50, "length": 108, "other": 0, "unknown": 0}
+  },
+  "client_health": {                     // "status": "ok", "note" or "saturated"
+    "schedule_delay":  {"p50_ms": .., "p99_ms": .., "status": "ok"},
+    "connection_wait": {"p50_ms": .., "p99_ms": .., "pool_p50_ms": .., "waits": 0, "status": "ok"},
+    "connect_turn_wait": {"p50_ms": .., "p99_ms": .., "status": "ok"},
+    "prepare_waits":   {"count": 0, "total_ms": 0, "longest_ms": 0,
+                        "worst_worker_blocked_share": 0, "status": "ok"}
+  },
+  "config_toml": "..."                    // the run's config.toml, verbatim
+}
+```
+
+A sweep page has `"kind": "sweep"`, the same `generated_at`, `generator`, `run` (the sweep's base
+settings) and `config_toml`, and instead of the run parts:
+
+```jsonc
+"sweep": {
+  "level_name": "concurrency", "levels": [1, 2, 4, 8, 16, 32], "log_x": true,
+  "knee_basis": "slo", "min_goodput": 0.9, "plateau": null,
+  "stop_reason": "below_goodput", "conclusion": ["knee: concurrency 4 ...", "..."],
+  "knee": 2, "peak_throughput": 3,         // indexes into steps, or null
+  "complete": true,                        // false on the pages written while the sweep runs (D10)
+  "steps": [ {"level": 1, "successful_rps": .., "output_tps": .., "ttft_p50_ms": ..,
+              "ttft_p99_ms": .., "tpot_p50_ms": .., "error_rate": .., "goodput": ..,
+              "passed": true, "client_saturated": false, "verdict": "passed",
+              "page": "step-01-c1/report.html"} ]
+}
+```
+
+- **Texts are computed in C++, never in the page.** The verdict lines, the sweep conclusion and the
+  step verdicts come from the same functions as the terminal (`format_summary()`'s notes and
+  warnings, `format_sweep_table()`'s conclusion, `not_found_hint()`), refactored so that the
+  terminal output stays byte-identical (its tests do not change). The page and the terminal can
+  then never say different things. Remedies use the platform the page is built on.
+- **Numbers.** Headline, distribution markers and the sweep table carry the `RunSummary` values at
+  full precision, and the page rounds them like the stdout table (ms to 2 decimals, req/s to 2,
+  tok/s to 1, shares to 1 decimal of a percent; `toFixed` and fmt both round the exact binary value,
+  so they agree). Timeline and histogram values are rounded to 1 us (3 decimals of a ms) to keep
+  the file small.
+- **`log_x`** is true when every level is twice the one before (sweeps written as `1:64:x2`).
+- **Links.** Level pages are linked by their directory name relative to the sweep directory
+  (`step-01-c1/report.html`), not by `output_dir` as stored in `sweep.json` (which is relative to
+  where the sweep was started), so the folder can be moved or zipped.
+
+### 10.4 Timelines: buckets
+
+- **Span:** from the first scheduled request (the start of warm-up) to the last
+  completion, which includes the drain. Warm-up is shaded and labelled, the drain is marked from
+  `measure_end_s`, an abort with a vertical line at `abort_s`. Warm-up requests appear in the
+  timelines (they are real traffic) but never in the headline numbers or the distributions,
+  exactly as in the summary.
+- **Bucket size** (revised after review of step 4): from the span and the number of requests.
+  Sizes are 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 30, 60, 120, 300, 600, ... s; at most 1,000 buckets, and
+  sub-second sizes only for spans shorter than 20 s (D6). Of those, the smallest that averages at
+  least 20 requests per bucket, so that p50 and p90 have samples to come from; but if that leaves
+  fewer than 10 buckets, the largest that still has 10 (a slow run would otherwise be two or three
+  points). A minute of llama.cpp at ~5.5 req/s gets 5 s buckets (1 s gave ~5 requests each, so p90
+  never showed); an hour at 1,000 req/s gets 5 s (the 1,000-point limit); a 10 s run with 100
+  requests keeps 10 points of 1 s. The chart captions state the size ("each point is 5 s").
+- **Which time a request belongs to** (confirms the spec): latencies (TTFT, E2E, TPOT) by
+  **scheduled** time, "what a request sent at t experienced"; successful req/s, output tok/s and
+  errors by **completion** time, "what came back during t". The captions say so.
+- **Per-bucket percentiles** come from a fixed log-spaced histogram per bucket and measure: 32 bins
+  per factor of 2 from 10 us to 1.2 h (920 bins), so a percentile is within 1.1% of the exact value
+  (the page says "approximate"). Three measures x 1,000 buckets x 920 bins x 4 bytes = 11 MB at most;
+  a bucket's bins are allocated only when it has a sample.
+- **Which percentiles are plotted (D7):** per bucket, p50 when it has at least 1 successful
+  request, p90 with at least 10, p99 only with at least 100. Below that the value is `null` and the
+  line has a gap there, not a point; each chart's caption says so ("p90 needs 10 requests in a
+  bucket, p99 100: gaps mean fewer"). A percentile with no point at all in a chart is left out of it, legend
+  included, and the caption says why ("p99 is not shown: it needs 100 requests in a point, and no
+  point had that many"). TTFT and E2E get all three lines, TPOT p50 only, as the spec
+  asks. The headline tiles keep the whole run's p99 from `RunSummary`.
+- **The verdict strip** (10.3) also says when goodput is below `--sweep-min-goodput` (default 90%):
+  "92.5% of requests missed an SLO (TTFT 500 ms): goodput 7.50% is below 90%". With no warning or
+  note at all it says "No client or data-quality warnings", not that nothing needs reading with care.
+- **In flight:** each request that was sent adds `overlap(sent, completed) / bucket` to every bucket
+  it overlaps: the time-weighted mean number of requests on the wire, exact, in O(buckets) memory and
+  O(requests x buckets spanned) time. A truncated request (never completed) counts until the end of
+  the timeline. Requests that never got a connection are not in flight; they show as errors.
+- **Two passes over the records:** the first finds the span (so the bucket size), the second fills
+  the buckets. From files that means reading `raw.jsonl` twice, streaming, one line at a time.
+
+### 10.5 Distributions: bins
+
+TTFT, TPOT and E2E over the measured successful requests, as in the summary. Log-spaced bins over
+the smallest to the largest value: 8 per factor of 2, or fewer (4, 2, 1) when the range would need
+more than 200 bins, so there are **at most 200 bins** whatever the range; empty bins at both ends are
+dropped. The bin edges are powers of 2^(1/8) ms, so the same value always lands in the same bin.
+Bin indexes and edges are computed without `log2`/`exp2` (`frexp` and a table of the 32 constants
+2^(j/32), `stats/log_bins.hpp`), so they have the same bits on every platform and the golden files
+of the tests hold on macOS and Linux alike. p50, p90 and p99 are marked with the **summary's** values, not values
+re-estimated from bins, so the markers match the headline and the terminal. ITL comes from the
+merged HdrHistogram, iterated into the same kind of bins (10.6).
+
+### 10.6 The ITL histogram (spec section 5)
+
+The reporters see only ITL percentiles today: the merged HdrHistogram exists inside `Engine::run()`
+but is not passed on. Either way it has to reach the report through `RunSummary`.
+
+**Decided (D4, option a):** `Aggregator` also turns the merged ITL HdrHistogram into bins by the
+rule of 10.5 (at most 200, however fine the HdrHistogram's own resolution) into
+`RunSummary::itl_bins`, and `summary.json` writes them as `"itl_bins": [[lo_ms, hi_ms, count], ...]`
+(a few KB). A page rebuilt from files is then identical to the original. Older results (schema <= 6)
+get the ITL percentiles only, with a note.
+
+**`summary.json` schema 7 (D3)** adds four keys and changes no others: `itl_bins`,
+`tokstress_version` (the version that ran), `platform` (`macOS arm64`, `Linux x86_64`, ...; recorded
+nowhere before) and `measured_s` (the time the rates are over: the duration, or less after an abort;
+added in review of step 3a so that a page rebuilt from files marks the abort like the original). The rebuilt page's header reads them; for older results the version comes from
+`config.toml`'s first line and the platform is shown as unknown. `sweep.json` embeds each step's
+`summary.json` object, so it gains them too; its own schema stays 1, as its own fields do not change.
+
+### 10.7 Chart code: hand-written SVG (D5)
+
+| | Hand-written SVG | uPlot 1.6 (MIT) | Chart.js 4 (MIT) |
+|---|---|---|---|
+| Size | 45 KB of our own JS, unminified (built: `charts.js` 20 KB, `report.js` 25 KB; first estimated at 25-35 KB) | ~50 KB minified | ~200 KB minified: over the 60 KB limit |
+| Output | SVG: vector, sharp when printed, styled by CSS variables (dark mode, print) | canvas: printed as a bitmap, colours set from JS | canvas |
+| Charts needed | line, step histogram, stacked bars, log x, reference lines, shaded ranges, tooltips | all, tooltips via a plugin | all |
+| Vendoring | none | pinned copy + licence in the repo | same |
+| Text | real `<text>` elements: selectable, read by screen readers | drawn pixels | drawn pixels |
+
+The page needs a few chart types with at most ~1,000 points each, so a library's generality buys
+little, and SVG serves printing, dark mode and accessibility better than canvas. **Three chart
+types only (D5):** line (timelines, sweep charts), bar (errors over time, stacked by kind; counts by
+kind and status) and histogram (distributions; bars on a log x axis). They share one axis module
+(linear and log scales, nice ticks, units in the titles), one tooltip and one "show as table"
+implementation. Anything else the spec lists is drawn with these: reference lines (SLO, min
+goodput) and shaded ranges (warm-up, drain) are axis features, the knee a marked point. Cost: 908
+lines of JavaScript of our own (estimated at 800), tested through the browser test (10.12). Colours: an 8-colour palette that colour-vision-deficient readers
+can tell apart (Okabe-Ito), a light and a dark variant, plus line styles (solid, dashed, dotted) where
+lines can be confused; p50 solid, p99 dashed throughout.
+
+### 10.8 Files and build-time embedding
+
+```
+src/report/html/template.html   the page, with markers <!--tokstress:style-->,
+                                <!--tokstress:script-->, <!--tokstress:data-->, <!--tokstress:csp-->
+src/report/html/report.css
+src/report/html/charts.js       the shared SVG chart module: axes, tooltip, "show as table"
+src/report/html/report.js       page logic; reads the data, never fetches
+cmake/embed_files.cmake         cmake -P script: files -> generated header
+```
+
+The page's one `<script>` is `charts.js` and `report.js`, joined with a newline; the CSP hash covers
+exactly that text. A CMake `add_custom_command` runs `cmake -P cmake/embed_files.cmake`, which reads each file with
+`file(READ ... HEX)` and writes `${CMAKE_BINARY_DIR}/generated/tokstress/html_assets.hpp` with
+`inline constexpr unsigned char[]` arrays and their sizes. No new tool (no `xxd`, no Python at build
+time), no raw-string delimiter or length limits, and the header is regenerated when a file changes
+(`DEPENDS`). Without a JS minifier the files are embedded as written; the binary grows by about their
+size, 53 KB (template, CSS and both scripts). A page is that plus its data: 64 KB for a minute at
+~5 req/s, 125 KB for 1 million requests over an hour, built in 185 ms (`BM_ReportDataOneHour`;
+spec 3.7: 1.5 MB and 2 s).
+
+### 10.9 Escaping and Content-Security-Policy (spec 3.6)
+
+The spec's escape list reads "(`<` etc.)", its text was lost; meant is: in the serialized JSON,
+`<`, `>`, `&`, U+2028 and U+2029 are written as `\u003c`, `\u003e`, `\u0026`, `\u2028`, `\u2029`.
+These characters can occur only inside JSON strings, so replacing them in the output of
+`nlohmann::json::dump()` is exact, and `JSON.parse` restores the original strings. No `</script`
+can then appear in the data block. The page writes text only with `textContent` or created elements,
+never `innerHTML`, `document.write`, `eval` or string event handlers. The `config.toml` text is data
+like the rest. The API key is never in `RunConfig`'s file form (`config_file()`), and a test checks
+that a key set in the environment appears nowhere in the page.
+
+The exact policy, in a `<meta http-equiv="Content-Security-Policy">` tag:
+
+```
+default-src 'none'; script-src 'sha256-<page script>'; style-src 'sha256-<style>';
+img-src data:; base-uri 'none'; form-action 'none'
+```
+
+- The hashes cover the page's script (`charts.js` and `report.js`, joined) and `report.css` exactly.
+  They are computed when a page is rendered, with OpenSSL's `EVP_Digest` and `EVP_EncodeBlock`
+  (already linked), because CMake has SHA-256 but no base64. The
+  JSON block is not executed, so `script-src` does not apply to it.
+- No `'unsafe-inline'`: the page uses no `style="..."` attributes, only classes and SVG presentation
+  attributes (`stroke`, `fill`), which CSP does not treat as styles.
+- `img-src data:` is for `<link rel="icon" href="data:,">`, which stops browsers asking for a
+  favicon (that request would break "no network requests").
+- `connect-src` and every other source fall back to `'none'`: the page cannot load or send anything.
+  The copy button uses `navigator.clipboard`, with selecting the text as the fallback where a
+  `file://` page is not allowed the clipboard.
+
+### 10.10 CLI, files and the `--no-html` rule
+
+- **Default rule:** `report.html` is written wherever `summary.json` is, which today is every run and
+  every sweep step: `--output-dir` defaults to `results`, so results are always written. A sweep
+  also writes its own page in the sweep's `--output-dir`.
+- **`--no-html`:** CLI11 switch `--html,!--no-html` like `--progress,!--no-progress` and
+  `--prewarm,!--no-prewarm`, so the config-file key is `html = false`, consistent with the other
+  switches, whose keys are the positive names.
+- **stdout:** after a single run's table, `report: <dir>/report.html`. A sweep prints one line after
+  its table: `report: <dir>/report.html (and one per level)`. Level pages and the sweep page's
+  rewrites after each level print nothing, so the step lines stay as they are. On failure: the
+  warning from 10.1 instead, once per page that failed.
+- **Sweep pages while the sweep runs (D10).** After each level, its page exists and the sweep page
+  is rewritten from the levels so far, with `"complete": false`: it shows the per-level table and
+  charts and, in place of the conclusion, "sweep incomplete: N of M levels run" (the knee is decided
+  only at the end, by `conclude()`). An interrupted sweep therefore still has a sweep page and every
+  finished level's page, linked both ways. The final page replaces it at the end.
+- **`tokstress report <results-dir>`:** handled before the run options are parsed: if the first
+  argument is `report`, a separate small CLI11 app parses `report <dir>` (and `--help`), so the run
+  command line is untouched and `report` cannot be mixed with run options. Exit codes: 0 written,
+  1 cannot read or write, 2 usage. It prints `report: <path>` for each page written.
+
+### 10.11 `tokstress report <dir>` (spec section 5)
+
+| Directory | Result |
+|---|---|
+| has `sweep.json` | every level's page (its directories found by name next to `sweep.json`), then the sweep page |
+| has `summary.json`, `raw.jsonl` with `t_ms` and `end_ms` | the full page, identical to the one written at the end of the run |
+| `raw.jsonl` without `t_ms` (older results) | everything but the timelines; in their place "timelines need results from tokstress 0.5.0 or later" |
+| no `raw.jsonl` | summary-only page: header, verdict, headline, outcomes, client health, settings |
+| no `config.toml` | settings section says it is missing; the header uses what `summary.json` has |
+| `schema_version` newer than this build knows, or unreadable `summary.json` | `error: ...` naming the file and version, exit 1, nothing written |
+
+`RunSummary` is read back from `summary.json` by `summary_from_json()`, the inverse of
+`summary_json()`, tested by a round trip (every time reads back to the same nanosecond). `RunConfig`
+comes from `config.toml` through the CLI's own parser, which here skips keys it does not know (older
+or newer files); without a `config.toml` the header says the server and model were not recorded,
+rather than showing the defaults. Older results without `tokstress_version` take the version from
+`config.toml`'s first line. An error kind this version does not know counts as `malformed_response`.
+Every file is read and every page built before any is written, so an unreadable or too-new file
+anywhere (one level of a sweep included) leaves no page at all.
+
+A rebuilt page is identical to the one the run wrote but for its creation time; a test compares them
+on a run whose requests queue for a connection, client health included. For that, schema 7 also has
+`pool_wait` and `connect_turn_wait` (added after step 5), the two parts of `connection_wait`; with
+them, no wait is reported as HdrHistogram's 1 ns floor any more: 0 when no request waited, and
+the means summed exactly.
+
+### 10.12 Browser test
+
+A workflow of its own, `.github/workflows/report-browser.yml` (D8), runs on pushes to `main` and on
+pull requests **only when the report code changes**: a path filter on `src/report/html/**`, the
+report data model and renderer sources, `cmake/embed_files.cmake`, the report fixtures and the
+workflow itself (plus `workflow_dispatch`). It builds tokstress, generates reports from the committed
+fixtures with `tokstress report` (a run, an older run without `t_ms`, a summary-only run, a sweep
+with its levels) plus the page of a run whose requests all fail (against a closed port, with
+`--no-prewarm`), and opens each in headless Chromium, Firefox and WebKit with **Playwright for
+Python** (pinned in a CI-only `requirements-ci.txt`; the browsers cached with `actions/cache`, keyed
+by that file, so they are downloaded only when the version changes; vcpkg cached as in the other
+jobs). The check is `tools/check_report_pages.py`, which also runs by hand. Each page is opened in
+light mode at desktop width and in dark mode at phone width. It fails on any console message of level
+error or warning, any request (with CSP `default-src 'none'` a request also shows as a CSP
+violation), any uncaught exception, a missing `data-rendered="ok"` marker that the page script sets
+when every section has rendered, a chart whose "Show as table" is empty, or a relative link to a
+missing file. It uploads a full-length screenshot of each page and browser as an artifact.
+What happens while the screenshot is taken does not count: Playwright injects a stylesheet for it,
+which the page's CSP blocks, and WebKit reports that as a console error. The README's screenshot is
+of a real run (llama.cpp, 60 s), rebuilt with `tokstress report`.
+
+Playwright is a new CI dependency (about 300 MB of browsers when the cache is cold), chosen over the
+runner's preinstalled Chrome because it covers all three engines of the acceptance criterion.
+WebKit is not Safari: Safari itself is checked by hand on a Mac before each release (a line in the
+release checklist in `packaging/README.md`).
+
+### 10.13 Tests (spec section 10), and the step they belong to
+
+| Step | Tests |
+|---|---|
+| 1 `t_ms` (and `end_ms`) | field values for warm-up, measured, truncated and never-sent requests; CSV columns unchanged before them; JSONL keys |
+| 2 data model | golden JSON for: a short run (1 s buckets), a long synthetic run (bucket-size choice), warm-up and drain, an aborted run, an error-only run, no SLOs, no cache reporting; in-flight counts against a hand-computed case; bins and markers; memory path == file path |
+| 3 page | escaping (mutation-checked: removing it must fail), CSP hashes match the embedded script and style, determinism (two builds differ only in `generated_at`), 1-million-record time and size against 3.7 (the benchmark, data and page) |
+| 4 writing | `--no-html`, `html = false`, an unwritable directory (warning, exit code and `summary.json` unchanged), sweep links both ways |
+| 5 `tokstress report` | the four fixture kinds, newer `schema_version` (of a run, a sweep and one sweep level), summary-only, no `config.toml`, a rebuilt page equal to the run's own, `summary.json` read back to the nanosecond |
+| 6 browser | 10.12; determinism end to end (two `tokstress report` processes on the same files give byte-identical pages but for the timestamp, for a run, an older run and a sweep); the overhead benchmark and accuracy tests as in the 0.4.0 pre-release check |
+
+The golden files of step 2 are in `tests/fixtures/report/`; the results directories of step 5, a
+small run and sweep recorded against the mock server and variants derived from them, are in
+`tests/fixtures/report_dirs/` (196 KB).
+
+### 10.14 Decisions (review of 2026-12-13)
+
+| | Decision |
+|---|---|
+| D1 | This is the 0.5.0 feature; 0.4.0 is released first from `main`. The baseline for 3.2 (overhead and accuracy) is 0.4.0. |
+| D2 | `end_ms` is added after `t_ms`; they are the CSV's last two columns (10.2). |
+| D3 | `summary.json` schema 7: `itl_bins` (at most ~200 log-spaced bins, whatever the HdrHistogram's resolution), `tokstress_version`, `platform` (10.6); `measured_s` added after step 3a. |
+| D4 | ITL bins in `summary.json` (option a), so rebuilt pages match (10.6). |
+| D5 | Hand-written SVG, limited to line, bar and histogram charts with shared axis, tooltip and table code (10.7). |
+| D6 | Sub-second buckets (0.5, 0.2, 0.1 s) only for spans shorter than 20 s; since the review of step 4, the size also aims at 20 requests per bucket, keeping at least 10 points (10.4). |
+| D7 | Changed from the proposal: per bucket, p50 from 1 request, p90 from 10, p99 from 100; otherwise a gap, explained in the caption. Headline tiles keep the run's p99 (10.4). |
+| D8 | Playwright with Chromium, Firefox and WebKit in a workflow of its own, triggered only by report changes, browsers cached; Safari by hand before releases (10.12). |
+| D9 | No JS/CSS linter hook for now. |
+| D10 | Each level's page is written after that level's run has fully ended and before the next starts; the sweep page is rewritten after each level, so an interrupted sweep still has one (10.1, 10.10). |

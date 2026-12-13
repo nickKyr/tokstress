@@ -10,10 +10,11 @@
 
 namespace tokstress::report {
 
-void JsonlRawReporter::on_finish(const stats::RunSummary& /*summary*/,
+void JsonlRawReporter::on_finish(const stats::RunSummary& summary,
                                  std::span<const stats::RequestRecord> records) {
     std::filesystem::create_directories(output_dir_);
     std::ofstream file(std::filesystem::path(output_dir_) / "raw.jsonl");
+    const RecordContext ctx{summary.window_start};
     for (const auto& rec : records) {
         nlohmann::json row = nlohmann::json::object();
         for (const auto& field : kRecordFields) {
@@ -23,7 +24,7 @@ void JsonlRawReporter::on_finish(const stats::RunSummary& /*summary*/,
                         row[std::string(field.name)] = value;
                     }
                 },
-                field.value(rec));
+                field.value(rec, ctx));
         }
         file << row.dump() << '\n';
     }

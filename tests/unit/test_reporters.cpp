@@ -70,6 +70,10 @@ TEST(JsonSummaryReporter, WritesParseableSummaryJson) {
                              .total = std::chrono::milliseconds(12),
                              .longest = std::chrono::milliseconds(7)};
     summary.worst_worker_blocked_share = 0.0075;
+    summary.itl_bins = {{8.0, 8.724061577, 5}, {8.724061577, 9.513656920, 2}};
+    summary.tokstress_version = "9.9.9";
+    summary.platform = "macOS arm64";
+    summary.window = std::chrono::milliseconds(12'500);
 
     reporter.on_finish(summary, {});
 
@@ -94,7 +98,7 @@ TEST(JsonSummaryReporter, WritesParseableSummaryJson) {
     EXPECT_EQ(doc["cache_reported"], 9);
     EXPECT_DOUBLE_EQ(doc["mean_cached_prompt_tokens"].get<double>(), 128.0);
     EXPECT_DOUBLE_EQ(doc["cached_prompt_share"].get<double>(), 0.25);
-    EXPECT_EQ(doc["schema_version"], 6) << "bump on every layout change";
+    EXPECT_EQ(doc["schema_version"], 7) << "bump on every layout change";
     EXPECT_TRUE(doc["extra_body"].is_null());
     EXPECT_EQ(doc["seed"], 0);
     EXPECT_EQ(doc["seed_random"], false);
@@ -102,10 +106,21 @@ TEST(JsonSummaryReporter, WritesParseableSummaryJson) {
     EXPECT_EQ(doc["precise_timers"], false);
     EXPECT_EQ(doc["connection_waits"], 0);
     EXPECT_TRUE(doc["connection_wait"]["p50_ms"].is_null());
+    for (const char* wait : {"pool_wait", "connect_turn_wait"}) {
+        // The same shape as connection_wait.
+        for (const char* key : {"count", "mean_ms", "p50_ms", "p90_ms", "p99_ms", "max_ms"}) {
+            EXPECT_TRUE(doc[wait].contains(key)) << wait << "." << key;
+        }
+    }
     EXPECT_EQ(doc["prepare_waits"]["count"], 3);
     EXPECT_DOUBLE_EQ(doc["prepare_waits"]["total_ms"].get<double>(), 12.0);
     EXPECT_DOUBLE_EQ(doc["prepare_waits"]["longest_ms"].get<double>(), 7.0);
     EXPECT_DOUBLE_EQ(doc["prepare_waits"]["worst_worker_blocked_share"].get<double>(), 0.0075);
+    EXPECT_EQ(doc["itl_bins"],
+              nlohmann::json::parse("[[8.0,8.724061577,5],[8.724061577,9.51365692,2]]"));
+    EXPECT_EQ(doc["tokstress_version"], "9.9.9");
+    EXPECT_EQ(doc["platform"], "macOS arm64");
+    EXPECT_DOUBLE_EQ(doc["measured_s"].get<double>(), 12.5);
     EXPECT_EQ(doc["client_saturated"], false);
     EXPECT_TRUE(doc["abort_reason"].is_null());
     EXPECT_TRUE(doc.contains("successful_requests_per_s"));
@@ -239,7 +254,7 @@ TEST(JsonSummaryReporter, WritesTheExtraBodyAsAnObjectOrNull) {
         } else {
             EXPECT_EQ(doc["extra_body"]["chat_template_kwargs"]["enable_thinking"], false);
         }
-        EXPECT_EQ(doc["schema_version"], 6);
+        EXPECT_EQ(doc["schema_version"], 7);
         std::filesystem::remove_all(dir);
     }
 }

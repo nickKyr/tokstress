@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string_view>
+
 namespace tokstress::report {
 
 /// The platform advice depends on. Anything other than macOS is treated like Linux.
@@ -9,6 +11,25 @@ enum class Platform { MacOs, Linux };
 inline constexpr Platform kPlatform = Platform::MacOs;
 #else
 inline constexpr Platform kPlatform = Platform::Linux;
+#endif
+
+/// Where tokstress runs, for summary.json and the HTML report: "<system> <architecture>".
+inline constexpr std::string_view kPlatformName =
+#if defined(__APPLE__)
+    "macOS"
+#elif defined(__linux__)
+    "Linux"
+#elif defined(_WIN32)
+    "Windows"
+#else
+    "unknown"
+#endif
+#if defined(__aarch64__) || defined(_M_ARM64)
+    " arm64";
+#elif defined(__x86_64__) || defined(_M_X64)
+    " x86_64";
+#else
+    " other";
 #endif
 
 /// Whether to suggest --precise-timers for late open-loop sends: only on macOS, where a sleeping

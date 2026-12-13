@@ -5,10 +5,13 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "tokstress/error.hpp"
+#include "tokstress/stats/log_bins.hpp"
 #include "tokstress/stats/percentiles.hpp"
 #include "tokstress/stats/prepare_waits.hpp"
+#include "tokstress/time.hpp"
 
 namespace tokstress::stats {
 
@@ -29,11 +32,20 @@ struct RunSummary {
     std::uint64_t seed = 0;       ///< the seed the run used, to repeat it
     bool seed_random = false;     ///< `seed` was drawn because no `--seed` was given
     bool shared_prefix = false;   ///< `--prefix-groups` was on: cached prompts are expected
+    /// Start of the measurement window (t0 + warm-up), for the per-request times relative to it in
+    /// raw.jsonl and report.csv. Not in summary.json; the epoch if unknown.
+    TimePoint window_start{};
+    /// The measured time: `duration`, or less if the run aborted (summary.json: `measured_s`).
+    Duration window{};
+    std::string tokstress_version;            ///< the tokstress that ran it
+    std::string platform;                     ///< where it ran: "macOS arm64", "Linux x86_64", ...
     std::optional<std::string> abort_reason;  ///< set if the run stopped early on errors
 
     Percentiles ttft;
     Percentiles tpot;
     Percentiles itl;
+    /// The ITL histogram as at most `kMaxBins` log-spaced bins (`LogBinner`), for the HTML report.
+    std::vector<HistogramBin> itl_bins;
     Percentiles e2e;
     Percentiles schedule_delay;  ///< client-health signal
 

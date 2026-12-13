@@ -122,11 +122,17 @@ the name: if someone else registers `tokstress` first, it is void.
 ### A release
 
 1. Set the version in `CMakeLists.txt`, add its section to `CHANGELOG.md` (rename `[Unreleased]`),
-   commit and push. Wait until `CI` and `Release toolchain` pass for that commit.
-2. Tag and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
-3. Watch Actions > Release. When it waits at `publish-pypi`, check TestPyPI if you like
+   commit and push. Wait until `CI` and `Release toolchain` pass for that commit (and `Report in
+   browsers`, if the report changed).
+2. Check the HTML report in Safari, which CI cannot (it tests WebKit, not Safari): on a Mac, run
+   `tokstress report` on copies of `tests/fixtures/report_dirs/run` and `.../sweep`, open each
+   `report.html` in Safari, and check that the charts draw, tooltips and **Show as table** work, the
+   links between the sweep's page and its levels work both ways, and the console (Develop > Show
+   Web Inspector) shows no errors. Once more in dark mode.
+3. Tag and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+4. Watch Actions > Release. When it waits at `publish-pypi`, check TestPyPI if you like
    (`uvx --index-url https://test.pypi.org/simple/ tokstress==X.Y.Z --version`), then **Review
    deployments** > **Approve**.
-4. Check that `verify-pypi` passed, and <https://github.com/nickKyr/tokstress/releases>. If it failed, its
+5. Check that `verify-pypi` passed, and <https://github.com/nickKyr/tokstress/releases>. If it failed, its
    error names the step. Not installable yet: **Re-run failed jobs** later. Broken: yank the version on
    PyPI and release a fixed one, since a version cannot be uploaded twice.

@@ -1,0 +1,142 @@
+{
+  "client_health": {
+    "connect_turn_wait": {
+      "p50_ms": 0.0,
+      "p99_ms": 0.0,
+      "status": "ok"
+    },
+    "connection_wait": {
+      "p50_ms": 0.0,
+      "p99_ms": 0.0,
+      "pool_p50_ms": 0.0,
+      "status": "ok",
+      "waits": 0
+    },
+    "prepare_waits": {
+      "count": 0,
+      "longest_ms": 0.0,
+      "status": "ok",
+      "total_ms": 0.0,
+      "worst_worker_blocked_share": 0.0
+    },
+    "schedule_delay": {
+      "p50_ms": 0.100031,
+      "p99_ms": 0.100031,
+      "status": "ok"
+    }
+  },
+  "config_toml": "url = \"http://localhost:8080/v1\"\n",
+  "distributions": {
+    "e2e": {
+      "bins": [[331.99092599065847,362.03867196751236,13],[362.03867196751236,394.80597130443283,24],[394.80597130443283,430.5389646099018,30],[430.5389646099018,469.50607012079166,9]],
+      "count": 76,
+      "p50_ms": 395.051007,
+      "p90_ms": 435.159039,
+      "p99_ms": 450.101247
+    },
+    "itl": {
+      "bins": [[19.027313840043536,20.749432874416154,225],[20.749432874416154,22.627416997969522,225],[22.627416997969522,24.675373206527052,465],[24.675373206527052,26.908685288118864,225]],
+      "count": 1140,
+      "p50_ms": 22.675455,
+      "p90_ms": 25.346047,
+      "p99_ms": 25.346047
+    },
+    "tpot": {
+      "bins": [[19.027313840043536,20.749432874416154,15],[20.749432874416154,22.627416997969522,15],[22.627416997969522,24.675373206527052,31],[24.675373206527052,26.908685288118864,15]],
+      "count": 76,
+      "p50_ms": 22.675455,
+      "p90_ms": 25.346047,
+      "p99_ms": 25.346047
+    },
+    "ttft": {
+      "bins": [[38.05462768008707,41.49886574883231,10],[41.49886574883231,45.254833995939045,11],[45.254833995939045,49.350746413054104,0],[49.350746413054104,53.81737057623773,11],[53.81737057623773,58.68825876509896,12],[58.68825876509896,64.0,10],[64.0,69.79249489057649,11],[69.79249489057649,76.10925536017415,11]],
+      "count": 76,
+      "p50_ms": 55.017471,
+      "p90_ms": 70.057983,
+      "p99_ms": 70.057983
+    }
+  },
+  "generated_at": "2026-12-13T12:00:00Z",
+  "generator": "tokstress test",
+  "headline": {
+    "cached_prompt_share": null,
+    "error_rate": 0.037037037037037035,
+    "goodput": null,
+    "output_tps": 121.6,
+    "output_tps_estimated": false,
+    "successful_rps": 7.6,
+    "tpot_p50_ms": 22.675455,
+    "ttft_p50_ms": 55.017471,
+    "ttft_p99_ms": 70.057983
+  },
+  "kind": "run",
+  "outcomes": {
+    "errors_by_kind": {
+      "ttft_timeout": 3
+    },
+    "finish_reasons": {
+      "length": 76,
+      "other": 0,
+      "stop": 0,
+      "unknown": 0
+    },
+    "http_errors_by_status": {},
+    "retries": 0,
+    "succeeded": 76,
+    "timed_out": 3,
+    "total": 81,
+    "truncated": 2
+  },
+  "report_schema_version": 1,
+  "run": {
+    "backend": "openai_chat",
+    "concurrency": 4,
+    "duration_s": 10.0,
+    "mode": "closed_loop",
+    "model": "test-model",
+    "platform": "test platform",
+    "rate_per_s": null,
+    "seed": "42",
+    "seed_random": false,
+    "slo": {
+      "e2e_ms": null,
+      "tpot_ms": null,
+      "ttft_ms": null
+    },
+    "sweep_step": null,
+    "tokstress_version": "0.5.0-test",
+    "url": "http://localhost:8080/v1",
+    "warmup_s": 2.0,
+    "workers": 2
+  },
+  "timeline": {
+    "abort_s": null,
+    "bucket_s": 1.0,
+    "e2e_p50_ms": [390.576,407.868,382.207,382.207,399.129,382.207,416.799,382.207,374.017,390.576,382.207,407.868,null],
+    "e2e_p90_ms": [null,null,null,null,null,null,null,null,null,null,null,null,null],
+    "e2e_p99_ms": [null,null,null,null,null,null,null,null,null,null,null,null,null],
+    "end_s": 10.185,
+    "errors": {
+      "ttft_timeout": [0,1,0,0,1,0,1,0,0,1,0,0,0]
+    },
+    "in_flight": [2.699,3.244,3.179,3.259,3.129,3.194,3.249,3.184,3.169,3.214,3.174,3.244,0.59],
+    "latency_samples": [7,8,8,7,8,8,7,8,8,7,8,7,0],
+    "measure_end_s": 10.0,
+    "output_tps": [80.0,112.0,144.0,96.0,128.0,144.0,96.0,128.0,128.0,112.0,144.0,112.0,32.0],
+    "requests": [8,8,8,8,8,8,8,8,8,8,8,9,0],
+    "start_s": -2.0,
+    "successful_rps": [5.0,7.0,9.0,6.0,8.0,9.0,6.0,8.0,8.0,7.0,9.0,7.0,2.0],
+    "t_s": [-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,7.0,8.0,9.0,10.0],
+    "tpot_p50_ms": [22.875,22.875,22.875,21.436,22.875,21.436,23.888,22.875,21.436,22.875,21.436,23.888,null],
+    "ttft_p50_ms": [49.891,49.891,49.891,55.598,55.598,55.598,60.63,49.891,49.891,49.891,55.598,55.598,null],
+    "ttft_p90_ms": [null,null,null,null,null,null,null,null,null,null,null,null,null],
+    "ttft_p99_ms": [null,null,null,null,null,null,null,null,null,null,null,null,null],
+    "warmup_end_s": 0.0
+  },
+  "verdict": [
+    {
+      "level": "note",
+      "text": "3 requests (3.7%) timed out and are excluded from the latencies above"
+    }
+  ]
+}

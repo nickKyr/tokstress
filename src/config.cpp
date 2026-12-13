@@ -1,5 +1,7 @@
 #include "tokstress/config.hpp"
 
+#include <fmt/format.h>
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -10,6 +12,8 @@
 #include <nlohmann/json.hpp>
 #include <random>
 #include <stdexcept>
+#include <variant>
+#include <vector>
 
 namespace tokstress {
 
@@ -168,8 +172,44 @@ std::variant<std::vector<double>, std::string> parse_sweep_levels(std::string_vi
 }
 
 std::uint64_t random_seed() {
+    // 53 random bits, drawn again in the rare case they reach the limit: uniform, unlike `%`.
     std::random_device device;
-    return (std::uint64_t{device()} << 32U) ^ std::uint64_t{device()};
+    std::uint64_t seed = 0;
+    do {
+        seed = ((std::uint64_t{device()} << 32U) ^ std::uint64_t{device()}) & (kExactSeedLimit - 1);
+    } while (seed >= kRandomSeedLimit);
+    return seed;
+}
+
+std::optional<std::string> seed_warning(const RunConfig& cfg) {
+    if (!cfg.seed || cfg.seed_random) {
+        return std::nullopt;
+    }
+    const std::uint64_t seed = *cfg.seed;
+    std::uint64_t levels = 1;
+    if (cfg.sweep.enabled()) {
+        const auto parsed = parse_sweep_levels(cfg.sweep.levels, cfg.mode);
+        if (const auto* list = std::get_if<std::vector<double>>(&parsed)) {
+            levels = std::max<std::uint64_t>(1, list->size());
+        }
+    }
+    // The highest seed used, without overflowing: seed + levels - 1 >= limit.
+    if (seed < kExactSeedLimit && levels - 1 < kExactSeedLimit - seed) {
+        return std::nullopt;
+    }
+    const std::string which =
+        seed >= kExactSeedLimit
+            ? fmt::format("--seed {} is", seed)
+            : fmt::format("--seed {} gives the sweep's last level the seed {}, which is", seed,
+                          seed + (levels - 1));
+    return fmt::format(
+        "{} 2^53 ({}) or more: tokstress reads it back exactly, but JavaScript (JSON.parse) and jq "
+        "round it in summary.json and sweep.json{}. A seed below 2^53 avoids this.",
+        which, kExactSeedLimit,
+        seed + (levels - 1) >= (std::uint64_t{1} << 63U) || seed >= (std::uint64_t{1} << 63U)
+            ? ", and config.toml with it is not valid TOML for strict parsers (TOML integers are "
+              "signed 64-bit; Python's tomllib still reads it)"
+            : "");
 }
 
 void resolve_seed(RunConfig& cfg) {

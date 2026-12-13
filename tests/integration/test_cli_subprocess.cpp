@@ -2,12 +2,17 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <chrono>
+#include <csignal>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <nlohmann/json.hpp>
 #include <string>
+#include <thread>
 #include <utility>
+#include <vector>
 
 #include "tokstress/mock/mock_server.hpp"
 
@@ -392,5 +397,295 @@ TEST(CliSubprocess, SweepThatCannotStartExitsOneAndStillWritesSweepJson) {
 TEST(CliSubprocess, InvalidSweepFailsValidationWithExitTwo) {
     const std::string log = temp_log_path();
     EXPECT_EQ(run_cli("--url http://localhost:1 --model m --sweep 16,4", log), 2);
+    std::filesystem::remove(log);
+}
+
+// --- report.html (docs/design.md 10.1, 10.10) --------------------------------------------------
+
+namespace {
+
+std::string read_file(const std::string& path) {
+    std::ifstream file(path);
+    return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
+/// The last non-empty line of `text`.
+std::string last_line(const std::string& text) {
+    const auto end = text.find_last_not_of('\n');
+    if (end == std::string::npos) {
+        return {};
+    }
+    const auto start = text.rfind('\n', end);
+    return text.substr(start == std::string::npos ? 0 : start + 1,
+                       end - (start == std::string::npos ? 0 : start + 1) + 1);
+}
+
+std::size_t count_of(const std::string& text, const std::string& what) {
+    std::size_t n = 0;
+    for (auto at = text.find(what); at != std::string::npos; at = text.find(what, at + 1)) {
+        ++n;
+    }
+    return n;
+}
+
+/// A copy of a fixture results directory (tests/fixtures/report_dirs) to run the command on.
+std::string fs_copy_fixture(const std::string& name) {
+    const auto to = std::filesystem::temp_directory_path() /
+                    ("tokstress_cli_fixture_" + std::to_string(::getpid()));
+    std::filesystem::remove_all(to);
+    std::filesystem::copy(std::filesystem::path(TOKSTRESS_FIXTURES_DIR) / "report_dirs" / name, to,
+                          std::filesystem::copy_options::recursive);
+    return to.string();
+}
+
+std::string temp_dir(const std::string& name) {
+    const auto dir = std::filesystem::temp_directory_path() /
+                     ("tokstress_cli_" + name + "_" + std::to_string(::getpid()));
+    std::filesystem::remove_all(dir);
+    return dir.string();
+}
+
+struct CliRun {
+    int exit_code = 0;
+    std::string output;
+};
+
+/// A short run against a mock, with `extra` arguments, writing to `out_dir`.
+CliRun short_run(const std::string& out_dir, const std::string& extra) {
+    tokstress::mock::MockConfig mock_cfg;
+    mock_cfg.ttft = std::chrono::milliseconds(5);
+    mock_cfg.output_tokens = 2;
+    tokstress::mock::MockServer server(mock_cfg);
+    server.start();
+    const std::string log = temp_log_path();
+    CliRun run;
+    run.exit_code =
+        run_cli("--url " + server.base_url() +
+                    "/v1 --model m --concurrency 2 --duration 300ms --no-progress --output-dir " +
+                    out_dir + " " + extra,
+                log);
+    run.output = read_file(log);
+    std::filesystem::remove(log);
+    return run;
+}
+
+}  // namespace
+
+TEST(CliSubprocess, TheReportIsWrittenAndItsPathIsTheLastLine) {
+    const std::string out_dir = temp_dir("report");
+    const auto run = short_run(out_dir, "");
+    EXPECT_EQ(run.exit_code, 0);
+    EXPECT_EQ(last_line(run.output), "report: " + out_dir + "/report.html") << run.output;
+    EXPECT_NE(read_file(out_dir + "/report.html").find("id=\"tokstress-data\""), std::string::npos);
+    EXPECT_FALSE(std::filesystem::exists(out_dir + "/report.html.tmp"));
+    std::filesystem::remove_all(out_dir);
+}
+
+TEST(CliSubprocess, NoHtmlAndItsConfigKeyWriteNoReport) {
+    const std::string out_dir = temp_dir("no_html");
+    const auto flag = short_run(out_dir, "--no-html");
+    EXPECT_EQ(flag.exit_code, 0);
+    EXPECT_FALSE(std::filesystem::exists(out_dir + "/report.html"));
+    EXPECT_EQ(flag.output.find("report:"), std::string::npos) << flag.output;
+    EXPECT_NE(read_file(out_dir + "/config.toml").find("\nhtml=false\n"), std::string::npos)
+        << "the run's config.toml repeats it";
+
+    // The same through a config file: `html = false`.
+    const std::string config = out_dir + ".toml";
+    std::ofstream(config) << "html = false\n";
+    std::filesystem::remove_all(out_dir);
+    const auto key = short_run(out_dir, "--config " + config);
+    EXPECT_EQ(key.exit_code, 0) << key.output;
+    EXPECT_FALSE(std::filesystem::exists(out_dir + "/report.html"));
+    std::filesystem::remove_all(out_dir);
+    std::filesystem::remove(config);
+}
+
+TEST(CliSubprocess, AReportThatCannotBeWrittenWarnsOnceAndChangesNothingElse) {
+    // report.html is a directory, so the page cannot be written; everything else can.
+    for (const bool abort : {false, true}) {
+        const std::string control = temp_dir(abort ? "control_abort" : "control");
+        const std::string blocked = temp_dir(abort ? "blocked_abort" : "blocked");
+        std::filesystem::create_directories(blocked + "/report.html");
+        const std::string args =
+            abort ? "--url http://127.0.0.1:1 --model m --concurrency 8 --duration 30s "
+                    "--no-prewarm --abort-after 1s --no-progress --output-dir "
+                  : "";
+        CliRun expected;
+        CliRun got;
+        if (abort) {
+            const std::string log = temp_log_path();
+            expected.exit_code = run_cli(args + control, log);
+            got.exit_code = run_cli(args + blocked, log);
+            got.output = read_file(log);
+            std::filesystem::remove(log);
+        } else {
+            expected = short_run(control, "");
+            got = short_run(blocked, "");
+        }
+        SCOPED_TRACE(abort ? "an aborted run" : "a run");
+        EXPECT_EQ(got.exit_code, expected.exit_code);
+        EXPECT_EQ(got.exit_code, abort ? 1 : 0);
+        EXPECT_EQ(count_of(got.output, "report.html not written"), 1U) << got.output;
+        EXPECT_EQ(got.output.find("report: "), std::string::npos) << got.output;
+        for (const char* file : {"summary.json", "raw.jsonl", "report.csv", "config.toml"}) {
+            EXPECT_TRUE(std::filesystem::exists(blocked + "/" + file)) << file;
+        }
+        const auto doc = nlohmann::json::parse(read_file(blocked + "/summary.json"));
+        const auto reference = nlohmann::json::parse(read_file(control + "/summary.json"));
+        std::vector<std::string> keys;
+        std::vector<std::string> reference_keys;
+        for (const auto& [key, value] : doc.items()) {
+            keys.push_back(key);
+        }
+        for (const auto& [key, value] : reference.items()) {
+            reference_keys.push_back(key);
+        }
+        EXPECT_EQ(keys, reference_keys) << "the same summary.json, written in full";
+        EXPECT_GT(doc["total_requests"].get<int>(), 0);
+        EXPECT_FALSE(std::filesystem::exists(blocked + "/report.html.tmp")) << "nothing left over";
+        std::filesystem::remove_all(control);
+        std::filesystem::remove_all(blocked);
+    }
+}
+
+TEST(CliSubprocess, ASweepWritesEveryLevelsPageAndItsOwnLinkedBothWays) {
+    tokstress::mock::MockConfig mock_cfg;
+    mock_cfg.ttft = std::chrono::milliseconds(5);
+    mock_cfg.output_tokens = 2;
+    tokstress::mock::MockServer server(mock_cfg);
+    server.start();
+    const std::string out_dir = temp_dir("sweep_report");
+    const std::string log = temp_log_path();
+    EXPECT_EQ(run_cli("--url " + server.base_url() +
+                          "/v1 --model m --sweep 1,2 --slo-ttft 1s --duration 300ms "
+                          "--no-progress --output-dir " +
+                          out_dir,
+                      log),
+              0);
+    const std::string output = read_file(log);
+    EXPECT_EQ(last_line(output), "report: " + out_dir + "/report.html (and one per level)")
+        << output;
+    const std::string sweep_page = read_file(out_dir + "/report.html");
+    for (const char* level : {"step-01-c1", "step-02-c2"}) {
+        EXPECT_NE(sweep_page.find(std::string(level) + "/report.html"), std::string::npos) << level;
+        const std::string page = read_file(out_dir + "/" + level + "/report.html");
+        EXPECT_NE(page.find("\"sweep_page\":\"../report.html\""), std::string::npos) << level;
+    }
+    EXPECT_NE(sweep_page.find("\"complete\":true"), std::string::npos);
+    EXPECT_EQ(count_of(output, "report: "), 1U) << "one line for all the sweep's pages";
+    std::filesystem::remove_all(out_dir);
+    std::filesystem::remove(log);
+}
+
+TEST(CliSubprocess, ASweepsPageThatCannotBeWrittenWarnsOnce) {
+    tokstress::mock::MockConfig mock_cfg;
+    mock_cfg.ttft = std::chrono::milliseconds(5);
+    mock_cfg.output_tokens = 2;
+    tokstress::mock::MockServer server(mock_cfg);
+    server.start();
+    const std::string out_dir = temp_dir("sweep_blocked");
+    std::filesystem::create_directories(out_dir + "/report.html");
+    const std::string log = temp_log_path();
+    EXPECT_EQ(run_cli("--url " + server.base_url() +
+                          "/v1 --model m --sweep 1,2,3 --slo-ttft 1s --duration 200ms "
+                          "--no-progress --output-dir " +
+                          out_dir,
+                      log),
+              0);
+    const std::string output = read_file(log);
+    EXPECT_EQ(count_of(output, "report.html not written"), 1U)
+        << "tried after each level and at the end, reported once: " << output;
+    EXPECT_TRUE(std::filesystem::exists(out_dir + "/sweep.json"));
+    EXPECT_TRUE(std::filesystem::exists(out_dir + "/step-03-c3/report.html"));
+    std::filesystem::remove_all(out_dir);
+    std::filesystem::remove(log);
+}
+
+TEST(CliSubprocess, AnInterruptedSweepStillHasItsPage) {
+    tokstress::mock::MockConfig mock_cfg;
+    mock_cfg.ttft = std::chrono::milliseconds(5);
+    mock_cfg.output_tokens = 2;
+    tokstress::mock::MockServer server(mock_cfg);
+    server.start();
+    const std::string out_dir = temp_dir("sweep_killed");
+    const std::string log = temp_log_path();
+    const std::string pid_file = out_dir + ".pid";
+    // Level 2 runs for a minute; the sweep is killed once level 1's page and the sweep's are there.
+    std::thread sweep([&] {
+        const std::string command =
+            "\"" + std::string(TOKSTRESS_CLI_PATH) + "\" --url " + server.base_url() +
+            "/v1 --model m --sweep 1,2 --duration 1s --no-progress "
+            "--output-dir " +
+            out_dir + " > \"" + log + "\" 2>&1 & echo $! > \"" + pid_file + "\"; wait";
+        std::system(command.c_str());
+    });
+    std::string page;
+    for (int i = 0; i < 300 && page.empty(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        page = read_file(out_dir + "/report.html");
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));  // into level 2
+    ::kill(static_cast<pid_t>(std::stoi(read_file(pid_file))), SIGKILL);
+    sweep.join();
+    ASSERT_FALSE(page.empty()) << read_file(log);
+    EXPECT_NE(page.find("sweep incomplete: 1 of 2 levels run"), std::string::npos);
+    EXPECT_TRUE(std::filesystem::exists(out_dir + "/step-01-c1/report.html"));
+    EXPECT_FALSE(std::filesystem::exists(out_dir + "/step-02-c2/report.html"))
+        << "killed during level 2";
+    std::filesystem::remove_all(out_dir);
+    std::filesystem::remove(log);
+    std::filesystem::remove(pid_file);
+}
+
+TEST(CliSubprocess, TheReportSubcommandRunsFromTheBinary) {
+    const auto dir = fs_copy_fixture("run");
+    const std::string log = temp_log_path();
+    EXPECT_EQ(run_cli("report " + dir, log), 0);
+    EXPECT_EQ(read_file(log), "report: " + dir + "/report.html\n");
+    EXPECT_EQ(run_cli("report " + dir + " --url http://x/v1", log), 2) << "no run options after it";
+    std::filesystem::remove_all(dir);
+    std::filesystem::remove(log);
+}
+
+TEST(CliSubprocess, TheSameFilesGiveTheSamePagesButForTheirTime) {
+    // Spec 3.8: two separate processes build every page from the same files; the pages are
+    // byte-identical once the one timestamp, which appears once in each, is taken out.
+    const std::string log = temp_log_path();
+    for (const char* fixture : {"run", "run_v0.4", "sweep"}) {
+        const auto dir = fs_copy_fixture(fixture);
+        std::vector<std::string> pages;
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(dir)) {
+            if (entry.path().filename() == "summary.json" ||
+                entry.path().filename() == "sweep.json") {
+                pages.push_back((entry.path().parent_path() / "report.html").string());
+            }
+        }
+        std::vector<std::string> first;
+        ASSERT_EQ(run_cli("report " + dir, log), 0) << fixture;
+        for (const auto& page : pages) {
+            first.push_back(read_file(page));
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));  // a different timestamp
+        ASSERT_EQ(run_cli("report " + dir, log), 0) << fixture;
+        for (std::size_t i = 0; i < pages.size(); ++i) {
+            std::string a = first[i];
+            std::string b = read_file(pages[i]);
+            ASSERT_FALSE(a.empty()) << pages[i];
+            EXPECT_NE(a, b) << pages[i] << ": the timestamps differ";
+            for (std::string* html : {&a, &b}) {
+                const std::string key = "\"generated_at\":\"";
+                const auto at = html->find(key);
+                ASSERT_NE(at, std::string::npos) << pages[i];
+                const auto end = html->find('"', at + key.size());
+                const std::string stamp = html->substr(at + key.size(), end - at - key.size());
+                EXPECT_EQ(stamp.size(), 20U) << stamp;
+                EXPECT_EQ(html->find(stamp, end), std::string::npos) << "only once: " << pages[i];
+                html->replace(at + key.size(), stamp.size(), "TIME");
+            }
+            EXPECT_EQ(a, b) << pages[i];
+        }
+        std::filesystem::remove_all(dir);
+    }
     std::filesystem::remove(log);
 }

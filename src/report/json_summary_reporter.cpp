@@ -11,9 +11,6 @@ namespace tokstress::report {
 
 namespace {
 
-/// Bump whenever a field is added, renamed, removed or changes meaning. Files without it are 1.
-constexpr int kSchemaVersion = 6;
-
 nlohmann::json percentiles_json(const stats::Percentiles& p) {
     if (p.count == 0) {
         return {{"mean_ms", nullptr}, {"p50_ms", nullptr}, {"p90_ms", nullptr},
@@ -25,6 +22,14 @@ nlohmann::json percentiles_json(const stats::Percentiles& p) {
 }
 
 }  // namespace
+
+nlohmann::json bins_json(const std::vector<stats::HistogramBin>& bins) {
+    nlohmann::json out = nlohmann::json::array();
+    for (const auto& bin : bins) {
+        out.push_back({bin.lo_ms, bin.hi_ms, bin.count});
+    }
+    return out;
+}
 
 nlohmann::json summary_json(const stats::RunSummary& summary, std::string_view extra_body) {
     nlohmann::json errors = nlohmann::json::object();
@@ -43,7 +48,11 @@ nlohmann::json summary_json(const stats::RunSummary& summary, std::string_view e
     };
 
     return {
-        {"schema_version", kSchemaVersion},
+        {"schema_version", kSummarySchemaVersion},
+        {"tokstress_version", summary.tokstress_version},
+        {"platform", summary.platform},
+        // The time the rates are over: the duration, or less if the run aborted.
+        {"measured_s", tokstress::to_millis(summary.window) / 1000.0},
         {"total_requests", summary.total_requests},
         {"succeeded", summary.succeeded},
         {"truncated", summary.truncated},
@@ -83,9 +92,14 @@ nlohmann::json summary_json(const stats::RunSummary& summary, std::string_view e
         {"ttft", percentiles_json(summary.ttft)},
         {"tpot", percentiles_json(summary.tpot)},
         {"itl", percentiles_json(summary.itl)},
+        {"itl_bins", bins_json(summary.itl_bins)},
         {"e2e", percentiles_json(summary.e2e)},
         {"schedule_delay", percentiles_json(summary.schedule_delay)},
+        // Per request, connection_wait = pool_wait + connect_turn_wait; their percentiles do not
+        // add up.
         {"connection_wait", percentiles_json(summary.connection_wait)},
+        {"pool_wait", percentiles_json(summary.pool_wait)},
+        {"connect_turn_wait", percentiles_json(summary.connect_turn_wait)},
         {"connection_waits", summary.connection_waits},
         {"prepare_waits",
          {{"count", summary.prepare_waits.count},

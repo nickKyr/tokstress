@@ -86,6 +86,7 @@ add_library(
   src/backend/openai_chat_adapter.cpp
   src/backend/openai_completions_adapter.cpp
   src/stats/aggregator.cpp
+  src/stats/log_bins.cpp
   src/engine/thread_affinity.cpp
   src/engine/request_preparer.cpp
   src/engine/stream_dumper.cpp
@@ -99,8 +100,36 @@ add_library(
   src/report/progress_reporter.cpp
   src/report/run_reporter.cpp
   src/report/failure_hint.cpp
-  src/report/sweep_report.cpp)
+  src/report/sweep_report.cpp
+  src/report/report_data.cpp
+  src/report/html_page.cpp
+  src/report/html_reporter.cpp
+  src/report/report_command.cpp)
 add_library(tokstress::tokstress ALIAS tokstress)
+
+# The HTML report's page: template, styles and script are ordinary files,
+# embedded at build time.
+set(TOKSTRESS_HTML_ASSETS template.html report.css charts.js report.js)
+set(TOKSTRESS_HTML_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/report/html)
+set(TOKSTRESS_HTML_HEADER
+    ${CMAKE_CURRENT_BINARY_DIR}/generated/tokstress/html_assets.hpp)
+list(TRANSFORM TOKSTRESS_HTML_ASSETS
+     PREPEND ${TOKSTRESS_HTML_DIR}/ OUTPUT_VARIABLE tokstress_html_files)
+list(JOIN TOKSTRESS_HTML_ASSETS "|" tokstress_html_list)
+add_custom_command(
+  OUTPUT ${TOKSTRESS_HTML_HEADER}
+  COMMAND
+    ${CMAKE_COMMAND} -DOUTPUT=${TOKSTRESS_HTML_HEADER}
+    -DINPUT_DIR=${TOKSTRESS_HTML_DIR} -DFILES=${tokstress_html_list}
+    -DNAMESPACE=tokstress::report::html_assets -P
+    ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_files.cmake
+  DEPENDS ${tokstress_html_files}
+          ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_files.cmake
+  COMMENT "Embedding the HTML report's page"
+  VERBATIM)
+target_sources(tokstress PRIVATE ${TOKSTRESS_HTML_HEADER})
+target_include_directories(tokstress
+                           PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_include_directories(
   tokstress PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
                    $<INSTALL_INTERFACE:include>)

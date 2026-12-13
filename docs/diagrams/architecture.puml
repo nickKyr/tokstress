@@ -18,8 +18,10 @@ package "tokstress library" {
     component "WorkloadSource\nsynthetic | jsonl | shared-prefix" as workload
     component "ArrivalProcess\nclosed-loop | poisson | constant" as arrival
     component "BackendAdapter\nopenai-chat | openai-completions" as backend
-    component "Reporter\ntable | json | jsonl | csv | progress" as reporter
+    component "Reporter\ntable | json | jsonl | csv | progress | html" as reporter
   }
+
+  component "report page\nReportData builder, HTML renderer,\nassets embedded at build time\n(src/report/html)" as html
 
   component "net\nHTTP/1.1 + TLS, ConnectionPool" as net
   component "SseParser\nincremental, resumable" as sse
@@ -45,6 +47,7 @@ cli --> sweep : RunConfig with --sweep
 sweep --> engine : one run per level\n(via the CLI's RunStep)
 sweep --> stats : knee, stop rules on RunSummary
 cli ..> misc : CLI11 (flags and config file)
+cli --> html : sweep page after each level and at the end;\n`tokstress report <dir>` from files
 
 engine --> worker : spawn W
 engine --> stats : merge, summarise
@@ -61,6 +64,7 @@ net ..> asio
 net ..> ssl
 backend ..> simdjson : delta parsing (hot path)
 reporter ..> njson : summary.json / raw.jsonl
+reporter --> html : HtmlReporter, last, after the other files
 stats ..> hdr
 
 net --> server : HTTP/1.1 SSE
@@ -69,4 +73,7 @@ mock ..> asio
 
 reporter --> user : table, summary.json, raw.jsonl, report.csv
 sweep --> user : sweep table, sweep.json, sweep.csv
+html --> user : report.html (run, each sweep level, sweep)
+html ..> njson : embedded data (escaped JSON)
+html ..> ssl : CSP hashes (SHA-256)
 @enduml

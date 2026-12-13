@@ -18,6 +18,29 @@ enum class WorkloadKind { Synthetic, JsonlReplay };
 enum class LengthDistKind { Fixed, Uniform, Normal };
 enum class TokensFrom { UsageWithFallback, UsageStrict };
 
+/// The names the CLI and config files use for them.
+[[nodiscard]] constexpr std::string_view to_string(LoadMode mode) noexcept {
+    switch (mode) {
+        case LoadMode::ClosedLoop:
+            return "closed_loop";
+        case LoadMode::Poisson:
+            return "poisson";
+        case LoadMode::ConstantRate:
+            return "constant_rate";
+    }
+    return "unknown";
+}
+
+[[nodiscard]] constexpr std::string_view to_string(BackendKind backend) noexcept {
+    switch (backend) {
+        case BackendKind::OpenAiChat:
+            return "openai_chat";
+        case BackendKind::OpenAiCompletions:
+            return "openai_completions";
+    }
+    return "unknown";
+}
+
 /// A length distribution for synthetic input/output token counts.
 struct LengthDistribution {
     LengthDistKind kind = LengthDistKind::Fixed;
@@ -112,6 +135,7 @@ struct RunConfig {
 
     std::string output_dir = "results";
     bool progress = true;  ///< live terminal progress; auto-disabled when stdout is not a TTY
+    bool html = true;      ///< write report.html (`--no-html`: no)
 
     SweepSettings sweep;  ///< ignored by the engine: `SweepRunner` runs it once per level
 
@@ -151,8 +175,22 @@ struct RunConfig {
 /// (`"a":1,"b":{}`), ready to append to a request body; empty for `{}`.
 [[nodiscard]] std::string extra_body_members(std::string_view json);
 
-/// A seed from `std::random_device`.
+/// Seeds below this are read back exactly by every JSON and TOML reader: a JavaScript number (and
+/// jq's double) holds integers exactly up to 2^53, and TOML integers are signed 64-bit. tokstress
+/// itself reads any 64-bit seed back exactly.
+inline constexpr std::uint64_t kExactSeedLimit = std::uint64_t{1} << 53U;
+
+/// Random seeds are drawn below this, so that a sweep's seeds (its seed plus the level index, at
+/// most `kMaxSweepLevels` - 1) stay below `kExactSeedLimit` too.
+inline constexpr std::uint64_t kRandomSeedLimit = kExactSeedLimit - kMaxSweepLevels;
+
+/// A seed from `std::random_device`, uniform in [0, `kRandomSeedLimit`).
 [[nodiscard]] std::uint64_t random_seed();
+
+/// A warning for a `--seed` whose run uses a seed of `kExactSeedLimit` or more (a sweep: its seed
+/// plus the last level's index), naming the tools that cannot read such a seed back exactly;
+/// nullopt otherwise, and for random seeds.
+[[nodiscard]] std::optional<std::string> seed_warning(const RunConfig& cfg);
 
 /// Gives an unset `cfg.seed` a `random_seed()` and sets `cfg.seed_random`; leaves a set one alone.
 void resolve_seed(RunConfig& cfg);

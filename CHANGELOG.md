@@ -4,6 +4,47 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- An HTML report: every run writes `report.html` to `--output-dir`, one self-contained page with
+  the run's settings, the same warnings as the terminal, the headline numbers, charts over time
+  (TTFT, E2E and TPOT percentiles, throughput, requests in flight, errors), TTFT, TPOT, E2E and ITL
+  histograms, errors and outcomes, client health and the run's `config.toml`. Every chart has
+  tooltips and a table view. A sweep also writes a page of its own, with the conclusion, the levels
+  and charts of throughput, TTFT and goodput per level (the knee marked), linked both ways with each
+  level's page; it is rewritten after every level, so an interrupted sweep still has one. The page
+  works offline and makes no requests (a Content Security Policy forbids them), follows light and
+  dark mode, fits a phone and prints. It stays small (about 65 KB for a minute's run, 125 KB for a
+  million requests), and a failure to write it only warns: the exit code and the other files are
+  unchanged. See [HTML report](README.md#html-report).
+- `--no-html` (config key `html = false`) skips `report.html`.
+- `tokstress report <results-dir>` builds the pages again from a run's or a sweep's files, also
+  for results of older versions (without the charts over time before 0.5.0, and only what
+  `summary.json` holds without `raw.jsonl`). Exit code 0 when written, 1 when the directory cannot
+  be read (a `summary.json` or `sweep.json` from a newer tokstress is a clear error, and no page is
+  written), 2 for a usage error.
+- `raw.jsonl` and `report.csv` have `t_ms` and `end_ms`: when each request was scheduled and when it
+  completed, in ms from the start of the measurement window (negative during warm-up). `end_ms` is
+  there for failed requests too, unlike `e2e_ms`, and missing for truncated ones. They are the last
+  two CSV columns, so the others keep their positions.
+- `summary.json` has `tokstress_version` and `platform` (which tokstress ran the test, and where),
+  `measured_s` (the time the rates are over: the duration, or less if the run aborted),
+  `itl_bins`, the ITL histogram as at most 200 log-spaced `[lo_ms, hi_ms, count]` bins, and
+  `pool_wait` and `connect_turn_wait`, the two parts of `connection_wait` (waiting for one of the
+  `--max-connections`, and for a turn to connect), in the same shape as `connection_wait`.
+  `schema_version` is 7.
+
+### Fixed
+
+- Random seeds are below 2^53 (about 9 * 10^15) instead of using all 64 bits. Half of the old ones
+  were above 2^63, which made `config.toml` invalid TOML (integers are signed 64-bit) for strict
+  parsers, and almost all were above 2^53, so JSON readers that use doubles, such as JavaScript's
+  `JSON.parse` and jq, rounded the seed in `summary.json` and `sweep.json`: repeating the run with
+  it sent different prompts. `--seed` still accepts any 64-bit number, so older runs can be
+  repeated, and warns from 2^53 on, naming the tools that cannot read such a seed back exactly.
+- `connection_wait` in `summary.json` was 1e-06 ms (p50, p99, ...) when no request waited: the
+  histogram's floor of 1 ns. It is now 0, as are its new parts, and its mean is exact.
+
 ## [0.4.0] - 2026-12-13
 
 ### Added

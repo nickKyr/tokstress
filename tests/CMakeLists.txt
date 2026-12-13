@@ -24,6 +24,9 @@ add_executable(
   unit/test_failure_hint.cpp
   unit/test_record_fields.cpp
   unit/test_changelog_section.cpp
+  unit/test_log_bins.cpp
+  unit/test_report_data.cpp
+  unit/test_html_page.cpp
   integration/test_closed_loop.cpp
   integration/test_poisson_rate.cpp
   integration/test_slo_goodput.cpp
@@ -40,6 +43,8 @@ add_executable(
   integration/test_ttft_timeout.cpp
   integration/test_warmup_exclusion.cpp
   integration/test_outputs.cpp
+  integration/test_html_reporter.cpp
+  integration/test_report_command.cpp
   integration/test_prompts.cpp
   integration/test_prepare_waits.cpp
   integration/test_extra_body.cpp
@@ -50,8 +55,9 @@ add_executable(
   integration/test_tls.cpp
   integration/test_sweep.cpp)
 target_link_libraries(
-  tokstress_tests PRIVATE tokstress::mock GTest::gtest_main
-                          nlohmann_json::nlohmann_json project_warnings)
+  tokstress_tests
+  PRIVATE tokstress::mock GTest::gtest_main nlohmann_json::nlohmann_json
+          OpenSSL::Crypto project_warnings)
 # Lets test_cli_subprocess.cpp exec the actual CLI binary end-to-end, rather
 # than only testing the library that backs it.
 target_compile_definitions(

@@ -384,3 +384,53 @@ TEST(Aggregator, PrepareWaitsAreSummedButTheBlockedShareIsTheWorstWorkers) {
     Aggregator::add_prepare_waits(aborted_in_warmup, workers, Duration::zero());
     EXPECT_EQ(aborted_in_warmup.worst_worker_blocked_share, 0.0) << "nothing was measured";
 }
+
+TEST(Aggregator, ItlBinsHoldEveryGapInAtMost200Bins) {
+    Histogram itl;
+    std::int64_t gaps = 0;
+    for (std::int64_t ns = 1'000; ns < 300'000'000'000; ns = ns * 11 / 10 + 1) {  // 1 us to 5 min
+        itl.record(ns);
+        ++gaps;
+    }
+    const auto summary =
+        Aggregator::aggregate({}, itl, Histogram{}, Slo{}, std::chrono::seconds(1));
+    ASSERT_FALSE(summary.itl_bins.empty());
+    EXPECT_LE(summary.itl_bins.size(), kMaxBins) << "however fine the HdrHistogram's resolution";
+    std::uint64_t counted = 0;
+    for (const auto& bin : summary.itl_bins) {
+        counted += bin.count;
+    }
+    EXPECT_EQ(counted, static_cast<std::uint64_t>(gaps));
+    EXPECT_LE(summary.itl_bins.front().lo_ms, 0.001);
+    EXPECT_TRUE(Aggregator::aggregate({}, Histogram{}, Histogram{}, Slo{}, std::chrono::seconds(1))
+                    .itl_bins.empty());
+}
+
+TEST(Aggregator, WaitsAreZeroWhenNoRequestWaitedAndAddUpPerRequest) {
+    using namespace std::chrono_literals;
+    // Four requests: three did not wait; one waited 6 ms for a connection, then 4 ms to connect.
+    std::vector<RequestRecord> records(4, make_record(10ms, 50ms, 5));
+    records[3].connection_wait = 10ms;
+    records[3].connect_turn_wait = 4ms;
+    const auto s = Aggregator::aggregate(records, Histogram{}, Histogram{}, Slo{}, 1s);
+    EXPECT_EQ(s.connection_waits, 1U);
+    EXPECT_EQ(s.connection_wait.p50, Duration::zero()) << "not HdrHistogram's 1 ns floor";
+    EXPECT_EQ(s.pool_wait.p50, Duration::zero());
+    EXPECT_EQ(s.connect_turn_wait.p50, Duration::zero());
+    // The means are exact: 10 ms over 4 requests, and its 6 + 4 ms parts.
+    EXPECT_EQ(s.connection_wait.mean, Duration(2'500us));
+    EXPECT_EQ(s.pool_wait.mean, Duration(1'500us));
+    EXPECT_EQ(s.connect_turn_wait.mean, Duration(1ms));
+    EXPECT_NEAR(tokstress::to_millis(s.pool_wait.max), 6.0, 0.01);
+    EXPECT_NEAR(tokstress::to_millis(s.connect_turn_wait.max), 4.0, 0.01);
+
+    const auto none =
+        Aggregator::aggregate(std::vector<RequestRecord>(3, make_record(10ms, 50ms, 5)),
+                              Histogram{}, Histogram{}, Slo{}, 1s);
+    for (const auto* p : {&none.connection_wait, &none.pool_wait, &none.connect_turn_wait}) {
+        EXPECT_EQ(p->count, 3);
+        EXPECT_EQ(p->mean, Duration::zero());
+        EXPECT_EQ(p->p99, Duration::zero());
+        EXPECT_EQ(p->max, Duration::zero());
+    }
+}

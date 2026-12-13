@@ -11,7 +11,7 @@
 
 namespace tokstress::report {
 
-void CsvReporter::on_finish(const stats::RunSummary& /*summary*/,
+void CsvReporter::on_finish(const stats::RunSummary& summary,
                             std::span<const stats::RequestRecord> records) {
     std::filesystem::create_directories(output_dir_);
     std::ofstream file(std::filesystem::path(output_dir_) / "report.csv");
@@ -19,6 +19,7 @@ void CsvReporter::on_finish(const stats::RunSummary& /*summary*/,
         file << (i > 0 ? "," : "") << kRecordFields[i].name;
     }
     file << '\n';
+    const RecordContext ctx{summary.window_start};
     for (const auto& rec : records) {
         for (std::size_t i = 0; i < kRecordFields.size(); ++i) {
             if (i > 0) {
@@ -39,7 +40,7 @@ void CsvReporter::on_finish(const stats::RunSummary& /*summary*/,
                         file << value;  // empty cell when absent
                     }
                 },
-                kRecordFields[i].value(rec));
+                kRecordFields[i].value(rec, ctx));
         }
         file << '\n';
     }

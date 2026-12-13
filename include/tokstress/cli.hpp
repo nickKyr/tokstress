@@ -40,6 +40,11 @@ struct CommandLineExit {
 [[nodiscard]] std::variant<CommandLine, CommandLineExit> parse_command_line(
     int argc, const char* const* argv);
 
+/// The settings of an existing config file, read leniently: keys this version does not know (from
+/// an older or newer tokstress) are skipped, not an error. For `tokstress report`, which reads a
+/// run's config.toml for its page. Returns the error text if the file cannot be read or parsed.
+[[nodiscard]] std::variant<RunConfig, std::string> read_config_file(const std::string& path);
+
 /// Every setting of `config` as a config file that reproduces it when given to `--config`, with
 /// each setting's description. Never the API key. An unset setting (no SLO, no seed) is `""`.
 [[nodiscard]] std::string config_file(const RunConfig& config);

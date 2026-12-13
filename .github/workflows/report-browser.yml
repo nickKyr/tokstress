@@ -1,0 +1,82 @@
+# Opens HTML reports in headless Chromium, Firefox and WebKit (docs/design.md 10.12, D8): pages
+# rebuilt by `tokstress report` from the committed fixtures (a run, an older run without timelines,
+# a summary-only run and a sweep) and the page of a run whose requests all failed. Fails on any
+# console error or warning, exception or network request, or a page that does not finish rendering.
+# Runs only when the report changes; Safari itself is checked by hand before a release
+# (packaging/README.md).
+name: Report in browsers
+
+on:
+  push:
+    branches: [main]
+    paths: &report-paths
+      - "src/report/**"
+      - "include/tokstress/report/**"
+      - "cmake/embed_files.cmake"
+      - "CMakeLists.txt"
+      - "tests/fixtures/report_dirs/**"
+      - "tools/check_report_pages.py"
+      - "requirements-ci.txt"
+      - ".github/workflows/report-browser.yml"
+  pull_request:
+    paths: *report-paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  browsers:
+    name: Chromium, Firefox, WebKit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get install -y -qq ninja-build > /dev/null
+      - uses: ./.github/actions/setup-vcpkg
+        with:
+          cache-key: ubuntu-24.04-release
+      - run: cmake --preset release
+      - run: cmake --build --preset release --target tokstress
+
+      - name: Make the pages
+        run: |
+          mkdir pages
+          for dir in run run_v0.4 run_summary_only sweep; do
+            cp -R "tests/fixtures/report_dirs/$dir" pages/
+            build/release/tokstress report "pages/$dir"
+          done
+          # Every request fails (nothing listens on port 9; --no-prewarm, or the run would stop
+          # before it starts): the run's exit code is not 0, its page is still written.
+          build/release/tokstress --url http://127.0.0.1:9/v1 --model none --duration 2s \
+            --no-prewarm --no-progress --output-dir pages/errors_only || true
+          test -f pages/errors_only/report.html
+
+      - uses: astral-sh/setup-uv@v10.4.2
+      - name: Browsers (cached by Playwright's version)
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('requirements-ci.txt') }}
+      - name: Install Playwright
+        run: |
+          uv venv --python 3.12 .venv-ci
+          uv pip install --python .venv-ci -r requirements-ci.txt
+          # Downloads only the browsers the cache lacks; the system libraries are always installed.
+          .venv-ci/bin/playwright install --with-deps chromium firefox webkit
+
+      - name: Open every page in every browser
+        run: |
+          find pages -name report.html -print0 | sort -z |
+            xargs -0 .venv-ci/bin/python tools/check_report_pages.py --screenshots screenshots
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: report-screenshots
+          path: screenshots/
+          retention-days: 30

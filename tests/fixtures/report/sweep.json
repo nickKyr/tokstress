@@ -1,0 +1,89 @@
+{
+  "config_toml": "sweep = 1\n",
+  "generated_at": "2026-12-13T12:00:00Z",
+  "generator": "tokstress test",
+  "kind": "sweep",
+  "report_schema_version": 1,
+  "run": {
+    "backend": "openai_chat",
+    "concurrency": 4,
+    "duration_s": 10.0,
+    "mode": "closed_loop",
+    "model": "test-model",
+    "platform": "test platform",
+    "rate_per_s": null,
+    "seed": "7",
+    "seed_random": false,
+    "slo": {
+      "e2e_ms": null,
+      "tpot_ms": null,
+      "ttft_ms": 500.0
+    },
+    "sweep_step": null,
+    "tokstress_version": "0.5.0-test",
+    "url": "http://localhost:8080/v1",
+    "warmup_s": 0.0,
+    "workers": 2
+  },
+  "sweep": {
+    "complete": true,
+    "conclusion": [
+      "knee: concurrency 2 (goodput 100.0% >= 90%)",
+      "the limit is between 2 and 4: a sweep measures only the listed levels; sweep that range with a finer list to narrow it down",
+      "peak throughput: concurrency 1 (121.6 tok/s)"
+    ],
+    "knee": 1,
+    "knee_basis": "slo",
+    "level_name": "concurrency",
+    "levels": [1.0,2.0,4.0],
+    "log_x": true,
+    "min_goodput": 0.9,
+    "peak_throughput": 0,
+    "plateau": null,
+    "steps": [
+      {
+        "client_saturated": false,
+        "error_rate": 0.037037037037037035,
+        "goodput": 1.0,
+        "level": 1.0,
+        "output_tps": 121.6,
+        "page": "step-01/report.html",
+        "passed": true,
+        "successful_rps": 7.6,
+        "tpot_p50_ms": 22.675455,
+        "ttft_p50_ms": 55.017471,
+        "ttft_p99_ms": 70.057983,
+        "verdict": "passed"
+      },
+      {
+        "client_saturated": false,
+        "error_rate": 0.037037037037037035,
+        "goodput": 1.0,
+        "level": 2.0,
+        "output_tps": 121.6,
+        "page": "step-02/report.html",
+        "passed": true,
+        "successful_rps": 7.6,
+        "tpot_p50_ms": 22.675455,
+        "ttft_p50_ms": 55.017471,
+        "ttft_p99_ms": 70.057983,
+        "verdict": "passed"
+      },
+      {
+        "client_saturated": false,
+        "error_rate": 0.037037037037037035,
+        "goodput": 0.5,
+        "level": 4.0,
+        "output_tps": 121.6,
+        "page": "step-03/report.html",
+        "passed": false,
+        "successful_rps": 7.6,
+        "tpot_p50_ms": 22.675455,
+        "ttft_p50_ms": 55.017471,
+        "ttft_p99_ms": 70.057983,
+        "verdict": "goodput < 90%"
+      }
+    ],
+    "stop_reason": "below_goodput"
+  }
+}

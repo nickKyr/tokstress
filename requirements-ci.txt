@@ -1,0 +1,3 @@
+# CI-only Python tools, not needed to build or test tokstress. Pinned: the browser cache in
+# .github/workflows/report-browser.yml is keyed by this file, so a new version downloads new browsers.
+playwright==1.66.0

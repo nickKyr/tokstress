@@ -25,21 +25,6 @@ using engine::SweepResult;
 using engine::SweepStep;
 using engine::SweepStop;
 
-/// Bump whenever a field of sweep.json is added, renamed, removed or changes meaning.
-constexpr int kSweepSchemaVersion = 1;
-
-[[nodiscard]] std::string_view mode_name(LoadMode mode) noexcept {
-    switch (mode) {
-        case LoadMode::ClosedLoop:
-            return "closed_loop";
-        case LoadMode::Poisson:
-            return "poisson";
-        case LoadMode::ConstantRate:
-            return "constant_rate";
-    }
-    return "unknown";
-}
-
 /// 0.9 -> "90%", 0.05 -> "5%".
 [[nodiscard]] std::string share(double fraction) {
     return fmt::format("{:g}%", fraction * 100.0);
@@ -68,7 +53,9 @@ constexpr int kSweepSchemaVersion = 1;
 }
 
 /// Why step `i` passed or not.
-[[nodiscard]] std::string verdict(const SweepResult& result, std::size_t i, const RunConfig& base) {
+}  // namespace
+
+std::string sweep_step_verdict(const SweepResult& result, std::size_t i, const RunConfig& base) {
     const auto& step = result.steps[i];
     if (step.summary.abort_reason) {
         return "aborted";
@@ -85,6 +72,8 @@ constexpr int kSweepSchemaVersion = 1;
     return result.basis == KneeBasis::Slo ? "goodput < " + share(base.sweep.min_goodput)
                                           : "gain < " + share(base.sweep.plateau);
 }
+
+namespace {
 
 /// What saturated the client, when there is one cause (several: `merged_saturation_advice`).
 [[nodiscard]] std::string saturation_cause(const stats::RunSummary& s) {
@@ -140,8 +129,9 @@ constexpr int kSweepSchemaVersion = 1;
     return result.steps.empty() ? 0.0 : result.steps.back().level;
 }
 
-[[nodiscard]] std::string conclusion(const SweepResult& result, const RunConfig& base,
-                                     Platform platform) {
+}  // namespace
+
+std::string sweep_conclusion(const SweepResult& result, const RunConfig& base, Platform platform) {
     const std::string_view name = engine::level_name(base);
     std::string out;
     auto it = std::back_inserter(out);
@@ -236,6 +226,8 @@ constexpr int kSweepSchemaVersion = 1;
     return out;
 }
 
+namespace {
+
 [[nodiscard]] nlohmann::json step_ref(const SweepResult& result, std::optional<std::size_t> i) {
     if (!i) {
         return nullptr;
@@ -258,7 +250,7 @@ std::string format_sweep_step(const SweepResult& so_far, const RunConfig& base) 
                    s.requests_per_s, s.output_tokens_per_s, ms_or_na(s.ttft, s.ttft.p99),
                    ms_or_na(s.tpot, s.tpot.p50),
                    so_far.basis == KneeBasis::Throughput ? "tok/s gain" : "goodput",
-                   criterion_value(so_far, i), verdict(so_far, i, base));
+                   criterion_value(so_far, i), sweep_step_verdict(so_far, i, base));
     if (s.abort_reason) {
         fmt::format_to(it, "  note: aborted: {}\n", *s.abort_reason);
     }
@@ -310,7 +302,7 @@ std::string format_sweep_table(const SweepResult& result, const RunConfig& base,
                    "result");
     for (std::size_t i = 0; i < result.steps.size(); ++i) {
         const auto& s = result.steps[i].summary;
-        std::string mark = verdict(result, i, base);
+        std::string mark = sweep_step_verdict(result, i, base);
         if (result.knee == i) {
             mark += "  <- knee";
         }
@@ -337,7 +329,7 @@ std::string format_sweep_table(const SweepResult& result, const RunConfig& base,
         fmt::format_to(it, "  not run: {}\n", rest);
     }
     fmt::format_to(it, "stopped: {}\n", engine::to_string(result.stop));
-    out += conclusion(result, base, platform);
+    out += sweep_conclusion(result, base, platform);
     return out;
 }
 
@@ -358,7 +350,7 @@ void write_sweep_files(const SweepResult& result, const RunConfig& base) {
         result.knee ? std::optional<double>(result.steps[*result.knee + 1].level) : std::nullopt;
     const nlohmann::json doc = {
         {"schema_version", kSweepSchemaVersion},
-        {"mode", mode_name(base.mode)},
+        {"mode", to_string(base.mode)},
         {"level_name", engine::level_name(base)},
         {"levels", result.levels},
         {"knee_basis", result.basis == KneeBasis::None ? nlohmann::json(nullptr)

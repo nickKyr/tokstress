@@ -65,6 +65,17 @@ public:
         return hdr_value_at_percentile(handle_, percentile);
     }
 
+    /// Calls `fn(value_ns, count)` for every distinct recorded value, lowest first. After a run
+    /// only.
+    template <class Fn>
+    void for_each_recorded(Fn&& fn) const {
+        struct hdr_iter iter;
+        hdr_iter_recorded_init(&iter, handle_);
+        while (hdr_iter_next(&iter)) {
+            fn(iter.value, iter.count);
+        }
+    }
+
     [[nodiscard]] std::int64_t min() const noexcept { return hdr_min(handle_); }
     [[nodiscard]] std::int64_t max() const noexcept { return hdr_max(handle_); }
     [[nodiscard]] double mean() const noexcept { return hdr_mean(handle_); }

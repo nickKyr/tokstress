@@ -14,7 +14,7 @@ worker thread drives thousands of concurrent streams from a single machine while
 a millisecond to the latencies it reports. It ships as one standalone binary, with no Python or
 other runtime to install.
 
-**Contents:** [Why tokstress](#why-tokstress) · [How accurate is it?](#how-accurate-is-it) · [Example results](#example-results) · [Quick start](#quick-start) · [Standalone binaries](#standalone-binaries) · [Example output](#example-output) · [CLI reference](#cli-reference) · [How to read the metrics](#how-to-read-the-metrics) · [Load modes](#load-modes) · [Sweep mode](#sweep-mode-finding-the-knee) · [more…](#benchmarks)
+**Contents:** [Why tokstress](#why-tokstress) · [How accurate is it?](#how-accurate-is-it) · [Example results](#example-results) · [Quick start](#quick-start) · [Standalone binaries](#standalone-binaries) · [Example output](#example-output) · [HTML report](#html-report) · [CLI reference](#cli-reference) · [How to read the metrics](#how-to-read-the-metrics) · [Load modes](#load-modes) · [Sweep mode](#sweep-mode-finding-the-knee) · [more…](#benchmarks)
 
 ## Why tokstress
 
@@ -186,10 +186,72 @@ Plus, in `--output-dir` (default `results/`):
 
 | file | contents |
 |---|---|
-| `summary.json` | the same numbers as the stdout table, as JSON; `schema_version` (currently 6) changes whenever the layout does. `successful_requests_per_s` counts successful requests, `attempted_requests_per_s` all measured ones, `timed_out` those that hit a time limit, `seed` the seed the run used (`seed_random` if it was drawn), `prompts_seen_before` whether the cache warning below was printed, `extra_body` the `--extra-body` object (`null` without), `prepare_waits` the waits for requests that were not prepared in time (`count`, `total_ms` and `longest_ms` over all workers, and `worst_worker_blocked_share`, 0-1; see [request preparation](#how-to-read-the-metrics)) |
-| `raw.jsonl` | one JSON object per request (including warm-up/truncated ones, flagged - not omitted), with `max_output_tokens`, `finish_reason`, `retries`, `prompt_hash` (16 hex digits, the same for the same messages, in any run) and, if reported, `cached_prompt_tokens` |
-| `report.csv` | the same per-request data as `raw.jsonl`, for spreadsheets |
+| `summary.json` | the same numbers as the stdout table, as JSON; `schema_version` (currently 7) changes whenever the layout does. `successful_requests_per_s` counts successful requests, `attempted_requests_per_s` all measured ones, `timed_out` those that hit a time limit, `seed` the seed the run used (`seed_random` if it was drawn), `prompts_seen_before` whether the cache warning below was printed, `tokstress_version` and `platform` (`macOS arm64`, `Linux x86_64`, ...) the tokstress that ran it and where, `measured_s` the time the rates are over (the duration, or less if the run aborted), `connection_wait` and its two parts `pool_wait` and `connect_turn_wait` (see **connection_wait** below; `connection_waits` counts the requests that waited at all), `extra_body` the `--extra-body` object (`null` without), `itl_bins` the ITL histogram as `[lo_ms, hi_ms, count]` bins (log-spaced, at most 200), `prepare_waits` the waits for requests that were not prepared in time (`count`, `total_ms` and `longest_ms` over all workers, and `worst_worker_blocked_share`, 0-1; see [request preparation](#how-to-read-the-metrics)) |
+| `raw.jsonl` | one JSON object per request (including warm-up/truncated ones, flagged - not omitted), with `max_output_tokens`, `finish_reason`, `retries`, `prompt_hash` (16 hex digits, the same for the same messages, in any run), `t_ms` and `end_ms` (when the request was scheduled and when it completed, in ms from the start of the measurement window: negative during warm-up; `end_ms` also for failed requests, and missing for truncated ones) and, if reported, `cached_prompt_tokens` |
+| `report.csv` | the same per-request data as `raw.jsonl`, for spreadsheets; new columns are added at the end, so the existing ones keep their positions |
 | `config.toml` | the run's settings as a config file, with the seed it used and never the API key: `tokstress --config results/config.toml` repeats the run (see [Config files](#config-files)) |
+| `report.html` | the results as one page to open in a browser (see [HTML report](#html-report)); `--no-html` skips it |
+
+## HTML report
+
+Every run also writes `report.html` to `--output-dir`: the results as one self-contained page, with
+charts over time and distributions, that works offline and can be attached to a ticket or mailed.
+This is the top of the page for a 60-second run against llama.cpp at concurrency 8:
+
+![The top of a tokstress report: the run's settings, a note that 94.7% of requests missed the TTFT SLO, the headline numbers and the TTFT and end-to-end latency over time](docs/examples/images/html_report.png)
+
+From top to bottom, the page shows:
+
+- **Header:** the server, model, backend, load, duration and warm-up, seed, and which tokstress
+  ran it and on what platform.
+- **Verdict:** the warnings and notes the terminal summary prints (client saturated and why, timed
+  out requests, an aborted run, ...), or "No client or data-quality warnings."
+- **Headline numbers:** successful req/s, output tok/s, TTFT p50 and p99, TPOT p50, goodput, error
+  rate and cached prompt share.
+- **Over time:** TTFT, E2E and TPOT percentiles, throughput, requests in flight and errors by kind,
+  in time buckets the caption names (5 s above; longer runs get coarser ones). Latencies are bucketed
+  by when the request was scheduled, throughput and errors by when it completed; warm-up and drain
+  are shaded.
+- **Distributions:** TTFT, TPOT, E2E and ITL histograms on log-spaced bins, with p50, p90 and p99
+  marked.
+- **Errors and outcomes:** counts by error kind and HTTP status, finish reasons, truncated and timed
+  out requests.
+- **Client health:** schedule delay, connection wait (and its parts, see
+  [connection_wait](#how-to-read-the-metrics)), waits to connect and for request preparation, each
+  with what it means and whether it is fine.
+- **Settings:** the run's `config.toml`, with a copy button.
+
+Every chart has hover tooltips and a **Show as table** button with the same numbers. The page
+follows the system's light or dark mode, fits a phone and prints. Its numbers come from the same
+files as the summary, so they match the terminal output and `summary.json`.
+
+A sweep writes a page of its own to `--output-dir`, with the conclusion (the knee, or why there is
+none), a table of the levels and charts of throughput, TTFT and goodput per level with the knee
+marked, and links to each level's page, which links back. It is rewritten after every level, so an
+interrupted sweep still has one.
+
+The page needs no network and loads nothing: the data and code are inside it, and its Content
+Security Policy forbids any request, so it is safe to open a page someone sent you. It holds
+aggregates only (time buckets and histogram bins, not one row per request), so it stays small:
+about 65 KB for the minute's run above, and under 1.5 MB for an hour at 1,000 req/s.
+
+`--no-html` skips the page. Writing it never changes a run's outcome: if it cannot be written,
+tokstress prints a warning, and the exit code and the other files are the same.
+
+**Pages for results you already have.** `tokstress report <dir>` builds the pages again from the
+files in a run's or a sweep's `--output-dir`:
+
+```bash
+tokstress report results/               # writes results/report.html
+tokstress report sweep-results/         # the sweep's page and one per level
+```
+
+It reads `summary.json`, `raw.jsonl` and `config.toml`, so it also works on results from older
+versions: without `t_ms` in `raw.jsonl` (before 0.5.0), the page has everything but the charts over
+time; without `raw.jsonl`, only what `summary.json` holds. A page rebuilt from a current run's files
+is the one the run wrote, apart from its generation time. The exit code is 0 when the pages are
+written, 1 if the directory cannot be read (a `summary.json` from a newer tokstress is a clear
+error, and then no page is written) and 2 for a usage error.
 
 ## CLI reference
 
@@ -251,7 +313,8 @@ workload:
 SLOs and reporting:
   --slo-ttft / --slo-tpot / --slo-e2e DUR    goodput thresholds, e.g. --slo-ttft 500ms
   --tokens-from MODE                           usage (default, falls back) | usage_strict
-  --output-dir DIR                              where summary.json/raw.jsonl/report.csv/config.toml go
+  --output-dir DIR                              where summary.json/raw.jsonl/report.csv/config.toml/report.html go
+  --no-html                                      do not write report.html (see "HTML report")
   --no-progress                                  disable the live progress line ([elapsed / warmup+duration],
                                                  plus "drain t / timeout" only while draining)
 
@@ -392,7 +455,7 @@ tokstress --config tokstress.toml       # the same run
 | code | meaning |
 |---|---|
 | 0 | the run finished (some requests may have failed: see the summary), or `--help`, `--version`, `--write-config`. A sweep that found the knee, stopped past it (even if the server then failed or stopped responding), or passed every level |
-| 1 | the run failed: aborted by `--abort-after`, no connection could be opened at startup, the host could not be resolved, every request failed, or an output file could not be written. A sweep fails if a level could not start, or if no level passed (the first one already missed the SLO, failed, was aborted or saturated the client) |
+| 1 | the run failed: aborted by `--abort-after`, no connection could be opened at startup, the host could not be resolved, every request failed, or an output file other than `report.html` could not be written (that one only warns). A sweep fails if a level could not start, or if no level passed (the first one already missed the SLO, failed, was aborted or saturated the client) |
 | 2 | nothing ran: a bad flag or value, a bad config file, or an invalid configuration (e.g. no `--model`) |
 
 ## How to read the metrics
@@ -403,7 +466,7 @@ tokstress --config tokstress.toml       # the same run
 | **TPOT** | mean time per output token after the first: `(completion - first_token) / (output_tokens - 1)` |
 | **ITL** | inter-token latency: every individual gap between consecutive content tokens, as defined for TTFT (more samples than TTFT/TPOT/E2E - one per token, not one per request) |
 | **E2E** | total time from scheduled/sent to the final `[DONE]` |
-| **connection_wait** | time a request queued for a free connection under `--max-connections`, or for its turn to connect; part of its TTFT and E2E, since both run from the planned send time. Percentiles are over all measured requests; the row appears only if any request waited. Because the TTFT limits run from the planned time too, an overloaded queue fails requests as `connection_wait_timeout`, or as `ttft_timeout` if a connection came free too late: check this row before blaming the server |
+| **connection_wait** | time a request queued for a free connection under `--max-connections`, or for its turn to connect; part of its TTFT and E2E, since both run from the planned send time. For each request it is the sum of two parts, both in `summary.json`: `pool_wait` (waiting for one of the `--max-connections`) and `connect_turn_wait` (waiting for a turn to connect, `--connect-concurrency`). Their percentiles do not add up: the p50 of a sum is not the sum of the p50s. Percentiles are over all measured requests, so they are 0 when most requests did not wait; the row appears only if any request waited. Because the TTFT limits run from the planned time too, an overloaded queue fails requests as `connection_wait_timeout`, or as `ttft_timeout` if a connection came free too late: check this row before blaming the server |
 | **schedule_delay** | `sent - scheduled - connection_wait`; always ~0 in closed loop. In open loop, this is the client-health signal: if its p50 is above ~1ms, the client itself is saturated and the run's other numbers are no longer trustworthy - tokstress prints a *client saturated* warning (also if the p50 wait for a turn to connect is above 1 ms; waiting for one of the `--max-connections` you set is only a note); rerun with more `--workers`, a lower `--rate` or fewer other processes on the machine, or on macOS `--precise-timers` (see [Timer precision](#timer-precision)) |
 | **request preparation** | `prepare_waits` in `summary.json`. Each worker has its requests prepared ahead of time; if the next one is not ready, the worker waits for it and cannot read the tokens of its other streams meanwhile. `count` is how many measured requests were waited for (warm-up excluded), `total_ms` and `longest_ms` how long, over all workers, and `worst_worker_blocked_share` the share of the measured time the most affected worker spent waiting. Above 0.01 (1%) tokstress prints a *client saturated* warning that names this cause: rerun with more `--workers` or shorter prompts. If other causes apply too, one warning names them all and lists each remedy once. Expect it only with very long prompts (around 100k tokens) on few workers |
 | **req/s, tok/s** | **successful** requests and their tokens over the measurement window (warm-up excluded); `attempted` counts every measured request; `tok/s` is marked "(est.)" if any request fell back to counting SSE delta events because the server never sent `usage` |
@@ -490,6 +553,8 @@ such a unique part. Two exceptions, both visible as *cached prompt tokens*:
 - The same `--seed` sends the same prompts again, and the server may still have them cached: llama.cpp
   keeps old prompts well beyond its slots. That is why the seed is random per run unless you give
   `--seed`; the startup line and `summary.json` show the seed a run used, so you can repeat it.
+  Random seeds are below 2^53, so `config.toml` stays valid TOML and JSON readers that use doubles
+  (JavaScript, jq) keep them exact; `--seed` accepts any 64-bit number, with a warning from 2^53 on.
 - `--workload jsonl` repeats its rows when the run needs more requests than there are.
 
 A few cached tokens remain normal: the chat template's beginning is the same for every request
@@ -665,10 +730,11 @@ Outputs, in `--output-dir`:
 
 | file | contents |
 |---|---|
-| `step-01-c1/`, `step-02-c2/`, ... (`-r<rate>` in open loop) | each level's usual files: `summary.json`, `raw.jsonl`, `report.csv`, and `config.toml`, which repeats that one level |
+| `step-01-c1/`, `step-02-c2/`, ... (`-r<rate>` in open loop) | each level's usual files: `summary.json`, `raw.jsonl`, `report.csv`, `report.html`, and `config.toml`, which repeats that one level |
 | `sweep.json` | `level_name` (`concurrency` or `rate`), `levels` (planned), `knee_basis` (`slo`, `throughput` or `null`), `min_goodput` / `plateau` (whichever applies, else `null`), `stop_reason` (`completed`, `below_goodput`, `plateau`, `client_saturated`, `all_failed`, `aborted`, `startup_failed`) and `stop_detail`, `knee` and `peak_throughput` (`{"step", "level"}` or `null`), `next_level` (the level after the knee), `all_passed`, and `steps`: per level its `step`, `level`, `output_dir`, `passed` and its full `summary` (the same object as its `summary.json`) |
 | `sweep.csv` | one row per level: req/s, tok/s, TTFT p50/p99, TPOT p50, ITL p99, E2E p50, error rate, goodput, client_saturated, passed: the table to plot |
 | `config.toml` | the sweep's settings: `--config` on it repeats the whole sweep |
+| `report.html` | the sweep's page, linking to each level's own `report.html` (see [HTML report](#html-report)) |
 
 ## Benchmarks
 
@@ -724,9 +790,12 @@ docker run --rm tokstress --help
 ```
 include/tokstress/      public headers (the library's interfaces)
 src/                       library sources + CLI (main.cpp)
+src/report/html/           the HTML report's page, CSS and JavaScript, embedded at build time
 tools/mock_server/         OpenAI-compatible SSE mock (library + standalone CLI), used by tests
+tools/*.py                 plotting scripts, and check_report_pages.py (the browser check)
 tests/unit/                 GoogleTest unit tests (no network)
 tests/integration/            GoogleTest integration tests, against the embedded mock server
+tests/fixtures/               golden files and small results directories the tests read
 benchmark/                      Google Benchmark micro-benchmarks + end-to-end self-overhead
 docs/                             guides, example results, PlantUML diagrams
 packaging/                          Python wheels: macOS build script, vcpkg triplet, publishing
@@ -749,6 +818,7 @@ GitHub Actions, in [.github/workflows/](https://github.com/nickKyr/tokstress/tre
 | `CI` | `benchmark` | benchmarks; `overhead.md` in the run's summary and as an artifact | same, except pull requests |
 | `Release toolchain` | `wheel-linux` | builds the Linux wheel exactly as `Release` does (both call `build-linux-wheel.yml`), extracts the standalone binary and runs it against the mock server; uploads nothing | if what goes into the wheel or its workflows changed (the `paths` list in `release-toolchain.yml`), except tags; by hand |
 | `Docs` | `diagrams` | renders the PlantUML diagrams to SVG | if a diagram changed |
+| `Report in browsers` | `browsers` | builds HTML reports (from the committed results in `tests/fixtures/report_dirs/`, and of a run whose requests all fail) and opens each in headless Chromium, Firefox and WebKit with Playwright (`tools/check_report_pages.py`), light and dark, desktop and phone width: fails on any console error or warning, exception, network request or chart that does not draw; screenshots as an artifact. Browsers cached | if the report changed (the `paths` list in `report-browser.yml`); by hand |
 | `Accuracy` | `accuracy` | the 1 ms accuracy criterion at 100 and 2,000 streams | by hand (Actions > Accuracy > Run workflow) |
 | `Release` | `wheel-linux`, `wheel-test-linux` | the wheel `py3-none-manylinux_2_28_x86_64` (manylinux image, auditwheel), then installed in a clean venv and run against the mock server | `v*` tags; by hand as a rehearsal |
 | `Release` | `wheel-macos` | the wheel `py3-none-macosx_11_0_arm64` on GitHub's arm64 macOS runner, tested the same way | same |
@@ -760,7 +830,8 @@ GitHub Actions, in [.github/workflows/](https://github.com/nickKyr/tokstress/tre
 | `Release` | `github-release` | the GitHub Release: changelog section, wheels, and the Linux and macOS binaries with their SHA-256 | `v*` tags |
 | `Release` | `mirror-gitlab` | pushes `main` and the tag to the [GitLab mirror](https://gitlab.com/NikolausK/tokstress) and creates the release there, linking to the GitHub files; skipped without the secret `GITLAB_TOKEN` | `v*` tags; by hand for an existing tag |
 
-A push that changes only documentation, figures or `tools/` scripts runs just `Lint`. Setup:
+A push that changes only documentation, figures or `tools/` scripts runs just `Lint` (and `Report in
+browsers` for its own script). Setup:
 
 - The C++ jobs build vcpkg's dependencies once per toolchain and keep them in the Actions cache.
 - `accuracy` needs about 8 free cores; on GitHub's 4-core standard runners it reports the run as

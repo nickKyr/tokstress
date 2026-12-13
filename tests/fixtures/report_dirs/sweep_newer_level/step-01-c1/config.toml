@@ -1,0 +1,159 @@
+# tokstress 0.4.0 configuration: use with --config FILE. The API key is never in a file: set
+# $TOKSTRESS_API_KEY or $OPENAI_API_KEY. A key set to "" is unset.
+## tokstress: a streaming load tester for OpenAI-compatible LLM inference servers
+
+## Server Options
+
+# endpoint base URL, e.g. http://localhost:8000/v1
+url="http://127.0.0.1:18102/v1"
+
+# model name sent in each request (required)
+model="fixture-model"
+
+# backend API shape (openai_chat|openai_completions)
+backend="openai_chat"
+
+# JSON object whose fields are added to every request body, e.g. '{"chat_template_kwargs":{"enable_thinking":false}}'; must not set model, messages, prompt, stream, stream_options or max_tokens
+extra-body=""
+
+# write the raw response bytes (status line, headers, body) of each request to DIR/<seq>.http, for diagnosing servers
+dump-stream=""
+
+## Load Options
+
+# load mode (closed_loop|poisson|constant_rate)
+mode="closed_loop"
+
+# closed loop: requests kept in flight
+concurrency=1
+
+# poisson and constant_rate: target requests/second
+rate=0
+
+# measurement duration, e.g. 30s
+duration="200ms"
+
+# warm-up before it, excluded from the statistics
+warmup="0s"
+
+# open loop: poll for the last 2 ms before each scheduled send instead of relying on OS timers (~1 ms late on macOS); costs up to one core per worker
+precise-timers=false
+
+# worker threads (0 = min(hardware_concurrency, 8))
+workers=0
+
+# open connections over all workers; further requests queue, still timed from their planned send (0 = unlimited)
+max-connections=0
+
+# connects running at once over all workers, at least 1 per worker (default max(8, workers))
+connect-concurrency=""
+
+# close connections idle for longer instead of reusing them, before the server does (0 = no limit)
+max-idle="3s"
+
+# pin each worker thread to a CPU (Linux; a warning and no effect elsewhere)
+pin-threads=false
+
+# PRNG seed (default: random per run); the same seed sends the same prompts, which the server may still have cached
+seed=7
+
+## Sweep Options
+
+# one run per load level, low to high, stopping at the knee: --concurrency in closed loop, --rate in open loop; a list (1,4,16) or a range (1:1024:x2 doubles, 2:10:+2 adds)
+sweep=""
+
+# with an SLO: a level passes if its goodput is at least this (0-1)
+sweep-min-goodput=0.9
+
+# without an SLO: a level passes if it raises output tok/s by at least this share over the previous one (0 = off: every level runs, no knee)
+sweep-plateau=0.05
+
+## Workload Options
+
+# workload source (synthetic|jsonl)
+workload="synthetic"
+
+# JSONL dataset, for --workload jsonl
+dataset=""
+
+# input length distribution (fixed|uniform|normal)
+input-dist="fixed"
+
+# input length mean in tokens; the fixed length for fixed (approximate: prompts are sized at 4 characters per token, see "input mean" in the summary)
+input-mean=128
+
+# input length spread: half-width for uniform, standard deviation for normal
+input-spread=0
+
+# shortest input, in tokens
+input-min=1
+
+# longest input, in tokens
+input-max=4096
+
+# output length distribution (fixed|uniform|normal)
+output-dist="fixed"
+
+# output length mean in tokens; the fixed length for fixed
+output-mean=128
+
+# output length spread: half-width for uniform, standard deviation for normal
+output-spread=0
+
+# shortest output, in tokens
+output-min=1
+
+# longest output, in tokens
+output-max=4096
+
+# number of shared-prefix groups (0 = disabled)
+prefix-groups=0
+
+# shared system-prompt length, in tokens (approximate: prompts are sized at 4 characters per token, see "input mean" in the summary)
+prefix-tokens=512
+
+## SLOs and output Options
+
+# TTFT SLO threshold, e.g. 500ms
+slo-ttft="50ms"
+
+# TPOT SLO threshold, e.g. 50ms
+slo-tpot=""
+
+# end-to-end SLO threshold
+slo-e2e=""
+
+# usage: count deltas if the server omits `usage`; usage_strict: classify that as an error (usage|usage_strict)
+tokens-from="usage"
+
+# directory for summary.json, raw.jsonl and report.csv
+output-dir="sweep/step-01-c1"
+
+# live terminal progress line (off anyway when stdout is not a terminal)
+progress=false
+
+# write report.html, a self-contained page of the results, next to summary.json (and for a sweep, its own page and one per level)
+html=false
+
+## Timeouts and failure handling (0 = no limit) Options
+
+# abort when no token and no success arrived for this long and at least 3 requests failed since then
+abort-after="10s"
+
+# open connections before the run starts, and fail it if none can be opened
+prewarm=true
+
+# DNS lookup at startup, and each TCP connect with TLS handshake
+connect-timeout="10s"
+
+# max time until the first response byte, i.e. the headers
+first-byte-timeout="30s"
+
+# max time until the first content token, measured exactly like the TTFT metric: reasoning counts, role-only deltas do not
+ttft-timeout="30s"
+
+# max time for the whole response, from sending the request
+request-timeout="600s"
+
+# max time to wait for in-flight requests after the duration elapses
+drain-timeout="30s"

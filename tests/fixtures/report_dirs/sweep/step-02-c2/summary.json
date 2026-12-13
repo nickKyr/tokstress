@@ -1,0 +1,119 @@
+{
+  "abort_reason": null,
+  "attempted_requests_per_s": 60.0,
+  "cache_reported": 0,
+  "cached_prompt_share": null,
+  "client_saturated": false,
+  "connect_turn_wait": {
+    "count": 12,
+    "max_ms": 0.0,
+    "mean_ms": 0.0,
+    "p50_ms": 0.0,
+    "p90_ms": 0.0,
+    "p99_ms": 0.0
+  },
+  "connection_wait": {
+    "count": 12,
+    "max_ms": 0.0,
+    "mean_ms": 0.0,
+    "p50_ms": 0.0,
+    "p90_ms": 0.0,
+    "p99_ms": 0.0
+  },
+  "connection_waits": 0,
+  "e2e": {
+    "count": 12,
+    "max_ms": 35.979263,
+    "mean_ms": 35.738965,
+    "p50_ms": 35.684351,
+    "p90_ms": 35.913727,
+    "p99_ms": 35.979263
+  },
+  "error_count": 0,
+  "error_rate": 0.0,
+  "errors_by_kind": {},
+  "extra_body": null,
+  "finish_reasons": {
+    "length": 0,
+    "other": 0,
+    "stop": 12,
+    "unknown": 0
+  },
+  "goodput": 1.0,
+  "http_errors_by_status": {},
+  "itl": {
+    "count": 36,
+    "max_ms": 5.189631,
+    "mean_ms": 5.073806,
+    "p50_ms": 5.074943,
+    "p90_ms": 5.111807,
+    "p99_ms": 5.189631
+  },
+  "itl_bins": [
+    [
+      4.756828460010884,
+      5.187358218604039,
+      36
+    ]
+  ],
+  "mean_cached_prompt_tokens": null,
+  "mean_max_output_tokens": 128.0,
+  "mean_output_tokens": 4.0,
+  "mean_prompt_tokens": 162.0,
+  "measured_s": 0.2,
+  "output_tokens_per_s": 240.0,
+  "output_tokens_total": 48,
+  "platform": "macOS arm64",
+  "pool_wait": {
+    "count": 12,
+    "max_ms": 0.0,
+    "mean_ms": 0.0,
+    "p50_ms": 0.0,
+    "p90_ms": 0.0,
+    "p99_ms": 0.0
+  },
+  "precise_timers": false,
+  "prepare_waits": {
+    "count": 0,
+    "longest_ms": 0.0,
+    "total_ms": 0.0,
+    "worst_worker_blocked_share": 0.0
+  },
+  "prompt_tokens_total": 1944,
+  "prompts_seen_before": false,
+  "retries": 0,
+  "schedule_delay": {
+    "count": 12,
+    "max_ms": 0.011671,
+    "mean_ms": 0.007253,
+    "p50_ms": 0.006875,
+    "p90_ms": 0.011631,
+    "p99_ms": 0.011671
+  },
+  "schema_version": 7,
+  "seed": 8,
+  "seed_random": false,
+  "succeeded": 12,
+  "successful_requests_per_s": 60.0,
+  "timed_out": 0,
+  "tokens_estimated": false,
+  "tokstress_version": "0.4.0",
+  "total_requests": 12,
+  "tpot": {
+    "count": 12,
+    "max_ms": 5.173247,
+    "mean_ms": 5.135701,
+    "p50_ms": 5.132287,
+    "p90_ms": 5.169151,
+    "p99_ms": 5.173247
+  },
+  "truncated": 0,
+  "ttft": {
+    "count": 12,
+    "max_ms": 20.545535,
+    "mean_ms": 20.332544,
+    "p50_ms": 20.267007,
+    "p90_ms": 20.545535,
+    "p99_ms": 20.545535
+  }
+}

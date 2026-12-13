@@ -1,0 +1,144 @@
+{
+  "client_health": {
+    "connect_turn_wait": {
+      "p50_ms": 0.0,
+      "p99_ms": 0.0,
+      "status": "ok"
+    },
+    "connection_wait": {
+      "p50_ms": 0.0,
+      "p99_ms": 0.0,
+      "pool_p50_ms": 0.0,
+      "status": "ok",
+      "waits": 0
+    },
+    "prepare_waits": {
+      "count": 0,
+      "longest_ms": 0.0,
+      "status": "ok",
+      "total_ms": 0.0,
+      "worst_worker_blocked_share": 0.0
+    },
+    "schedule_delay": {
+      "p50_ms": 0.100031,
+      "p99_ms": 0.100031,
+      "status": "ok"
+    }
+  },
+  "config_toml": "url = \"http://localhost:8080/v1\"\n",
+  "distributions": {
+    "e2e": {
+      "bins": [],
+      "count": 0,
+      "p50_ms": null,
+      "p90_ms": null,
+      "p99_ms": null
+    },
+    "itl": {
+      "bins": [],
+      "count": 0,
+      "p50_ms": null,
+      "p90_ms": null,
+      "p99_ms": null
+    },
+    "tpot": {
+      "bins": [],
+      "count": 0,
+      "p50_ms": null,
+      "p90_ms": null,
+      "p99_ms": null
+    },
+    "ttft": {
+      "bins": [],
+      "count": 0,
+      "p50_ms": null,
+      "p90_ms": null,
+      "p99_ms": null
+    }
+  },
+  "generated_at": "2026-12-13T12:00:00Z",
+  "generator": "tokstress test",
+  "headline": {
+    "cached_prompt_share": null,
+    "error_rate": 1.0,
+    "goodput": null,
+    "output_tps": 0.0,
+    "output_tps_estimated": false,
+    "successful_rps": 0.0,
+    "tpot_p50_ms": null,
+    "ttft_p50_ms": null,
+    "ttft_p99_ms": null
+  },
+  "kind": "run",
+  "outcomes": {
+    "errors_by_kind": {
+      "http_error": 30
+    },
+    "finish_reasons": {
+      "length": 0,
+      "other": 0,
+      "stop": 0,
+      "unknown": 0
+    },
+    "http_errors_by_status": {
+      "404": 30
+    },
+    "retries": 0,
+    "succeeded": 0,
+    "timed_out": 0,
+    "total": 30,
+    "truncated": 0
+  },
+  "report_schema_version": 1,
+  "run": {
+    "backend": "openai_chat",
+    "concurrency": 4,
+    "duration_s": 10.0,
+    "mode": "closed_loop",
+    "model": "test-model",
+    "platform": "test platform",
+    "rate_per_s": null,
+    "seed": "42",
+    "seed_random": false,
+    "slo": {
+      "e2e_ms": null,
+      "tpot_ms": null,
+      "ttft_ms": null
+    },
+    "sweep_step": null,
+    "tokstress_version": "0.5.0-test",
+    "url": "http://localhost:8080/v1",
+    "warmup_s": 0.0,
+    "workers": 2
+  },
+  "timeline": {
+    "abort_s": null,
+    "bucket_s": 0.2,
+    "e2e_p50_ms": [null,null,null,null,null,null,null,null,null,null,null,null,null,null,null],
+    "e2e_p90_ms": [null,null,null,null,null,null,null,null,null,null,null,null,null,null,null],
+    "e2e_p99_ms": [null,null,null,null,null,null,null,null,null,null,null,null,null,null,null],
+    "end_s": 2.902,
+    "errors": {
+      "http_error": [2,2,2,2,2,2,2,2,2,2,2,2,2,2,2]
+    },
+    "in_flight": [0.019,0.019,0.019,0.019,0.019,0.019,0.019,0.019,0.019,0.019,0.019,0.019,0.019,0.019,0.019],
+    "latency_samples": [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+    "measure_end_s": 10.0,
+    "output_tps": [0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],
+    "requests": [2,2,2,2,2,2,2,2,2,2,2,2,2,2,2],
+    "start_s": 0.0,
+    "successful_rps": [0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],
+    "t_s": [0.0,0.2,0.4,0.6,0.8,1.0,1.2,1.4,1.6,1.8,2.0,2.2,2.4,2.6,2.8],
+    "tpot_p50_ms": [null,null,null,null,null,null,null,null,null,null,null,null,null,null,null],
+    "ttft_p50_ms": [null,null,null,null,null,null,null,null,null,null,null,null,null,null,null],
+    "ttft_p90_ms": [null,null,null,null,null,null,null,null,null,null,null,null,null,null,null],
+    "ttft_p99_ms": [null,null,null,null,null,null,null,null,null,null,null,null,null,null,null],
+    "warmup_end_s": 0.0
+  },
+  "verdict": [
+    {
+      "level": "note",
+      "text": "hint: the server answered HTTP 404 (not found): check that --url ends in /v1 (e.g. http://host:8000/v1) and that --model matches a model the server serves (GET http://localhost:8080/v1/models lists them)"
+    }
+  ]
+}

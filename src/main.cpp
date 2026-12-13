@@ -5,6 +5,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -13,6 +14,8 @@
 #include "tokstress/engine/engine.hpp"
 #include "tokstress/engine/sweep_runner.hpp"
 #include "tokstress/report/failure_hint.hpp"
+#include "tokstress/report/html_reporter.hpp"
+#include "tokstress/report/report_command.hpp"
 #include "tokstress/report/run_reporter.hpp"
 #include "tokstress/report/sweep_report.hpp"
 
@@ -33,6 +36,9 @@ namespace {
 
 /// `--write-config`: writes the settings and notes what still needs fixing before a run.
 [[nodiscard]] int write_config(const tokstress::CommandLine& command_line) {
+    if (const auto warning = tokstress::seed_warning(command_line.config)) {
+        std::cerr << "tokstress: warning: " << *warning << '\n';
+    }
     if (!write_config_file(command_line.config, command_line.write_config)) {
         return tokstress::exit_code::kFailure;
     }
@@ -120,14 +126,30 @@ void print_sweep_plan(const tokstress::RunConfig& cfg, const std::vector<double>
 /// A sweep: one run per level, a line per step, then the table and sweep.json / sweep.csv.
 [[nodiscard]] int run_sweep(const tokstress::RunConfig& cfg) {
     using namespace tokstress;
+    // The sweep's page is rewritten after each level and at the end; a failure is reported once.
+    bool page_failed = false;
+    const auto write_page = [&cfg, &page_failed](const engine::SweepResult& result, bool complete) {
+        const auto error = report::write_sweep_page(result, cfg, complete);
+        if (error && !page_failed) {
+            std::cerr << "tokstress: warning: " << report::sweep_page_path(cfg).string()
+                      << " not written: " << *error << '\n';
+        }
+        page_failed = page_failed || error.has_value();
+        return !error;
+    };
     engine::SweepRunner runner(
         cfg,
-        [](const RunConfig& step, const engine::StepInfo& /*info*/) {
-            auto reporter = report::make_run_reporter(/*summary_table=*/false);
+        [](const RunConfig& step, const engine::StepInfo& info) {
+            // Its report.html is written when its run has ended, before the next level starts.
+            auto reporter = report::make_run_reporter(
+                /*summary_table=*/false,
+                report::SweepStepLink{info.index + 1, info.level, "../report.html"});
             return run_once(step, reporter);
         },
-        [&cfg](const engine::SweepResult& so_far, const engine::StepInfo& /*info*/) {
+        [&cfg, &write_page](const engine::SweepResult& so_far, const engine::StepInfo& /*info*/) {
             std::cout << report::format_sweep_step(so_far, cfg) << std::flush;
+            // Between two levels, part of no measurement: an interrupted sweep still has a page.
+            write_page(so_far, /*complete=*/false);
         });
     print_sweep_plan(cfg, runner.levels());
 
@@ -139,9 +161,14 @@ void print_sweep_plan(const tokstress::RunConfig& cfg, const std::vector<double>
     const auto result = runner.run();
     std::cout << report::format_sweep_table(result, cfg) << std::flush;
     report::write_sweep_files(result, cfg);
+    const bool page_written = cfg.html && write_page(result, /*complete=*/true);
     if (result.stop == engine::SweepStop::StartupFailed) {
         std::cerr << "error: " << result.stop_detail.value_or("a sweep step could not start")
                   << '\n';
+    }
+    if (page_written) {
+        std::cout << "report: " << report::sweep_page_path(cfg).string() << " (and one per level)\n"
+                  << std::flush;
     }
     return result.failed() ? exit_code::kFailure : exit_code::kSuccess;
 }
@@ -150,6 +177,11 @@ void print_sweep_plan(const tokstress::RunConfig& cfg, const std::vector<double>
 
 int main(int argc, char** argv) {
     using namespace tokstress;
+
+    // `tokstress report <dir>` has its own arguments: the run's are not parsed at all.
+    if (argc >= 2 && std::string_view(argv[1]) == "report") {
+        return report::report_command(argc - 1, argv + 1, std::cout, std::cerr);
+    }
 
     auto parsed = parse_command_line(argc, argv);
     if (const auto* stop = std::get_if<CommandLineExit>(&parsed)) {
@@ -178,6 +210,9 @@ int main(int argc, char** argv) {
               << '\n';
     if (!cfg.extra_body.empty()) {
         std::cerr << "tokstress: extra body: {" << extra_body_members(cfg.extra_body) << "}\n";
+    }
+    if (const auto warning = seed_warning(cfg)) {
+        std::cerr << "tokstress: warning: " << *warning << '\n';
     }
 
     try {

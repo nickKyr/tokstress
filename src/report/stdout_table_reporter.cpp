@@ -26,6 +26,77 @@ void append_metric_row(std::string& out, std::string_view name, const stats::Per
 
 }  // namespace
 
+std::vector<SummaryNotice> summary_notices(const stats::RunSummary& summary, Platform platform) {
+    using Level = SummaryNotice::Level;
+    std::vector<SummaryNotice> notices;
+    if (const auto n = summary.timed_out(); n > 0) {
+        notices.push_back(
+            {Level::Note,
+             fmt::format("{} {} ({:.1f}%) timed out and {} excluded from the latencies above", n,
+                         n == 1 ? "request" : "requests", summary.timed_out_rate() * 100.0,
+                         n == 1 ? "is" : "are")});
+    }
+    // One cause keeps its own warning; several get one, with every remedy once.
+    const int causes = saturation_cause_count(summary);
+    if (causes > 1) {
+        notices.push_back(
+            {Level::Warning,
+             fmt::format(
+                 "client saturated, which is included in the latencies above. {}",
+                 merged_saturation_advice(summary, {.precise_timers_help = suggest_precise_timers(
+                                                        summary.precise_timers, platform)}))});
+    } else if (causes == 1) {
+        if (summary.sends_late()) {
+            notices.push_back(
+                {Level::Warning,
+                 fmt::format("client saturated: requests were sent {:.2f} ms late (schedule_delay "
+                             "p50), which is included in the latencies above. Use more --workers "
+                             "or a lower --rate{}",
+                             tokstress::to_millis(summary.schedule_delay.p50),
+                             suggest_precise_timers(summary.precise_timers, platform)
+                                 ? ", or --precise-timers if the client is mostly idle (macOS "
+                                   "timers wake ~1 ms late)."
+                                 : ", or stop other processes competing for the CPU.")});
+        }
+        if (summary.waits_to_connect()) {
+            notices.push_back(
+                {Level::Warning,
+                 fmt::format("client saturated: requests waited {:.2f} ms for their turn to "
+                             "connect (p50), which is included in the latencies above. Raise "
+                             "--connect-concurrency or lower the load.",
+                             tokstress::to_millis(summary.connect_turn_wait.p50))});
+        }
+        if (summary.waits_for_preparation()) {
+            notices.push_back(
+                {Level::Warning,
+                 fmt::format("client saturated: request preparation blocked a worker for {:.1f}% "
+                             "of the run ({} {} not ready in time, the longest wait was {:.2f} "
+                             "ms), which also delays the tokens of its other streams. Use more "
+                             "--workers or shorter prompts.",
+                             summary.worst_worker_blocked_share * 100.0,
+                             summary.prepare_waits.count,
+                             summary.prepare_waits.count == 1 ? "request was" : "requests were",
+                             tokstress::to_millis(summary.prepare_waits.longest))});
+        }
+    }
+    if (summary.waits_for_free_connection()) {
+        notices.push_back(
+            {Level::Note,
+             fmt::format("requests waited {:.2f} ms (p50) for one of the --max-connections "
+                         "connections, which is included in the latencies above.",
+                         tokstress::to_millis(summary.pool_wait.p50))});
+    }
+    if (summary.prompts_seen_before()) {
+        notices.push_back(
+            {Level::Warning,
+             fmt::format("the server had {:.1f}% of the prompt tokens cached: it has likely seen "
+                         "these prompts before (a rerun with the same --seed {}?), so TTFT is "
+                         "optimistic. Use a new seed, or restart the server.",
+                         summary.cached_prompt_share.value_or(0.0) * 100.0, summary.seed)});
+    }
+    return notices;
+}
+
 std::string format_summary(const stats::RunSummary& summary, Platform platform) {
     std::string out;
     auto it = std::back_inserter(out);
@@ -110,65 +181,10 @@ std::string format_summary(const stats::RunSummary& summary, Platform platform) 
         fmt::format_to(it, "  ({} requests waited for a connection; included in ttft and e2e)\n",
                        summary.connection_waits);
     }
-    if (const auto n = summary.timed_out(); n > 0) {
-        fmt::format_to(it,
-                       "note: {} {} ({:.1f}%) timed out and {} excluded from the latencies "
-                       "above\n",
-                       n, n == 1 ? "request" : "requests", summary.timed_out_rate() * 100.0,
-                       n == 1 ? "is" : "are");
-    }
-    // One cause keeps its own warning; several get one, with every remedy once.
-    const int causes = saturation_cause_count(summary);
-    if (causes > 1) {
+    for (const auto& notice : summary_notices(summary, platform)) {
         fmt::format_to(
-            it, "WARNING: client saturated, which is included in the latencies above. {}\n",
-            merged_saturation_advice(summary, {.precise_timers_help = suggest_precise_timers(
-                                                   summary.precise_timers, platform)}));
-    } else if (causes == 1) {
-        if (summary.sends_late()) {
-            fmt::format_to(
-                it,
-                "WARNING: client saturated: requests were sent {:.2f} ms late (schedule_delay "
-                "p50), which is included in the latencies above. Use more --workers or a lower "
-                "--rate",
-                tokstress::to_millis(summary.schedule_delay.p50));
-            fmt::format_to(it, "{}\n",
-                           suggest_precise_timers(summary.precise_timers, platform)
-                               ? ", or --precise-timers if the client is mostly idle (macOS timers "
-                                 "wake ~1 ms late)."
-                               : ", or stop other processes competing for the CPU.");
-        }
-        if (summary.waits_to_connect()) {
-            fmt::format_to(it,
-                           "WARNING: client saturated: requests waited {:.2f} ms for their turn to "
-                           "connect (p50), which is included in the latencies above. Raise "
-                           "--connect-concurrency or lower the load.\n",
-                           tokstress::to_millis(summary.connect_turn_wait.p50));
-        }
-        if (summary.waits_for_preparation()) {
-            fmt::format_to(
-                it,
-                "WARNING: client saturated: request preparation blocked a worker for "
-                "{:.1f}% of the run ({} {} not ready in time, the longest wait was {:.2f} "
-                "ms), which also delays the tokens of its other streams. Use more --workers "
-                "or shorter prompts.\n",
-                summary.worst_worker_blocked_share * 100.0, summary.prepare_waits.count,
-                summary.prepare_waits.count == 1 ? "request was" : "requests were",
-                tokstress::to_millis(summary.prepare_waits.longest));
-        }
-    }
-    if (summary.waits_for_free_connection()) {
-        fmt::format_to(it,
-                       "note: requests waited {:.2f} ms (p50) for one of the --max-connections "
-                       "connections, which is included in the latencies above.\n",
-                       tokstress::to_millis(summary.pool_wait.p50));
-    }
-    if (summary.prompts_seen_before()) {
-        fmt::format_to(it,
-                       "WARNING: the server had {:.1f}% of the prompt tokens cached: it has likely "
-                       "seen these prompts before (a rerun with the same --seed {}?), so TTFT is "
-                       "optimistic. Use a new seed, or restart the server.\n",
-                       summary.cached_prompt_share.value_or(0.0) * 100.0, summary.seed);
+            it, "{}{}\n",
+            notice.level == SummaryNotice::Level::Warning ? "WARNING: " : "note: ", notice.text);
     }
     return out;
 }

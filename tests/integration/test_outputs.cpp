@@ -54,6 +54,16 @@ TEST(OutputsIntegration, AllThreeFilesExistParseAndAgreeWithReturnedSummary) {
     EXPECT_EQ(summary_json["finish_reasons"]["stop"].get<std::uint64_t>(), summary.finished_stop);
     EXPECT_EQ(summary_json["finish_reasons"]["length"].get<std::uint64_t>(),
               summary.finished_length);
+    EXPECT_EQ(summary_json["tokstress_version"], TOKSTRESS_EXPECTED_VERSION);
+    EXPECT_FALSE(summary_json["platform"].get<std::string>().empty());
+    EXPECT_DOUBLE_EQ(summary_json["measured_s"].get<double>(), 0.5) << "the duration: no abort";
+    EXPECT_EQ(summary_json["itl_bins"].size(), summary.itl_bins.size());
+    std::uint64_t itl_gaps = 0;
+    for (const auto& bin : summary_json["itl_bins"]) {
+        itl_gaps += bin[2].get<std::uint64_t>();
+    }
+    EXPECT_EQ(itl_gaps, static_cast<std::uint64_t>(summary.itl.count))
+        << "every gap the ITL percentiles come from";
 
     std::ifstream raw_file(dir + "/raw.jsonl");
     std::uint64_t raw_rows = 0;
@@ -81,5 +91,53 @@ TEST(OutputsIntegration, AllThreeFilesExistParseAndAgreeWithReturnedSummary) {
     }
     EXPECT_EQ(csv_rows, raw_rows) << "CSV and JSONL document the same set of requests";
 
+    std::filesystem::remove_all(dir);
+}
+
+// t_ms and end_ms place every request in the run, from the start of the measurement window: what
+// the HTML report's timelines are built from, whether at the end of the run or from the files.
+TEST(OutputsIntegration, RawJsonlPlacesEveryRequestInTheRun) {
+    mock::MockConfig mock_cfg;
+    mock_cfg.ttft = std::chrono::milliseconds(10);
+    mock_cfg.output_tokens = 4;
+    mock::MockServer server(mock_cfg);
+    server.start();
+
+    const std::string dir = (std::filesystem::temp_directory_path() /
+                             ("tokstress_times_test_" + std::to_string(::getpid())))
+                                .string();
+    RunConfig cfg = test::config_for(server);
+    cfg.warmup = std::chrono::milliseconds(200);
+    cfg.duration = std::chrono::milliseconds(400);
+    cfg.output_dir = dir;
+    report::MultiReporter reporter;
+    reporter.add(std::make_unique<report::JsonlRawReporter>());
+    const auto summary = engine::Engine(cfg).run(reporter);
+    ASSERT_GT(summary.total_requests, 0U);
+
+    std::ifstream raw_file(dir + "/raw.jsonl");
+    const double duration_ms = 400.0;
+    int warmup_rows = 0;
+    int measured_rows = 0;
+    for (std::string line; std::getline(raw_file, line);) {
+        const auto row = nlohmann::json::parse(line);
+        ASSERT_TRUE(row.contains("t_ms")) << line;
+        const double t = row["t_ms"].get<double>();
+        // A request is warm-up exactly when it was scheduled before the window started.
+        EXPECT_EQ(row["warmup"].get<bool>(), t < 0.0) << line;
+        (t < 0.0 ? warmup_rows : measured_rows)++;
+        EXPECT_LT(t, duration_ms) << "nothing is scheduled after the planned end";
+        if (row["truncated"].get<bool>()) {
+            EXPECT_FALSE(row.contains("end_ms")) << line;
+            continue;
+        }
+        ASSERT_TRUE(row.contains("end_ms")) << line;
+        EXPECT_GE(row["end_ms"].get<double>(), t) << line;
+        if (row.contains("e2e_ms")) {
+            EXPECT_NEAR(row["end_ms"].get<double>() - t, row["e2e_ms"].get<double>(), 1e-6) << line;
+        }
+    }
+    EXPECT_GT(warmup_rows, 0);
+    EXPECT_GT(measured_rows, 0);
     std::filesystem::remove_all(dir);
 }

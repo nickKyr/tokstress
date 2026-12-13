@@ -159,6 +159,11 @@ TEST(AbortAfter, DeadServerAt1000PerSecond) {
     const double elapsed_s = std::chrono::duration<double>(elapsed).count();
     EXPECT_GE(summary.attempted_per_s * elapsed_s, total);
     EXPECT_LE(summary.attempted_per_s * 1.0, total);
+    // The measured time (summary.json's measured_s) is that same time, and the rates are over it.
+    EXPECT_GE(summary.window, 1s);
+    EXPECT_LE(summary.window, elapsed);
+    EXPECT_DOUBLE_EQ(
+        summary.attempted_per_s * std::chrono::duration<double>(summary.window).count(), total);
     // Hundreds fail before it aborts (it needs 3), and never more than the schedule allows: a busy
     // machine can make tokstress late, never early.
     EXPECT_GE(summary.total_requests, 300U);

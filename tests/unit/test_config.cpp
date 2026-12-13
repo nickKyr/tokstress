@@ -1,17 +1,25 @@
 #include <gtest/gtest.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <limits>
+#include <nlohmann/json.hpp>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
+#include "tokstress/cli.hpp"
 #include "tokstress/config.hpp"
 #include "tokstress/engine/engine.hpp"
+#include "tokstress/engine/sweep_runner.hpp"
+#include "tokstress/report/json_summary_reporter.hpp"
 
 using namespace tokstress;
 
@@ -304,4 +312,113 @@ TEST(ExtraBody, ValidateReportsIt) {
     const auto problems = validate(cfg);
     ASSERT_EQ(problems.size(), 1U);
     EXPECT_EQ(problems[0].rfind("--extra-body: sets stream", 0), 0U) << problems[0];
+}
+
+// --- seeds that every reader keeps exactly ---------------------------------------------------
+
+TEST(Seed, RandomSeedsStayBelow2To53AndUseTheRange) {
+    std::uint64_t highest = 0;
+    for (int i = 0; i < 100'000; ++i) {
+        const auto seed = random_seed();
+        ASSERT_LT(seed, kRandomSeedLimit);
+        highest = std::max(highest, seed);
+    }
+    EXPECT_GT(highest, kRandomSeedLimit / 2) << "drawn from the whole range, not a corner of it";
+    RunConfig cfg;
+    resolve_seed(cfg);
+    ASSERT_TRUE(cfg.seed.has_value());
+    EXPECT_LT(*cfg.seed, kExactSeedLimit);
+    EXPECT_TRUE(cfg.seed_random);
+}
+
+TEST(Seed, EverySweepLevelsSeedStaysBelow2To53) {
+    // The largest random base with the most levels a sweep can have.
+    RunConfig base;
+    base.output_dir = "out";
+    base.seed = kRandomSeedLimit - 1;
+    std::vector<double> levels;
+    for (std::size_t i = 1; i <= kMaxSweepLevels; ++i) {
+        levels.push_back(static_cast<double>(i));
+    }
+    for (std::size_t i = 0; i < levels.size(); ++i) {
+        EXPECT_LT(*engine::step_config(base, levels, i).seed, kExactSeedLimit) << "level " << i;
+    }
+    for (int i = 0; i < 10'000; ++i) {
+        base.seed = random_seed();
+        EXPECT_LT(*engine::step_config(base, levels, levels.size() - 1).seed, kExactSeedLimit);
+    }
+}
+
+TEST(Seed, ConfigTomlReadsBackTheSameSeed) {
+    const auto path = std::filesystem::temp_directory_path() /
+                      ("tokstress_seed_" + std::to_string(::getpid()) + ".toml");
+    // Below 2^53, at the limit, and above 2^63 (still exact in tokstress, with a warning).
+    for (const std::uint64_t seed : {std::uint64_t{0}, kRandomSeedLimit - 1, random_seed(),
+                                     kExactSeedLimit, std::uint64_t{16317566162180497342ULL}}) {
+        RunConfig cfg;
+        cfg.url = "http://localhost:8000/v1";
+        cfg.model = "m";
+        cfg.seed = seed;
+        std::ofstream(path) << config_file(cfg);
+        const std::string config_arg = path.string();
+        const char* argv[] = {"tokstress", "--config", config_arg.c_str()};
+        const auto parsed = parse_command_line(3, argv);
+        ASSERT_TRUE(std::holds_alternative<CommandLine>(parsed));
+        EXPECT_EQ(std::get<CommandLine>(parsed).config.seed, seed);
+    }
+    std::filesystem::remove(path);
+}
+
+TEST(Seed, SummaryJsonKeepsTheSeedThroughADouble) {
+    // What JavaScript's JSON.parse and jq do with the number: read it as a double.
+    const auto dir = std::filesystem::temp_directory_path() /
+                     ("tokstress_seed_json_" + std::to_string(::getpid()));
+    RunConfig cfg;
+    cfg.output_dir = dir.string();
+    report::JsonSummaryReporter reporter;
+    reporter.on_run_start(cfg);
+    for (int i = 0; i < 1'000; ++i) {
+        stats::RunSummary summary;
+        summary.seed = i == 0 ? kRandomSeedLimit - 1 : random_seed();
+        reporter.on_finish(summary, {});
+        std::ifstream file(dir / "summary.json");
+        const auto doc = nlohmann::json::parse(file);
+        const auto as_double = doc["seed"].get<double>();
+        EXPECT_EQ(static_cast<std::uint64_t>(as_double), summary.seed);
+    }
+    std::filesystem::remove_all(dir);
+}
+
+TEST(Seed, WarnsFrom2To53OnAndNamesTheReaders) {
+    RunConfig cfg;
+    cfg.seed = kExactSeedLimit - 1;
+    EXPECT_FALSE(seed_warning(cfg).has_value()) << "2^53 - 1 is exact everywhere";
+    cfg.seed = kExactSeedLimit;
+    const auto at_limit = seed_warning(cfg);
+    ASSERT_TRUE(at_limit.has_value());
+    EXPECT_NE(at_limit->find("JSON.parse"), std::string::npos) << *at_limit;
+    EXPECT_NE(at_limit->find("jq"), std::string::npos);
+    EXPECT_EQ(at_limit->find("TOML"), std::string::npos) << "below 2^63 config.toml is valid";
+    cfg.seed = 16317566162180497342ULL;
+    const auto above_2_63 = seed_warning(cfg);
+    ASSERT_TRUE(above_2_63.has_value());
+    EXPECT_NE(above_2_63->find("not valid TOML"), std::string::npos) << *above_2_63;
+    EXPECT_NE(above_2_63->find("--seed 16317566162180497342"), std::string::npos);
+    cfg.seed = std::numeric_limits<std::uint64_t>::max();
+    EXPECT_TRUE(seed_warning(cfg).has_value()) << "no overflow at the top";
+
+    cfg.seed_random = true;  // a drawn seed never warns (and is below the limit anyway)
+    EXPECT_FALSE(seed_warning(cfg).has_value());
+}
+
+TEST(Seed, ASweepWarnsWhenItsLastLevelReaches2To53) {
+    RunConfig cfg;
+    cfg.sweep.levels = "1,2,4";  // seeds: seed, seed + 1, seed + 2
+    cfg.seed = kExactSeedLimit - 3;
+    EXPECT_FALSE(seed_warning(cfg).has_value()) << "the last level's seed is 2^53 - 1";
+    cfg.seed = kExactSeedLimit - 2;
+    const auto warning = seed_warning(cfg);
+    ASSERT_TRUE(warning.has_value());
+    EXPECT_NE(warning->find("the sweep's last level the seed 9007199254740992"), std::string::npos)
+        << *warning;
 }
