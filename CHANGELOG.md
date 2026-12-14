@@ -4,6 +4,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-15
+
+### Changed
+
+- The accuracy test and benchmark measure tokstress's added latency exactly per request instead of
+  from histogram steps: 0.09 ms at 2,000 streams, 0.12 ms at 100 (criterion ≤ 1 ms).
+
+### Fixed
+
+- `--output-dir` help lists every result file, including `config.toml` and `report.html`.
+- README: exit codes, CLI reference, example output from a real llama.cpp run; images load on PyPI.
+
 ## [0.5.0] - 2026-12-14
 
 ### Added
