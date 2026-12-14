@@ -27,6 +27,7 @@ add_executable(
   unit/test_log_bins.cpp
   unit/test_report_data.cpp
   unit/test_html_page.cpp
+  unit/test_exact_overhead.cpp
   integration/test_closed_loop.cpp
   integration/test_poisson_rate.cpp
   integration/test_slo_goodput.cpp
@@ -66,6 +67,7 @@ target_compile_definitions(
           TOKSTRESS_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
           TOKSTRESS_SCRIPTS_DIR="${PROJECT_SOURCE_DIR}/scripts"
           TOKSTRESS_EXPECTED_VERSION="${PROJECT_VERSION}")
+target_include_directories(tokstress_tests PRIVATE support)
 add_dependencies(tokstress_tests tokstress_cli)
 
 # Tests that take about 1.4 s or more. The pre-push hook skips them (ctest -LE

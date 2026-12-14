@@ -861,14 +861,27 @@ the kernel's socket path saturates.
 | `bench_sse_parser` | stream bytes | ns/event and MB/s; per-thread parsers to prove shared-nothing scaling |
 | `bench_chunk_decode` | chunks | simdjson On Demand vs an nlohmann baseline on real delta chunks |
 | `bench_histogram` | samples | record cost (~ns) and linear scaling with per-worker histograms |
-| `bench_e2e_overhead` | concurrent streams | measured minus configured TTFT (p50) and the mock's own send delay, so client and mock can be told apart; `BM_E2eOverheadPaced` is the 2,000-stream criterion load, `BM_E2eOverhead` at 2,000 a capacity trend |
+| `bench_e2e_overhead` | concurrent streams | measured minus configured TTFT and TPOT, exactly (median over the requests, counters `*_overhead_ms_exact`) and from the histogram p50 (`*_overhead_ms_p50`), and the mock's own send delay, so client and mock can be told apart; `BM_E2eOverheadPaced` is the 2,000-stream criterion load, `BM_E2eOverhead` at 2,000 a capacity trend |
 
-`benchmark/analyze.py` writes `benchmark/results/overhead.md`: TTFT/TPOT overhead, mock send delay,
-req/s and errors per end-to-end load, judged against the criterion, plus micro-benchmark times. No
+**Exact overhead.** The histogram that reports TTFT keeps 3 significant figures, so its p50 moves in
+steps of 2^(floor(log2 v) - 10) ns: 0.033 ms at the 50 ms TTFT of the 100-stream load, 0.262 ms at
+the 500 ms of the paced 2,000-stream one. That is fine for users, but too coarse to state the
+client's overhead at 2,000 streams. The accuracy checks therefore also compute it exactly from the
+per-request records: `tests/support/exact_overhead.hpp` (header-only, used by the benchmark and the
+accuracy tests) keeps the records `Reporter::on_finish` receives and returns the median of
+`ttft() - configured TTFT` and `tpot() - configured ITL` over the measured requests that have the
+value (warm-up, failed and truncated requests excluded, as in the summary). With an even count the
+median is the mean of the two middle values. The criterion is judged on the exact value; the
+histogram p50 stays next to it, so results stay comparable with earlier runs. Both loads measure
+only unjittered TTFTs: the paced load's jitter ends during warm-up.
+
+`benchmark/analyze.py` writes `benchmark/results/overhead.md`: TTFT/TPOT overhead (exact and
+histogram), mock send delay, req/s and errors per end-to-end load, judged against the criterion on
+the exact values (the histogram ones for older raw files without them), plus micro-benchmark times. No
 speedup columns: the end-to-end runs have a fixed duration, and the micro-benchmarks give every
 thread the full n (weak scaling), so T(1)/T(p) means nothing for either.
 
-**Targets**: TTFT p50 within 1 ms of the mock's configured TTFT at 100 streams and at 2,000
+**Targets**: TTFT (median, exact) within 1 ms of the mock's configured TTFT at 100 streams and at 2,000
 staggered streams up to 3,000 req/s, with the mock's send delay <= 0.2 ms (p50); 10,000 concurrent streams on 8 cores (needs `ulimit -n` raised - documented in the README).
 
 ## 6. Test plan
@@ -907,6 +920,11 @@ Unit tests (`tests/`, GoogleTest, `gtest_discover_tests`), target >= 80 % line c
   `summary.json`), `sweep.csv` header and null goodput. `test_cli.cpp`: the sweep flags, each
   `validate()` rule, config-file round trip.
 
+- **`exact_overhead`** (`test_exact_overhead.cpp`) - median of an odd and an even count, negative
+  overheads (faster than configured), warm-up, failed, truncated and token-less records excluded,
+  TPOT only with 2 or more output tokens, no samples gives no value, and the recording reporter
+  keeps every record it is given.
+
 Tests that take about 1.4 s or more carry the ctest label `slow`: the pre-push hook skips them
 (`-LE slow`), CI runs everything.
 
@@ -915,7 +933,8 @@ Integration tests against the in-process mock (`tests/integration/`):
 - closed loop, 32 streams, 5 s: prints/returns all percentiles, req/s, tok/s, error rate.
 - `--rate 20 --mode poisson` against a *slow* mock: observed send rate 20 ± 1 req/s, and the
   schedule holds even though the mock cannot keep up.
-- accuracy: mock TTFT 50 ms / ITL 10 ms at **100** streams -> measured p50 within 1 ms. The
+- accuracy: mock TTFT 50 ms / ITL 10 ms at **100** streams -> exact median overhead (see 5,
+  "Exact overhead") within 1 ms; the test prints the exact and the histogram value. The
   **2,000**-stream case (TTFT 500 ms / ITL 50 ms, staggered) is gated behind
   `TOKSTRESS_HEAVY_TESTS=1`. A run whose mock send delay exceeds 0.2 ms (p50) is skipped as invalid,
   or fails with `TOKSTRESS_REQUIRE_VALID=1` (the manual/nightly `accuracy` CI job sets it); the

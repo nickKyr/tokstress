@@ -1,5 +1,8 @@
 // End-to-end self-overhead: measured TTFT vs the in-process mock's configured TTFT, next to the
-// mock's own send delay, so client and mock overhead can be told apart. Each
+// mock's own send delay, so client and mock overhead can be told apart. The overhead is reported
+// twice: exactly, as the median over the requests (`*_overhead_ms_exact`, what the criterion is
+// judged on), and from the summary's histogram p50 (`*_overhead_ms_p50`, in steps of 0.262 ms at a
+// 500 ms TTFT; kept so results stay comparable with earlier runs). Each
 // iteration runs a real (short) Engine::run(), so this benchmark is intentionally slow; it still
 // reports via the n/threads convention ("threads" here is the engine's worker count) so analyze.py
 // can report it alongside the micro-benchmarks.
@@ -8,6 +11,7 @@
 #include <chrono>
 #include <exception>
 
+#include "exact_overhead.hpp"
 #include "tokstress/engine/engine.hpp"
 #include "tokstress/mock/mock_server.hpp"
 #include "tokstress/report/reporter.hpp"
@@ -20,6 +24,8 @@ void run_overhead(benchmark::State& state, const tokstress::mock::MockConfig& mo
                   tokstress::Duration warmup) {
     double overhead_ms = 0.0;
     double tpot_ms = 0.0;
+    double exact_ttft_ms = 0.0;
+    double exact_tpot_ms = 0.0;
     double mock_ms = 0.0;
     double requests_per_s = 0.0;
     double errors = 0.0;
@@ -36,10 +42,10 @@ void run_overhead(benchmark::State& state, const tokstress::mock::MockConfig& mo
         cfg.warmup = warmup;
         cfg.progress = false;
 
-        tokstress::report::Reporter null_reporter;
+        tokstress::test::RecordingReporter recorder;
         tokstress::stats::RunSummary summary;
         try {
-            summary = tokstress::engine::Engine(cfg).run(null_reporter);
+            summary = tokstress::engine::Engine(cfg).run(recorder);
         } catch (const std::exception& e) {
             // E.g. ephemeral ports used up by the previous runs' sockets in TIME_WAIT.
             state.SkipWithError(e.what());
@@ -47,6 +53,14 @@ void run_overhead(benchmark::State& state, const tokstress::mock::MockConfig& mo
         }
         server.stop();
 
+        const auto exact =
+            tokstress::test::exact_overhead(recorder.records(), mock_cfg.ttft, mock_cfg.itl);
+        if (!exact.ttft || !exact.tpot) {
+            state.SkipWithError("no measured request had a TTFT and a TPOT");
+            break;
+        }
+        exact_ttft_ms += tokstress::to_millis(*exact.ttft);
+        exact_tpot_ms += tokstress::to_millis(*exact.tpot);
         overhead_ms += tokstress::to_millis(summary.ttft.p50 - mock_cfg.ttft);
         tpot_ms += tokstress::to_millis(summary.tpot.p50 - mock_cfg.itl);
         mock_ms += tokstress::to_millis(server.send_delay().p50);
@@ -56,6 +70,8 @@ void run_overhead(benchmark::State& state, const tokstress::mock::MockConfig& mo
     const auto runs = static_cast<double>(state.iterations());
     state.counters["n"] = static_cast<double>(state.range(0));
     state.counters["threads"] = static_cast<double>(state.range(1));
+    state.counters["ttft_overhead_ms_exact"] = exact_ttft_ms / runs;
+    state.counters["tpot_overhead_ms_exact"] = exact_tpot_ms / runs;
     state.counters["ttft_overhead_ms_p50"] = overhead_ms / runs;
     state.counters["tpot_overhead_ms_p50"] = tpot_ms / runs;
     state.counters["mock_send_delay_ms_p50"] = mock_ms / runs;

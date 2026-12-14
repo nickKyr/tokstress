@@ -11,3 +11,6 @@ target_link_libraries(
   tokstress_bench
   PRIVATE tokstress::mock benchmark::benchmark_main
           nlohmann_json::nlohmann_json simdjson::simdjson project_warnings)
+# exact_overhead.hpp, shared with the accuracy tests.
+target_include_directories(tokstress_bench
+                           PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)

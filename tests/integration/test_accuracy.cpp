@@ -8,6 +8,7 @@
 #include <string_view>
 #include <vector>
 
+#include "exact_overhead.hpp"
 #include "test_helpers.hpp"
 #include "tokstress/engine/engine.hpp"
 #include "tokstress/event_loop.hpp"
@@ -16,9 +17,11 @@
 using namespace tokstress;
 using namespace std::chrono_literals;
 
-// Acceptance criterion: measured TTFT/TPOT within 1 ms (p50) of the mock's configured delays. The
-// mock's own send delay is measured separately; a run in which the mock itself was late says
-// nothing about the client and is skipped as invalid.
+// Acceptance criterion: measured TTFT/TPOT within 1 ms of the mock's configured delays, judged on
+// the exact median over the requests (exact_overhead.hpp; the summary's histogram p50 moves in
+// 0.262 ms steps at 500 ms and is printed next to it). The mock's own send delay is measured
+// separately; a run in which the mock itself was late says nothing about the client and is
+// skipped as invalid.
 
 namespace {
 
@@ -42,17 +45,27 @@ void expect_accurate(const mock::MockConfig& mock_cfg, unsigned streams, Duratio
     cfg.warmup = warmup;
     cfg.workers = 8;
 
-    report::Reporter null_reporter;
-    const auto summary = engine::Engine(cfg).run(null_reporter);
+    test::RecordingReporter recorder;
+    const auto summary = engine::Engine(cfg).run(recorder);
     const auto mock_delay = server.send_delay();
+    const auto exact = test::exact_overhead(recorder.records(), mock_cfg.ttft, mock_cfg.itl);
+    ASSERT_TRUE(exact.ttft.has_value());
+    ASSERT_TRUE(exact.tpot.has_value());
 
     std::cout << streams << " streams, " << summary.requests_per_s
               << " req/s: ttft p50=" << to_millis(summary.ttft.p50) << " ms (configured "
               << to_millis(mock_cfg.ttft) << "), tpot p50=" << to_millis(summary.tpot.p50)
               << " ms (configured " << to_millis(mock_cfg.itl)
-              << "), mock send delay p50=" << to_millis(mock_delay.p50) << " ms\n";
+              << "), mock send delay p50=" << to_millis(mock_delay.p50) << " ms\n"
+              << "  overhead exact (median of " << exact.ttft_samples
+              << " requests): ttft=" << to_millis(*exact.ttft)
+              << " ms, tpot=" << to_millis(*exact.tpot)
+              << " ms; histogram p50: ttft=" << to_millis(summary.ttft.p50 - mock_cfg.ttft)
+              << " ms, tpot=" << to_millis(summary.tpot.p50 - mock_cfg.itl) << " ms\n";
 
     // Ends up in the JUnit/XML report, for CI artifacts.
+    testing::Test::RecordProperty("ttft_overhead_ms_exact", std::to_string(to_millis(*exact.ttft)));
+    testing::Test::RecordProperty("tpot_overhead_ms_exact", std::to_string(to_millis(*exact.tpot)));
     testing::Test::RecordProperty("ttft_overhead_ms",
                                   std::to_string(to_millis(summary.ttft.p50 - mock_cfg.ttft)));
     testing::Test::RecordProperty("tpot_overhead_ms",
@@ -73,8 +86,8 @@ void expect_accurate(const mock::MockConfig& mock_cfg, unsigned streams, Duratio
                      << to_millis(mock_delay.p50) << " ms late (p50)";
     }
     EXPECT_LE(summary.requests_per_s, max_requests_per_s);
-    EXPECT_LE(std::chrono::abs(summary.ttft.p50 - mock_cfg.ttft), kTolerance);
-    EXPECT_LE(std::chrono::abs(summary.tpot.p50 - mock_cfg.itl), kTolerance);
+    EXPECT_LE(std::chrono::abs(*exact.ttft), kTolerance);
+    EXPECT_LE(std::chrono::abs(*exact.tpot), kTolerance);
 }
 
 }  // namespace

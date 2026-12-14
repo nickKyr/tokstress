@@ -8,6 +8,13 @@
 - **Micro-benchmarks**: wall-clock time per iteration. Every thread processes the full n, so equal
   times across thread counts mean perfect scaling.
 
+The file starts with what was measured: the tokstress version (from `CMakeLists.txt`), the commit
+(from git, with "+ local changes" if the build inputs differ from it), the machine's CPU, cores,
+memory and OS, the date and the repetitions. Run `analyze.py` on the machine that ran the
+benchmarks, in the checkout they were built from; for a build from another tree, pass `--version`
+and `--commit`. The TTFT overhead comes from a histogram with 3 significant figures, so it moves in
+steps (0.033 ms at 50 ms TTFT, 0.262 ms at 500 ms); the file says so.
+
 ## Convention for new benchmarks
 Google Benchmark with `range(0)` = n, `range(1)` = threads, counters `n` and `threads`,
 and `UseRealTime()`. See `bench_sse_parser.cpp`. Benchmarks that also set the counter
