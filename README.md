@@ -58,12 +58,12 @@ consistency checks on real servers:
 
 | Check | Result |
 |---|---|
-| TTFT added by tokstress, 100 streams | +0.14–0.17 ms p50 (criterion: ≤ 1 ms) |
-| TTFT added by tokstress, 2,000 staggered streams at ~2,850 req/s | +0.17–0.43 ms p50 |
+| TTFT added by tokstress, 100 streams | +0.12 ms, median over the requests (0.117–0.126 ms in 6 runs; criterion: ≤ 1 ms) |
+| TTFT added by tokstress, 2,000 staggered streams at ~2,800 req/s | +0.09 ms, median over the requests (0.091–0.093 ms in 6 runs; criterion: ≤ 1 ms) |
 | How late requests were sent (`schedule_delay`): 3,720 requests to vLLM, up to 128 streams | ≤ 0.33 ms p99 |
 | Little's law (completed req/s × mean latency ≈ requests in flight) | within ~7% in every closed-loop run |
 
-The mock-server numbers come from a Release build on macOS (method and caveats in
+The mock-server numbers come from a Release build of 0.5.0 on an Apple M2 (method and caveats in
 [benchmark/results/overhead.md](https://github.com/nickKyr/tokstress/blob/main/benchmark/results/overhead.md)); the real-server numbers come from
 the example reports below.
 
@@ -214,7 +214,7 @@ Every run also writes `report.html` to `--output-dir`: the results as one self-c
 charts over time and distributions, that works offline and can be attached to a ticket or mailed.
 This is the top of the page for a 60-second run against llama.cpp at concurrency 8:
 
-![The top of a tokstress report: the run's settings, a note that 94.7% of requests missed the TTFT SLO, the headline numbers and the TTFT and end-to-end latency over time](docs/examples/images/html_report.png)
+![The top of a tokstress report: the run's settings, a note that 94.7% of requests missed the TTFT SLO, the headline numbers and the TTFT and end-to-end latency over time](https://raw.githubusercontent.com/nickKyr/tokstress/main/docs/examples/images/html_report.png)
 
 From top to bottom, the page shows:
 
@@ -734,7 +734,7 @@ the limit is between 4 and 8: a sweep measures only the listed levels; sweep tha
 peak throughput: concurrency 4 (320.0 tok/s)
 ```
 
-Against a real server, [llama.cpp on a Mac](https://github.com/nickKyr/tokstress/blob/main/docs/examples/llamacpp-sweep-mac-2026-12-10.md)
+Against a real server, llama.cpp on a Mac
 finds the knee at concurrency 4, the server's 4 slots, with and without SLOs, and narrows it down
 with a second, finer sweep. `tools/plot_sweep.py` charts any sweep from its `sweep.json`.
 
