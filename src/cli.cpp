@@ -259,7 +259,8 @@ void add_settings(CLI::App& app, RunConfig& cfg) {
         "usage: count deltas if the server omits `usage`; usage_strict: "
         "classify that as an error");
     app.add_option("--output-dir", cfg.output_dir,
-                   "directory for summary.json, raw.jsonl and report.csv")
+                   "directory for the results: summary.json, raw.jsonl, report.csv, config.toml "
+                   "and report.html")
         ->type_name("DIR");
     add_switch(app, "--progress,!--no-progress", cfg.progress,
                "live terminal progress line (off anyway when stdout is not a terminal)");
