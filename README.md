@@ -18,18 +18,29 @@ other runtime to install.
 
 ## Why tokstress
 
+- **Built for performance in modern C++.** C++20 with asynchronous networking, simdjson for
+  parsing the token stream, and requests prepared ahead of time off the timed path. One standalone
+  binary with no runtime dependencies besides glibc: copy it next to the server and run it.
+- **Metrics users actually feel.** Time to first token (TTFT: how long until text starts to
+  appear), time per output token (TPOT: how fast it then streams) and every gap between tokens
+  (ITL), as p50/p90/p99/max, plus whether each answer hit its length limit or finished on its
+  own. Total request time alone hides most of this.
+- **Goodput: how many requests were fast enough.** Set your targets (SLOs), e.g.
+  `--slo-ttft 500ms --slo-tpot 50ms`, and tokstress reports the share of requests that met all
+  of them. A server can produce plenty of tokens per second while only 5% of users get an
+  acceptable response.
+- **Finds your server's limit.** `--sweep 1:256:x2` runs one load level after another and stops
+  at the knee: the highest load that still meets your targets, and the range where the real
+  limit lies.
+- **A report you can share.** Every run writes a self-contained `report.html` (latency over
+  time, distributions, errors, client health) that opens offline in any browser.
+- **Server-confirmed caching.** Cached prompt tokens come from the server's own counters (vLLM,
+  llama.cpp), and tokstress warns when a run was mostly served from cache, e.g. a rerun that sent
+  the same prompts.
 - **Open- and closed-loop load, done right.** Closed loop keeps N users busy. The open-loop
   modes (Poisson, constant rate) send on a fixed schedule whatever the server does, and latency
   runs from the *planned* send time, so a server that falls behind shows up as rising latency
   instead of quietly fewer requests (no [coordinated omission](#load-modes)).
-- **Token-level metrics.** TTFT, TPOT and every inter-token gap (ITL) as mean/p50/p90/p99/max,
-  plus finish reasons (hit the length limit vs stopped early): the numbers that decide how a chat
-  feels, not just total request time.
-- **Goodput against your SLOs.** `--slo-ttft 500ms --slo-tpot 50ms` reports the share of
-  requests that met every target. Throughput can look healthy while goodput is 5%.
-- **Server-confirmed caching.** Cached prompt tokens come from the server's own counters (vLLM,
-  llama.cpp), and tokstress warns when a run was mostly served from cache, e.g. a rerun that sent
-  the same prompts.
 - **Errors that say what went wrong.** 17 error kinds instead of "failed": nothing
   listening, a full accept queue, no headers, no first token, a stream cut off, your own
   connection limit. Each one points at a different cause ([details](#how-to-read-the-metrics)).
@@ -39,9 +50,6 @@ other runtime to install.
 - **Verified accuracy.** Tested against a bundled mock server that knows the exact delays it
   sends, and that invalidates any run in which it was late itself, so a slow test machine can't
   be mistaken for a slow client ([numbers below](#how-accurate-is-it)).
-- **Built for performance in modern C++.** C++20 with asynchronous networking, simdjson for
-  parsing the token stream, and requests prepared ahead of time off the timed path. One standalone
-  binary with no runtime dependencies besides glibc: copy it next to the server and run it.
 
 ## How accurate is it?
 
@@ -109,13 +117,16 @@ Try it against the bundled mock server (no GPU, no API key needed):
 ./build/dev/tokstress --url http://localhost:8000/v1 --model demo --concurrency 32 --duration 30s
 ```
 
-Against a real server, set the model and (if required) an API key:
+Against a real server, here a local llama.cpp `llama-server` (its output is under
+[Example output](#example-output)):
 
 ```bash
-export TOKSTRESS_API_KEY=sk-...            # or OPENAI_API_KEY
-./build/dev/tokstress --url http://localhost:8000/v1 --model my-model \
-    --concurrency 64 --duration 60s --slo-ttft 500ms --slo-tpot 50ms
+./build/dev/tokstress --url http://localhost:8080/v1 --model qwen2.5-0.5b-instruct \
+    --concurrency 8 --duration 60s --slo-ttft 500ms --slo-tpot 50ms \
+    --output-dir results/readme-example
 ```
+
+If the server needs an API key, set `TOKSTRESS_API_KEY` (or `OPENAI_API_KEY`) first.
 
 ## Standalone binaries
 
@@ -165,22 +176,27 @@ xattr -d com.apple.quarantine tokstress-macos-arm64
 ## Example output
 
 ```
-tokstress: http://localhost:8000/v1 model=demo seed=6046301298213347842 (random) api_key=(none)
+tokstress: http://localhost:8080/v1 model=qwen2.5-0.5b-instruct seed=8737991653906123 (random) api_key=(none)
+[  60.0s /   60.0s] drain  1.7s / 30.0s started=206    completed=206    errors=0    tokens=16356
 
 === tokstress summary ===
-requests: 416 measured, 416 succeeded, 0 truncated, 0 errors (0.00% error rate)
-throughput: 138.67 req/s, 1386.7 tok/s (attempted: 138.67 req/s)
-tokens/request: input mean=512.0, output mean=10.0 (max_tokens mean=128.0)
-cached prompt tokens: n/a (not reported by the server)
-finish: 0 hit length limit, 416 stopped early
-goodput: n/a (no SLOs set)
+requests: 206 measured, 206 succeeded, 0 truncated, 0 errors (0.00% error rate)
+throughput: 3.43 req/s, 272.6 tok/s (attempted: 3.43 req/s)
+tokens/request: input mean=138.2, output mean=79.4 (max_tokens mean=128.0)
+cached prompt tokens: mean=23.5, 17.0% of input
+finish: 78 hit length limit, 128 stopped early
+goodput: 1.94%
 latency:
-  ttft           mean=   31.46ms  p50=   31.57ms  p90=   31.98ms  p99=   32.13ms  max=   32.24ms  (n=416)
-  tpot           mean=    9.31ms  p50=    9.43ms  p90=    9.64ms  p99=    9.72ms  max=    9.75ms  (n=416)
-  itl            mean=    9.19ms  p50=    9.19ms  p90=    9.63ms  p99=   10.07ms  max=   10.34ms  (n=4464)
-  e2e            mean=  115.25ms  p50=  116.52ms  p90=  118.42ms  p99=  119.34ms  max=  119.54ms  (n=416)
-  schedule_delay mean=    0.02ms  p50=    0.01ms  p90=    0.04ms  p99=    0.08ms  max=    0.11ms  (n=496)
+  ttft            mean= 1257.43ms  p50= 1238.37ms  p90= 1679.82ms  p99= 1822.43ms  max= 1861.22ms  (n=206)
+  tpot            mean=   13.99ms  p50=   14.04ms  p90=   15.79ms  p99=   20.73ms  max=   22.25ms  (n=206)
+  itl             mean=   14.14ms  p50=   11.50ms  p90=   12.48ms  p99=   80.15ms  max=  140.64ms  (n=16022)
+  e2e             mean= 2365.63ms  p50= 2415.92ms  p90= 3248.49ms  p99= 3661.63ms  max= 3678.40ms  (n=206)
+  schedule_delay  mean=    0.02ms  p50=    0.01ms  p90=    0.02ms  p99=    0.40ms  max=    0.42ms  (n=206)
+report: results/readme-example/report.html
 ```
+
+*The Quick start command against llama.cpp b12926 (`llama-server --parallel 4`) serving
+Qwen2.5-0.5B-Instruct Q4_K_M on an Apple M2 with 16 GB.*
 
 Plus, in `--output-dir` (default `results/`):
 
@@ -257,84 +273,89 @@ error, and then no page is written) and 2 for a usage error.
 
 ```
 tokstress --url <url> --model <name> [options]
+tokstress report <results-dir>    build report.html again from a run's or a sweep's --output-dir
+                                  (see "HTML report")
 
 connection:
-  --url URL                 endpoint base, e.g. http://localhost:8000/v1 (required)
-  --model NAME               model name sent in each request (required)
-  --backend KIND              openai_chat (default) | openai_completions
-  --extra-body JSON            JSON object whose fields are added to every request body (see
-                               "Extra request fields"); must not set model, messages, prompt,
-                               stream, stream_options or max_tokens
-  --dump-stream DIR            write each response's raw bytes to DIR/<seq>.http (see
-                               "Diagnosing a server")
-  --config FILE               TOML file of settings, keys named as the flags; flags given on the
-                                 command line win over it (see "Config files")
-  --write-config FILE         write the settings (flags, --config file, defaults) to FILE as a
-                                 config file, and exit without running
+  --url URL                       endpoint base (default http://localhost:8000/v1)
+  --model NAME                    model name sent in each request (required)
+  --backend KIND                  openai_chat (default) | openai_completions
+  --extra-body JSON               JSON object whose fields are added to every request body (see
+                                  "Extra request fields"); must not set model, messages, prompt,
+                                  stream, stream_options or max_tokens
+  --dump-stream DIR               write each response's raw bytes to DIR/<seq>.http (see "Diagnosing
+                                  a server")
+  --config FILE                   TOML file of settings, keys named as the flags; flags given on the
+                                  command line win over it (see "Config files")
+  --write-config FILE             write the settings (flags, --config file, defaults) to FILE as a
+                                  config file, and exit without running
 
 load:
-  --mode MODE                 closed_loop (default) | poisson | constant_rate
-  --concurrency N              closed-loop: requests kept in flight (default 32)
-  --rate R                     poisson/constant-rate: target requests/second
-  --duration DUR                measurement duration, e.g. 30s (default 30s)
-  --warmup DUR                   warm-up duration, excluded from stats (default 0s)
-  --precise-timers               open loop: poll for the last 2 ms before each send (more CPU; default off)
+  --mode MODE                     closed_loop (default) | poisson | constant_rate
+  --concurrency N                 closed-loop: requests kept in flight (default 32)
+  --rate R                        poisson/constant-rate: target requests/second
+  --duration DUR                  measurement duration, e.g. 30s (default 30s)
+  --warmup DUR                    warm-up duration, excluded from stats (default 0s)
+  --precise-timers                open loop: poll for the last 2 ms before each send (more CPU;
+                                  default off)
   --workers N                     worker threads (default: min(hardware_concurrency, 8))
-  --max-connections N              open connections over all workers (0 = unlimited, the default);
-                                   requests beyond it queue, still timed from their planned send.
-                                   Split evenly: use a multiple of --workers
-  --connect-concurrency N          connects running at once over all workers (default max(8, workers);
-                                   at least 1 per worker)
-  --max-idle DUR                   close connections idle for longer instead of reusing them (default
-                                   3s, 0 = no limit)
-  --pin-threads                    pin each worker to a CPU (Linux; warning and no effect elsewhere)
-  --seed N                         PRNG seed (default: random per run, printed at startup); the same
-                                   seed sends the same prompts
+  --max-connections N             open connections over all workers (0 = unlimited, the default);
+                                  requests beyond it queue, still timed from their planned send.
+                                  Split evenly: use a multiple of --workers
+  --connect-concurrency N         connects running at once over all workers (default max(8,
+                                  workers); at least 1 per worker)
+  --max-idle DUR                  close connections idle for longer instead of reusing them (default
+                                  3s, 0 = no limit)
+  --pin-threads                   pin each worker to a CPU (Linux; warning and no effect elsewhere)
+  --seed N                        PRNG seed (default: random per run, printed at startup); the same
+                                  seed sends the same prompts
 
 sweep (see "Sweep mode"):
-  --sweep LEVELS               one run per load level, low to high, stopping at the knee: the level
-                                 is --concurrency in closed loop, --rate in open loop. A list
-                                 (1,4,16) or a range: 1:1024:x2 doubles, 2:10:+2 adds, up to at
-                                 most the end (1:1000:x2 stops at 512)
-  --sweep-min-goodput X          with --slo-*: a level passes if goodput >= X (default 0.9)
-  --sweep-plateau X              without: a level passes if it raises output tok/s by >= X over the
-                                   previous one (default 0.05; 0 = off, every level runs, no knee)
+  --sweep LEVELS                  one run per load level, low to high, stopping at the knee: the
+                                  level is --concurrency in closed loop, --rate in open loop. A list
+                                  (1,4,16) or a range: 1:1024:x2 doubles, 2:10:+2 adds, up to at
+                                  most the end (1:1000:x2 stops at 512)
+  --sweep-min-goodput X           with --slo-*: a level passes if goodput >= X (default 0.9)
+  --sweep-plateau X               without: a level passes if it raises output tok/s by >= X over the
+                                  previous one (default 0.05; 0 = off, every level runs, no knee)
 
 workload:
-  --workload KIND                   synthetic (default) | jsonl
-  --dataset PATH                     JSONL file (ShareGPT-style or {"messages": [...]})
-  --input-dist / --output-dist        fixed (default) | uniform | normal
-  --input-mean / --output-mean          token length mean (default 128 / 128); input is approximate
-  --input-spread / --output-spread        uniform: half-width; normal: stddev
-  --input-min / --input-max                 bounds (also -output-)
-  --prefix-groups N                           shared-prefix groups (0 = disabled)
-  --prefix-tokens N                             shared system-prompt length, approximate (default 512)
+  --workload KIND                 synthetic (default) | jsonl
+  --dataset PATH                  JSONL file (ShareGPT-style or {"messages": [...]})
+  --input-dist / --output-dist    fixed (default) | uniform | normal
+  --input-mean / --output-mean    token length mean (default 128 / 128); input is approximate
+  --input-spread / --output-spread
+                                  uniform: half-width; normal: stddev
+  --input-min / --input-max       bounds (also -output-)
+  --prefix-groups N               shared-prefix groups (0 = disabled)
+  --prefix-tokens N               shared system-prompt length, approximate (default 512)
 
 SLOs and reporting:
-  --slo-ttft / --slo-tpot / --slo-e2e DUR    goodput thresholds, e.g. --slo-ttft 500ms
-  --tokens-from MODE                           usage (default, falls back) | usage_strict
-  --output-dir DIR                              where summary.json/raw.jsonl/report.csv/config.toml/report.html go
-  --no-html                                      do not write report.html (see "HTML report")
-  --no-progress                                  disable the live progress line ([elapsed / warmup+duration],
-                                                 plus "drain t / timeout" only while draining)
+  --slo-ttft / --slo-tpot / --slo-e2e DUR
+                                  goodput thresholds, e.g. --slo-ttft 500ms
+  --tokens-from MODE              usage (default, falls back) | usage_strict
+  --output-dir DIR                where summary.json/raw.jsonl/report.csv/config.toml/report.html go
+  --no-html                       do not write report.html (see "HTML report")
+  --no-progress                   disable the live progress line ([elapsed / warmup+duration], plus
+                                  "drain t / timeout" only while draining)
 
 timeouts and failure handling (for all of these durations, 0 = no limit; a run whose requests never
 finish then never ends if --drain-timeout is 0, too):
-  --abort-after DUR           abort if no token and no success arrived for this long and at least
-                                 3 requests failed since then (default 10s); partial
-                                 results are kept, exit code 1 (see "Exit codes")
-  --no-prewarm                do not open connections up front; also skips the startup check that
-                                 fails the run if no connection can be opened
-  --connect-timeout DUR       DNS lookup at startup; each TCP connect and TLS handshake, with the wait
-                                 for a turn (default 10s)
-  --first-byte-timeout DUR    until the first response byte, i.e. the headers (default 30s)
-  --ttft-timeout DUR          until the first content token; same definition and clock as the TTFT
-                                 metric, so queueing and connecting count (default 30s)
-  --request-timeout DUR       until the response is complete, from sending it (default 600s)
-  --drain-timeout DUR         wait for in-flight requests after the planned end, in every mode; the
-                                 rest is reported as truncated (default 30s)
+  --abort-after DUR               abort if no token and no success arrived for this long and at
+                                  least 3 requests failed since then (default 10s); partial results
+                                  are kept, exit code 1 (see "Exit codes")
+  --no-prewarm                    do not open connections up front; also skips the startup check
+                                  that fails the run if no connection can be opened
+  --connect-timeout DUR           DNS lookup at startup; each TCP connect and TLS handshake, with
+                                  the wait for a turn (default 10s)
+  --first-byte-timeout DUR        until the first response byte, i.e. the headers (default 30s)
+  --ttft-timeout DUR              until the first content token; same definition and clock as the
+                                  TTFT metric, so queueing and connecting count (default 30s)
+  --request-timeout DUR           until the response is complete, from sending it (default 600s)
+  --drain-timeout DUR             wait for in-flight requests after the planned end, in every mode;
+                                  the rest is reported as truncated (default 30s)
 
-  -h, --help      --version
+  -h, --help                      --version
 ```
 
 At startup tokstress warns if the longest output of the workload, at a conservative 10 tokens/s, would
@@ -395,7 +416,8 @@ sweep-min-goodput = 0.9
 sweep-plateau = 0.05
 
 # Workload
-workload = "synthetic"             # or "jsonl", with dataset = "path.jsonl"
+workload = "synthetic"             # or "jsonl"
+dataset = ""                       # the JSONL file, for workload = "jsonl"
 input-dist = "fixed"               # "fixed", "uniform" or "normal"
 input-mean = 128
 input-spread = 0
@@ -416,6 +438,7 @@ slo-tpot = "50ms"
 tokens-from = "usage"              # or "usage_strict"
 output-dir = "results"
 progress = true
+html = true                        # false = no report.html, like --no-html
 
 # Timeouts and failure handling (0 = no limit)
 abort-after = "10s"
@@ -455,7 +478,7 @@ tokstress --config tokstress.toml       # the same run
 | code | meaning |
 |---|---|
 | 0 | the run finished (some requests may have failed: see the summary), or `--help`, `--version`, `--write-config`. A sweep that found the knee, stopped past it (even if the server then failed or stopped responding), or passed every level |
-| 1 | the run failed: aborted by `--abort-after`, no connection could be opened at startup, the host could not be resolved, every request failed, or an output file other than `report.html` could not be written (that one only warns). A sweep fails if a level could not start, or if no level passed (the first one already missed the SLO, failed, was aborted or saturated the client) |
+| 1 | the run failed: aborted by `--abort-after`, no connection could be opened at startup, the host could not be resolved, every request failed, or an output file other than `report.html` could not be written (that one only warns), including the file `--write-config` writes. A sweep fails if a level could not start, or if no level passed (the first one already missed the SLO, failed, was aborted or saturated the client) |
 | 2 | nothing ran: a bad flag or value, a bad config file, or an invalid configuration (e.g. no `--model`) |
 
 ## How to read the metrics
@@ -618,13 +641,14 @@ tokstress --url http://localhost:8080/v1 --model any \
     --extra-body '{"chat_template_kwargs":{"enable_thinking":false}}'
 ```
 
-The value must be a JSON object; it is checked at startup, and an invalid one stops the run with exit
-code 1. Its top-level fields are added to the body tokstress builds. The fields tokstress sets itself
-(`model`, `messages` or `prompt`, `stream`, `stream_options`, `max_tokens`) are rejected rather than
-overridden, because changing them would break streaming, the workload's lengths or token counting: use
-`--model`, the workload options and `--tokens-from` instead. The startup line prints the fields that are
-sent, and `summary.json` repeats them as `extra_body` (`null` without). In a config file,
-`extra-body` is the same JSON object as a string:
+The value must be a JSON object; it is checked at startup, before anything is sent, and an invalid
+one (not JSON, not an object, or setting a field tokstress sets itself) stops tokstress with exit
+code 2, like any other invalid setting. Its top-level fields are added to the body tokstress builds.
+The fields tokstress sets itself (`model`, `messages` or `prompt`, `stream`, `stream_options`,
+`max_tokens`) are rejected rather than overridden, because changing them would break streaming, the
+workload's lengths or token counting: use `--model`, the workload options and `--tokens-from`
+instead. The startup line prints the fields that are sent, and `summary.json` repeats them as
+`extra_body` (`null` without). In a config file, `extra-body` is the same JSON object as a string:
 
 ```toml
 extra-body = '{"chat_template_kwargs": {"enable_thinking": false}}'
@@ -746,7 +770,11 @@ python benchmark/analyze.py benchmark/results/raw.json --out benchmark/results
 
 This writes `overhead.md`: end-to-end TTFT/TPOT overhead next to the mock's own send delay, req/s and
 errors, plus micro-benchmark times.
-Four benchmark families, all following the n/threads convention below:
+Every benchmark takes two arguments: `range(0)` is the size *n* (items per thread, or concurrent
+streams for the end-to-end ones) and `range(1)` the number of threads (worker threads for the
+end-to-end ones). Both are reported as the counters `n` and `threads`, and times are wall-clock
+(`UseRealTime()`). Every thread processes the full *n* on its own, so equal times across thread counts
+mean perfect scaling. Five benchmark families:
 
 - `BM_SseParser` - SSE parser throughput, one independent parser per thread (shared-nothing).
 - `BM_ChunkDecodeSimdjson` / `BM_ChunkDecodeNlohmann` - simdjson On Demand vs. an nlohmann
@@ -757,6 +785,9 @@ Four benchmark families, all following the n/threads convention below:
   (if that exceeds 0.2 ms p50, the run says nothing about the client). Slow (runs a real `Engine::run()`
   per data point); see [benchmark/results/overhead.md](https://github.com/nickKyr/tokstress/blob/main/benchmark/results/overhead.md) for the
   latest numbers.
+- `BM_ReportDataOneMinute` / `BM_ReportDataOneHour` - building the HTML report (its data and the
+  whole page) after a run: 60,000 requests over a minute, and 1 million over an hour (target: under
+  2 s). Single-threaded; the counters `json_kb` and `page_kb` give the data's and the page's size.
 
 CI runs the same steps (see [CI pipeline](#ci-pipeline)) and keeps the results as job artifacts. The
 `accuracy` job checks the accuracy criterion in a Release build.
@@ -788,19 +819,19 @@ docker run --rm tokstress --help
 ## Project layout
 
 ```
-include/tokstress/      public headers (the library's interfaces)
-src/                       library sources + CLI (main.cpp)
-src/report/html/           the HTML report's page, CSS and JavaScript, embedded at build time
-tools/mock_server/         OpenAI-compatible SSE mock (library + standalone CLI), used by tests
-tools/*.py                 plotting scripts, and check_report_pages.py (the browser check)
-tests/unit/                 GoogleTest unit tests (no network)
-tests/integration/            GoogleTest integration tests, against the embedded mock server
-tests/fixtures/               golden files and small results directories the tests read
-benchmark/                      Google Benchmark micro-benchmarks + end-to-end self-overhead
-docs/                             guides, example results, PlantUML diagrams
-packaging/                          Python wheels: macOS build script, vcpkg triplet, publishing
-scripts/                            bootstrap and helper scripts
-.github/                            GitHub Actions workflows
+include/tokstress/  public headers (the library's interfaces)
+src/                library sources + CLI (main.cpp)
+src/report/html/    the HTML report's page, CSS and JavaScript, embedded at build time
+tools/mock_server/  OpenAI-compatible SSE mock (library + standalone CLI), used by tests
+tools/*.py          plotting scripts, and check_report_pages.py (the browser check)
+tests/unit/         GoogleTest unit tests (no network)
+tests/integration/  GoogleTest integration tests, against the embedded mock server
+tests/fixtures/     golden files and small results directories the tests read
+benchmark/          Google Benchmark micro-benchmarks + end-to-end self-overhead
+docs/               guides, example results, PlantUML diagrams
+packaging/          Python wheels: macOS build script, vcpkg triplet, publishing
+scripts/            bootstrap and helper scripts
+.github/            GitHub Actions workflows
 ```
 
 ## CI pipeline
