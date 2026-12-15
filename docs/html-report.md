@@ -1,7 +1,7 @@
 # Spec: HTML report (`report.html`)
 
-Status: proposed, for implementation in 0.5.0.
-Process: **design first** (section 12). Nothing is implemented before the design is approved.
+Status: **implemented in 0.5.0** (design approved 2026-12-13). The as-built summary is
+[section 10 of design.md](design.md#10-html-report-reporthtml); this spec keeps the reasoning.
 
 ---
 

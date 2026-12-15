@@ -36,3 +36,4 @@ CMakeUserPresets.json
 *.gcno
 coverage*.xml
 coverage*.html
+dist/

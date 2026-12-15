@@ -15,6 +15,7 @@ public
 *.md
 !README.md
 build
+dist
 out
 vcpkg_installed
 CMakeUserPresets.json

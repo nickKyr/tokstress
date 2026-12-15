@@ -1,7 +1,7 @@
 # Design: tokstress
 
-> Written by Claude from problem_statement.md and reviewed by a human
-> before implementation starts. Keep it current when the architecture changes.
+> Written by Claude from the project's problem statement and reviewed by a human.
+> Keep it current when the architecture changes.
 
 ## 1. Overview
 

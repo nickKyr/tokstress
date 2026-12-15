@@ -20,7 +20,8 @@ other runtime to install.
 
 - **Built for performance in modern C++.** C++20 with asynchronous networking, simdjson for
   parsing the token stream, and requests prepared ahead of time off the timed path. One standalone
-  binary with no runtime dependencies besides glibc: copy it next to the server and run it.
+  binary with no runtime dependencies besides the C library (glibc 2.28+ on Linux): copy it next
+  to the server and run it.
 - **Metrics users actually feel.** Time to first token (TTFT: how long until text starts to
   appear), time per output token (TPOT: how fast it then streams) and every gap between tokens
   (ITL), as p50/p90/p99/max, plus whether each answer hit its length limit or finished on its
@@ -879,11 +880,8 @@ tokstress was developed with the assistance of [Claude Code](https://claude.com/
 - **Bugs:** [open an issue](https://github.com/nickKyr/tokstress/issues/new/choose) with the bug report form.
 - **Questions:** ask in [GitHub Discussions](https://github.com/nickKyr/tokstress/discussions).
 - **Security issues:** report them privately, never in a public issue; see [SECURITY.md](https://github.com/nickKyr/tokstress/blob/main/SECURITY.md).
-
-Git hooks run formatting and linting on commit, and a build and the fast tests on push (CI also runs
-the slow ones).
-Run them manually with `pre-commit run --all-files` (commit hooks) and
-`pre-commit run --all-files --hook-stage pre-push` (push hooks).
+- **Code:** see [CONTRIBUTING.md](https://github.com/nickKyr/tokstress/blob/main/CONTRIBUTING.md)
+  for building, tests, the git hooks and pull requests.
 
 Raising the open-file limit (`ulimit -n 10240`) is recommended before running at high
 concurrency (1,000+ streams), on both the client and (if colocated) the server side.
