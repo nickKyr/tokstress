@@ -346,6 +346,8 @@ stats::RunSummary summary_from_json(const nlohmann::json& doc) {
 }
 
 RecordVisitor visit_raw_jsonl(const std::filesystem::path& path) {
+    // Throws on purpose: report_command() catches it and prints the error.
+    // NOLINTNEXTLINE(bugprone-exception-escape)
     return [path](const std::function<void(const ReportRecord&)>& fn) {
         std::ifstream file(path);
         if (!file) {

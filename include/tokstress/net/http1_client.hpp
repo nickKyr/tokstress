@@ -40,6 +40,8 @@ private:
     asio::ssl::context* ssl_ctx_;
     std::shared_ptr<AddressBook> addresses_;
     std::unique_ptr<IStream> stream_;
+    // A non-negative constant, 64 KiB.
+    // NOLINTNEXTLINE(bugprone-signed-bitwise)
     std::array<char, 1 << 16> read_array_{};
 };
 

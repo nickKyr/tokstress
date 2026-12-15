@@ -281,9 +281,13 @@ std::string format_duration(Duration d) {
 }
 
 std::string read_api_key_from_env() {
+    // Read once at startup, before any thread exists.
+    // NOLINTNEXTLINE(concurrency-mt-unsafe)
     if (const char* v = std::getenv("TOKSTRESS_API_KEY"); v != nullptr && *v != '\0') {
         return v;
     }
+    // Read once at startup, before any thread exists.
+    // NOLINTNEXTLINE(concurrency-mt-unsafe)
     if (const char* v = std::getenv("OPENAI_API_KEY"); v != nullptr && *v != '\0') {
         return v;
     }

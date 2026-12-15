@@ -65,6 +65,8 @@ using namespace asio::experimental::awaitable_operators;
     }
     std::size_t value = 0;
     const auto* const end = s.data() + s.size();
+    // From_chars is given the end pointer, so no terminator is needed.
+    // NOLINTNEXTLINE(bugprone-suspicious-stringview-data-usage)
     const auto res = std::from_chars(s.data(), end, value, 16);
     // Not hex, or too large for size_t (from_chars reports it instead of wrapping around).
     if (res.ec != std::errc{} || res.ptr != end) {
@@ -181,6 +183,8 @@ asio::awaitable<std::optional<ErrorKind>> Http1Client::connect(Duration timeout)
     // token - unacceptable against the sub-millisecond TTFT/TPOT accuracy target.
     {
         asio::error_code nodelay_ec;
+        // Cannot fail on a connected TCP socket unless it is broken, and the request then fails.
+        // NOLINTNEXTLINE(bugprone-unused-return-value)
         socket.set_option(asio::ip::tcp::no_delay(true), nodelay_ec);
     }
 
@@ -389,6 +393,8 @@ asio::awaitable<HttpOutcome> Http1Client::send(const HttpRequest& request, const
     }
 
     const auto compact = [&] {
+        // An unsigned constant, 32 KiB.
+        // NOLINTNEXTLINE(bugprone-signed-bitwise)
         if (pos > buf.size() / 2 && pos > (1U << 15)) {
             buf.erase(0, pos);
             pos = 0;

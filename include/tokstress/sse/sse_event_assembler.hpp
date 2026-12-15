@@ -17,6 +17,8 @@ namespace tokstress::sse {
 class SseEventAssembler {
 public:
     template <class OnEvent>
+    // Called once per event, so it cannot be forwarded (moved from).
+    // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward)
     void feed(std::string_view bytes, OnEvent&& on_event) {
         parser_.feed(
             bytes,

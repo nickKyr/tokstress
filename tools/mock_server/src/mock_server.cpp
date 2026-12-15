@@ -123,7 +123,11 @@ void MockServer::drop_connections() {
     asio::post(io_context_, [this] {
         for (auto* socket : open_sockets_) {
             asio::error_code ec;
+            // Dropping the connection on purpose: nothing to do if it fails.
+            // NOLINTNEXTLINE(bugprone-unused-return-value)
             socket->set_option(asio::socket_base::linger(true, 0), ec);  // reset, not FIN
+            // Dropping the connection on purpose: nothing to do if it fails.
+            // NOLINTNEXTLINE(bugprone-unused-return-value)
             socket->close(ec);
         }
     });
@@ -270,6 +274,8 @@ asio::awaitable<void> MockServer::accept_loop() {
                 continue;
             }
             asio::error_code nodelay_ec;
+            // A failure only leaves Nagle on, and the tests check the mock's timing.
+            // NOLINTNEXTLINE(bugprone-unused-return-value)
             socket.set_option(asio::ip::tcp::no_delay(true), nodelay_ec);
             asio::co_spawn(io_context_, serve_connection(std::move(socket)), asio::detached);
         } catch (const std::exception& e) {
@@ -308,6 +314,8 @@ asio::awaitable<void> MockServer::serve_connection_impl(asio::ip::tcp::socket& s
     for (;;) {
         std::string buf;
         std::size_t pos = 0;
+        // A non-negative constant, 64 KiB.
+        // NOLINTNEXTLINE(bugprone-signed-bitwise)
         std::array<char, 1 << 16> read_arr{};
 
         const auto fill = [&]() -> asio::awaitable<bool> {

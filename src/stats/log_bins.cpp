@@ -27,6 +27,8 @@ constexpr std::array<double, 32> kPow2Over32{
     1.3252366431597413,
     1.3542555469368927,
     1.383909881963832,
+    // An entry of the 2^(k/32) table, written like its neighbours.
+    // NOLINTNEXTLINE(modernize-use-std-numbers)
     1.4142135623730951,
     1.4451808069770467,
     1.4768261459394993,
@@ -80,6 +82,8 @@ double log_bin_edge(std::int32_t index, int per_octave) noexcept {
         per_octave = LogBinner::kFinePerOctave;
     }
     const std::int32_t octave = floor_div(index, per_octave);
+    // Both factors are below 32, so the product cannot overflow.
+    // NOLINTNEXTLINE(bugprone-misplaced-widening-cast)
     const auto j = static_cast<std::size_t>(floor_mod(index, per_octave) * (32 / per_octave));
     return std::ldexp(kPow2Over32[j], octave);
 }
@@ -96,6 +100,8 @@ std::vector<HistogramBin> LogBinner::bins(std::size_t max_bins) const {
         const std::int32_t group = kFinePerOctave / per_octave;
         first = floor_div(fine_.begin()->first, group);
         last = floor_div(fine_.rbegin()->first, group);
+        // Last >= first, so the count is positive and small.
+        // NOLINTNEXTLINE(bugprone-misplaced-widening-cast,modernize-use-integer-sign-comparison)
         if (static_cast<std::size_t>(last - first + 1) <= max_bins || per_octave == 1) {
             break;
         }

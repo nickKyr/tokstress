@@ -49,6 +49,8 @@ public:
     /// Records a value, clamping out-of-range values into the trackable range instead of
     /// dropping the sample (an outlier should still move the max/high percentiles).
     void record(std::int64_t value_ns) noexcept {
+        // The clamp reads more plainly next to the capped record below.
+        // NOLINTNEXTLINE(readability-use-std-min-max)
         if (value_ns < 1) {
             value_ns = 1;
         }
@@ -68,6 +70,8 @@ public:
     /// Calls `fn(value_ns, count)` for every distinct recorded value, lowest first. After a run
     /// only.
     template <class Fn>
+    // Called once per value, so it cannot be forwarded (moved from).
+    // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward)
     void for_each_recorded(Fn&& fn) const {
         struct hdr_iter iter{};
         hdr_iter_recorded_init(&iter, handle_);

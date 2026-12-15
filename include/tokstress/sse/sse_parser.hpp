@@ -23,6 +23,8 @@ namespace tokstress::sse {
 class SseParser {
 public:
     template <class OnField, class OnDispatch>
+    // Called once per line, so neither can be forwarded (moved from).
+    // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward)
     void feed(std::string_view bytes, OnField&& on_field, OnDispatch&& on_dispatch) {
         std::size_t pos = 0;
         if (pending_cr_) {

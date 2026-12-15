@@ -116,13 +116,12 @@ jobs:
           ctest --test-dir build/${{ matrix.dir }} -LE "slow|timing|accuracy" \
             --output-on-failure -j "$(nproc)"
 
-  # clang-tidy over the library, the CLI and the mock server, with the checks in .clang-tidy. Report
-  # only for now: the findings are in the job summary and the `clang-tidy` artifact, and the job
-  # never fails the workflow.
+  # clang-tidy over the library, the CLI and the mock server, with the checks in .clang-tidy. A gate:
+  # any finding fails the job, shown on its line in the pull request and listed in the job summary
+  # and the `clang-tidy` artifact. A deliberate exception gets a NOLINT(check) with the reason.
   clang-tidy:
-    name: clang-tidy (report only)
+    name: clang-tidy
     runs-on: ubuntu-24.04
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v7
       - run: sudo apt-get install -y -qq ninja-build clang-tidy-18 > /dev/null
@@ -136,20 +135,34 @@ jobs:
         run: cmake --build --preset release --target generated/tokstress/html_assets.hpp
       - name: Run clang-tidy
         run: |
+          status=0
           run-clang-tidy-18 -p build/release -quiet -j "$(nproc)" \
-            'src/.*\.cpp$' 'tools/mock_server/src/.*\.cpp$' > clang-tidy.log 2>&1 || true
+            'src/.*\.cpp$' 'tools/mock_server/src/.*\.cpp$' > clang-tidy.log 2>&1 || status=$?
           # A header's warnings repeat in every file that includes it: count each once. The
           # dependencies' headers (vcpkg_installed/) are not ours: their findings are left out.
           grep -E '^/.*: (warning|error): ' clang-tidy.log | grep -v '/vcpkg_installed/' |
             sort -u > findings.txt || true
           {
-            echo "### clang-tidy: $(wc -l < findings.txt) findings (report only)"
+            echo "### clang-tidy: $(wc -l < findings.txt) findings"
             echo
             echo '| count | check |'
             echo '|---:|---|'
             sed -nE 's/.*\[([^],]+)[^]]*\]$/\1/p' findings.txt | sort | uniq -c | sort -rn |
               awk '{print "| " $1 " | `" $2 "` |"}'
           } >> "$GITHUB_STEP_SUMMARY"
+          # Each finding as an error annotation on its line, then fail. A clang-tidy that failed
+          # without reporting anything (no compile database, a crash) fails too, rather than pass.
+          if [ -s findings.txt ]; then
+            sed -E "s|^$GITHUB_WORKSPACE/||" findings.txt |
+              sed -nE 's/^([^:]+):([0-9]+):([0-9]+): (warning|error): (.*)$/::error file=\1,line=\2,col=\3::\5/p'
+            echo "clang-tidy: $(wc -l < findings.txt) findings; fix them, or NOLINT(check) with the reason"
+            exit 1
+          fi
+          if [ "$status" -ne 0 ]; then
+            echo "run-clang-tidy failed (exit $status) without findings; see clang-tidy.log"
+            tail -n 30 clang-tidy.log
+            exit 1
+          fi
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:

@@ -35,8 +35,11 @@ namespace {
     if (config.workload == WorkloadKind::JsonlReplay) {
         return std::make_unique<workload::JsonlReplayWorkload>(jsonl_rows);
     }
+    // The seed is set by resolve_seed() before a run starts.
+    // NOLINTBEGIN(bugprone-unchecked-optional-access)
     return std::make_unique<workload::SyntheticWorkload>(
         config.input_len, config.output_len, workload::mix_seed(*config.seed, worker_id));
+    // NOLINTEND(bugprone-unchecked-optional-access)
 }
 
 [[nodiscard]] std::unique_ptr<workload::WorkloadSource> make_workload(
@@ -47,8 +50,11 @@ namespace {
     if (config.prefix_groups == 0) {
         return base;
     }
+    // The seed is set by resolve_seed() before a run starts.
+    // NOLINTBEGIN(bugprone-unchecked-optional-access)
     return std::make_unique<workload::SharedPrefixWorkload>(std::move(base), config.prefix_groups,
                                                             config.prefix_tokens, *config.seed);
+    // NOLINTEND(bugprone-unchecked-optional-access)
 }
 
 [[nodiscard]] std::unique_ptr<arrival::ArrivalProcess> make_arrival(const RunConfig& config,
@@ -58,8 +64,11 @@ namespace {
         case LoadMode::ClosedLoop:
             return std::make_unique<arrival::ClosedLoopArrival>();
         case LoadMode::Poisson:
+            // The seed is set by resolve_seed() before a run starts.
+            // NOLINTBEGIN(bugprone-unchecked-optional-access)
             return std::make_unique<arrival::PoissonArrival>(config.rate_per_s / workers,
                                                              *config.seed + 1000 + worker_id);
+            // NOLINTEND(bugprone-unchecked-optional-access)
         case LoadMode::ConstantRate:
             return std::make_unique<arrival::ConstantRateArrival>(config.rate_per_s, worker_id,
                                                                   workers);
@@ -346,6 +355,8 @@ stats::RunSummary Engine::run(report::Reporter& reporter) {
     summary.tokstress_version = TOKSTRESS_VERSION;
     summary.platform = report::kPlatformName;
     summary.precise_timers = config_.precise_timers;
+    // The seed is set by resolve_seed() before a run starts.
+    // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
     summary.seed = *config_.seed;
     summary.seed_random = config_.seed_random;
     summary.shared_prefix = config_.prefix_groups > 0;

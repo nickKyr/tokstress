@@ -20,6 +20,8 @@ namespace tokstress::report {
             out += c;
         }
     }
+    // Written like the "\"\"" escape above it; the difference is negligible.
+    // NOLINTNEXTLINE(performance-faster-string-find,performance-prefer-single-char-overloads)
     out += "\"";
     return out;
 }

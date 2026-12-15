@@ -37,7 +37,9 @@ the bundled mock server: see [Build from source](README.md#build-from-source).
   path needs a Google Benchmark in `benchmark/` and before/after numbers in the pull request; see
   [benchmark/README.md](benchmark/README.md).
 - **Style.** C++20, RAII, no raw `new`/`delete`. Formatting is `.clang-format` (4 spaces, 100
-  columns) and linting `.clang-tidy`; warnings are errors.
+  columns) and linting `.clang-tidy`; warnings are errors. CI fails on any clang-tidy finding: fix
+  it, or, if the code is right as written, add `// NOLINTNEXTLINE(check)` with the reason on the
+  line above.
 - **Docs.** If the command line, a config key or an output file changes, update the README, and
   add a line under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md).
 - **Tooling files.** CI workflows, `.pre-commit-config.yaml`, `CMakePresets.json`, the Dockerfile,

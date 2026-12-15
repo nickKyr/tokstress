@@ -15,6 +15,8 @@ inline constexpr Platform kPlatform = Platform::Linux;
 
 /// Where tokstress runs, for summary.json and the HTML report: "<system> <architecture>".
 inline constexpr std::string_view kPlatformName =
+// Matches the #elif defined(...) branches below.
+// NOLINTNEXTLINE(readability-use-concise-preprocessor-directives)
 #if defined(__APPLE__)
     "macOS"
 #elif defined(__linux__)

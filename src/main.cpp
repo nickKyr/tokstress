@@ -210,6 +210,8 @@ int run(int argc, char** argv) {
     }
 
     resolve_seed(cfg);
+    // Resolve_seed() on the line above sets it.
+    // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
     std::cerr << "tokstress: " << cfg.url << " model=" << cfg.model << " seed=" << *cfg.seed
               << (cfg.seed_random ? " (random)" : "") << " api_key=" << redact_api_key(cfg.api_key)
               << '\n';

@@ -57,6 +57,8 @@ public:
 
     void close() override {
         asio::error_code ec;
+        // The connection is discarded either way: a failed close leaves nothing to do.
+        // NOLINTNEXTLINE(bugprone-unused-return-value)
         socket_.close(ec);
     }
 
@@ -94,6 +96,8 @@ public:
         }
         // A valid chain alone is not enough: any CA-signed certificate, for any site, has one.
         asio::error_code verify_ec;
+        // The same error is in verify_ec, checked just below.
+        // NOLINTNEXTLINE(bugprone-unused-return-value)
         stream_.set_verify_callback(asio::ssl::host_name_verification(sni_host), verify_ec);
         if (verify_ec) {
             co_return verify_ec;
@@ -117,6 +121,8 @@ public:
 
     void close() override {
         asio::error_code ec;
+        // The connection is discarded either way: a failed close leaves nothing to do.
+        // NOLINTNEXTLINE(bugprone-unused-return-value)
         stream_.lowest_layer().close(ec);
     }
 

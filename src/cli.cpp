@@ -81,6 +81,8 @@ CLI::Option* add_choice(CLI::App& app, const std::string& flag, Enum& field,
     return app
         .add_option_function<std::string>(
             flag,
+            // Throws on purpose: CLI11 catches it and reports a usage error.
+            // NOLINTNEXTLINE(bugprone-exception-escape)
             [&field, choices, flag, names](const std::string& text) {
                 for (const auto& [name, value] : choices) {
                     if (name == text) {
@@ -109,6 +111,8 @@ CLI::Option* add_duration(CLI::App& app, const std::string& flag, Duration& fiel
     return app
         .add_option_function<std::string>(
             flag,
+            // Throws on purpose: CLI11 catches it and reports a usage error.
+            // NOLINTNEXTLINE(bugprone-exception-escape)
             [&field, flag](const std::string& text) { field = duration_or_throw(flag, text); },
             description)
         ->type_name("DUR")
@@ -121,6 +125,8 @@ CLI::Option* add_optional_duration(CLI::App& app, const std::string& flag,
     return app
         .add_option_function<std::string>(
             flag,
+            // Throws on purpose: CLI11 catches it and reports a usage error.
+            // NOLINTNEXTLINE(bugprone-exception-escape)
             [&field, flag](const std::string& text) {
                 if (text.empty()) {
                     field.reset();
