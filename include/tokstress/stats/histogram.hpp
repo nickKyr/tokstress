@@ -69,7 +69,7 @@ public:
     /// only.
     template <class Fn>
     void for_each_recorded(Fn&& fn) const {
-        struct hdr_iter iter;
+        struct hdr_iter iter{};
         hdr_iter_recorded_init(&iter, handle_);
         while (hdr_iter_next(&iter)) {
             fn(iter.value, iter.count);

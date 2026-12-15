@@ -13,6 +13,7 @@
 #include <nlohmann/json.hpp>
 #include <random>
 #include <stdexcept>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -98,21 +99,22 @@ using LevelsOrError = std::variant<std::vector<double>, std::string>;
 
 /// "start:end:xF" or "start:end:+S".
 [[nodiscard]] LevelsOrError parse_level_range(std::string_view spec, bool whole) {
-    const std::string usage = "a range is start:end:xFACTOR or start:end:+STEP, e.g. 1:1024:x2";
+    const std::string_view usage =
+        "a range is start:end:xFACTOR or start:end:+STEP, e.g. 1:1024:x2";
     const auto parts = split(spec, ':');
     if (parts.size() != 3) {
-        return usage;
+        return std::string(usage);
     }
     const auto start = parse_number(parts[0]);
     const auto end = parse_number(parts[1]);
     const std::string step_text = trim(parts[2]);
     if (!start || !end || step_text.size() < 2 || (step_text[0] != 'x' && step_text[0] != '+')) {
-        return usage;
+        return std::string(usage);
     }
     const bool multiply = step_text[0] == 'x';
     const auto step = parse_number(std::string_view(step_text).substr(1));
     if (!step) {
-        return usage;
+        return std::string(usage);
     }
     if (*start <= 0.0) {
         return "the range must start above 0";
@@ -334,7 +336,7 @@ std::vector<std::string> validate(const RunConfig& cfg) {
 
     if (cfg.url.empty()) {
         problems.emplace_back("--url must not be empty");
-    } else if (cfg.url.rfind("http://", 0) != 0 && cfg.url.rfind("https://", 0) != 0) {
+    } else if (!cfg.url.starts_with("http://") && !cfg.url.starts_with("https://")) {
         problems.emplace_back("--url must start with http:// or https://");
     }
     if (cfg.model.empty()) {
@@ -365,8 +367,8 @@ std::vector<std::string> validate(const RunConfig& cfg) {
             problems.emplace_back("--dataset file does not exist: " + cfg.dataset_path);
         }
     }
-    const std::pair<const char*, const LengthDistribution*> dists[] = {{"input", &cfg.input_len},
-                                                                       {"output", &cfg.output_len}};
+    const std::array<std::pair<const char*, const LengthDistribution*>, 2> dists{
+        {{"input", &cfg.input_len}, {"output", &cfg.output_len}}};
     for (const auto& [name, dist] : dists) {
         if (dist->min_tokens == 0) {
             problems.emplace_back("--" + std::string(name) + "-min must be >= 1");
@@ -401,6 +403,8 @@ std::vector<std::string> validate(const RunConfig& cfg) {
             problems.push_back("--sweep: " + *error);
         }
     }
+    // Negated on purpose, so that NaN fails too: De Morgan's form would let it through.
+    // NOLINTNEXTLINE(readability-simplify-boolean-expr)
     if (!(cfg.sweep.min_goodput > 0.0 && cfg.sweep.min_goodput <= 1.0)) {
         problems.emplace_back("--sweep-min-goodput must be > 0 and <= 1");
     }

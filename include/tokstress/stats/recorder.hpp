@@ -21,10 +21,8 @@ struct alignas(64) LiveCounters {
     std::atomic<std::uint64_t> completed{0};
     std::atomic<std::uint64_t> errors{0};
     std::atomic<std::uint64_t> output_tokens{0};
-    char padding[64 - 4 * sizeof(std::atomic<std::uint64_t>) > 0
-                     ? 64 - 4 * sizeof(std::atomic<std::uint64_t>)
-                     : 1] = {};
 };
+static_assert(sizeof(LiveCounters) % 64 == 0, "alignas(64) pads LiveCounters to whole cache lines");
 
 /// Owned by exactly one worker thread. Every member is written only by that thread during the
 /// run; `Aggregator` reads it only after the worker has stopped, so there is no cross-thread

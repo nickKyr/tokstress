@@ -10,6 +10,7 @@
 #include <optional>
 #include <random>
 #include <sstream>
+#include <utility>
 
 namespace tokstress::mock {
 
@@ -86,7 +87,7 @@ asio::awaitable<void> delay(asio::any_io_executor executor, Duration d) {
 
 }  // namespace
 
-MockServer::MockServer(MockConfig default_config) : default_config_(default_config) {}
+MockServer::MockServer(MockConfig default_config) : default_config_(std::move(default_config)) {}
 
 MockServer::~MockServer() {
     stop();

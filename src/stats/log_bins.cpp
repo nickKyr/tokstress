@@ -69,7 +69,7 @@ std::int32_t log_bin_index(double ms, int per_octave) noexcept {
     }
     int exponent = 0;
     const double mantissa = 2.0 * std::frexp(ms, &exponent);  // in [1, 2): ms = mantissa * 2^(e-1)
-    const auto above = std::upper_bound(kPow2Over32.begin(), kPow2Over32.end(), mantissa);
+    const auto* const above = std::upper_bound(kPow2Over32.begin(), kPow2Over32.end(), mantissa);
     const auto j = static_cast<std::int32_t>(above - kPow2Over32.begin()) - 1;
     const std::int32_t fine = (exponent - 1) * 32 + j;
     return floor_div(fine, 32 / per_octave);

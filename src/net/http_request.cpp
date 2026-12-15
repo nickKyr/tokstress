@@ -7,10 +7,10 @@ namespace tokstress::net {
 Endpoint parse_endpoint(const std::string& url) {
     Endpoint ep;
     std::string rest;
-    if (url.rfind("https://", 0) == 0) {
+    if (url.starts_with("https://")) {
         ep.use_tls = true;
         rest = url.substr(8);
-    } else if (url.rfind("http://", 0) == 0) {
+    } else if (url.starts_with("http://")) {
         ep.use_tls = false;
         rest = url.substr(7);
     } else {

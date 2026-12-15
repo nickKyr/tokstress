@@ -210,9 +210,13 @@ struct Page {
     engine::SweepResult result;
     result.levels = sweep.at("levels").get<std::vector<double>>();
     const auto& basis = sweep.at("knee_basis");
-    result.basis = basis.is_null()                     ? engine::KneeBasis::None
-                   : basis.get<std::string>() == "slo" ? engine::KneeBasis::Slo
-                                                       : engine::KneeBasis::Throughput;
+    result.basis = [&basis] {
+        if (basis.is_null()) {
+            return engine::KneeBasis::None;
+        }
+        return basis.get<std::string>() == "slo" ? engine::KneeBasis::Slo
+                                                 : engine::KneeBasis::Throughput;
+    }();
     result.stop =
         from_name(sweep.at("stop_reason").get<std::string>(), kStops, engine::SweepStop::Completed);
     if (sweep.contains("stop_detail") && sweep.at("stop_detail").is_string()) {

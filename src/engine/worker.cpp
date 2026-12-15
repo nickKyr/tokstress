@@ -27,7 +27,7 @@ constexpr std::size_t kMaxPrepared = 256;       ///< the same, closed loop
 
 Worker::Worker(std::uint16_t worker_id, WorkerSharedState shared,
                std::unique_ptr<workload::WorkloadSource> workload,
-               std::unique_ptr<arrival::ArrivalProcess> arrival, net::Endpoint endpoint,
+               std::unique_ptr<arrival::ArrivalProcess> arrival, const net::Endpoint& endpoint,
                std::size_t expected_requests, stats::LiveCounters& live_counters,
                unsigned per_worker_concurrency, unsigned per_worker_max_connections,
                std::size_t per_worker_connect_limit, std::shared_ptr<net::AddressBook> addresses)
@@ -379,7 +379,7 @@ asio::awaitable<net::HttpOutcome> Worker::send_and_stream(const net::HttpRequest
 }
 
 void Worker::on_stream_event(std::string_view data, StreamState& stream,
-                             stats::RequestRecord& rec) {
+                             stats::RequestRecord& rec) const {
     const backend::StreamEvent ev = shared_.backend->parse_event(data);
     // The first real finish_reason stays: a router may send another chunk later, from another
     // backend.
