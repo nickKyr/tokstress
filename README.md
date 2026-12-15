@@ -435,12 +435,12 @@ input-dist = "fixed"               # "fixed", "uniform" or "normal"
 input-mean = 128
 input-spread = 0
 input-min = 1
-input-max = 4096
+# input-max = 4096                 # leave out: raised to fit input-mean/spread; set: a hard cap
 output-dist = "fixed"
 output-mean = 128
 output-spread = 0
 output-min = 1
-output-max = 4096
+# output-max = 4096                # the same for outputs (max_tokens)
 prefix-groups = 0
 prefix-tokens = 512
 
@@ -476,9 +476,11 @@ in the example above.
 
 `--write-config FILE` writes the settings this command line would run with, from the flags, the
 `--config` file and the defaults, as a config file with every setting and its description, and exits
-without running. A setting with no value (no SLO, a random seed) is written as `""`. It is a good way
-to start a file. Every run also writes its settings to `config.toml` in `--output-dir`, with the seed
-it used, so a run can be repeated from its results:
+without running. A setting with no value (no SLO, a random seed) is written as `""`, and
+`input-max`/`output-max` are written commented out unless you gave them, so that raising a mean in
+the file raises its max too. It is a good way to start a file. Every run also writes its settings to
+`config.toml` in `--output-dir`, with the seed it used and every value as the run used it, the
+maxima included, so a run can be repeated from its results:
 
 ```bash
 tokstress --url http://localhost:8080/v1 --model qwen3-8b --mode poisson --rate 20 \
@@ -507,7 +509,7 @@ tokstress --config tokstress.toml       # the same run
 | **request preparation** | `prepare_waits` in `summary.json`. Each worker has its requests prepared ahead of time; if the next one is not ready, the worker waits for it and cannot read the tokens of its other streams meanwhile. `count` is how many measured requests were waited for (warm-up excluded), `total_ms` and `longest_ms` how long, over all workers, and `worst_worker_blocked_share` the share of the measured time the most affected worker spent waiting. Above 0.01 (1%) tokstress prints a *client saturated* warning that names this cause: rerun with more `--workers` or shorter prompts. If other causes apply too, one warning names them all and lists each remedy once. Expect it only with very long prompts (around 100k tokens) on few workers |
 | **req/s, tok/s** | **successful** requests and their tokens over the measurement window (warm-up excluded); `attempted` counts every measured request; `tok/s` is marked "(est.)" if any request fell back to counting SSE delta events because the server never sent `usage` |
 | **tokens/request** | means over succeeded requests: prompt tokens (from `usage`; `n/a` if the server never sent it), output tokens, and the `max_tokens` cap requested. An output mean well below the cap means the model is stopping early, which changes how TPOT and tok/s should be read |
-| **cached prompt tokens** | mean over succeeded requests, and share of their input, that the server answered from its prompt (prefix) cache: `usage.prompt_tokens_details.cached_tokens`, or llama.cpp's `timings.cache_n`. `n/a` if the server reports neither (vLLM needs `--enable-prompt-tokens-details`). Cached tokens cost almost no prefill, so a high share means a TTFT that uncached prompts would not get (see [Prompts and the prompt cache](#prompts-and-the-prompt-cache)) |
+| **cached prompt tokens** | mean over succeeded requests, and share of their input, that the server answered from its prompt (prefix) cache: `usage.prompt_tokens_details.cached_tokens`, or llama.cpp's `timings.cache_n`. `n/a` if the server reports neither (vLLM needs `--enable-prompt-tokens-details`). Cached tokens cost almost no prefill, so a high share means a TTFT that uncached prompts would not get (how much faster depends on the server: see the [hosted-API example](https://github.com/nickKyr/tokstress/blob/main/docs/examples/hosted-api-2026-12-15.md); see also [Prompts and the prompt cache](#prompts-and-the-prompt-cache)) |
 | **finish** | succeeded requests by why they ended: *hit length limit* (`finish_reason: length`) vs *stopped early* (`stop`: EOS or a stop sequence). When the server sends no `finish_reason`, it is inferred from `usage` counts (`output >= max_tokens` is length); `other`/`unknown` are shown only when non-zero |
 | **goodput** | share of *measured* requests that both succeeded and met every configured `--slo-*` threshold; `n/a (no SLOs set)` without any `--slo-*` flag (`null` in `summary.json`) |
 | **error rate** | share of measured requests that errored, broken down by kind: `connect_refused` and `connect_reset` (see [Connecting and reconnecting](#connecting-and-reconnecting)), `connect_failed` (other connect errors: DNS, unreachable, TLS), `connect_timeout`, `connection_wait_timeout` (never sent: a deadline passed while it was still queueing for a connection or connecting; the other timeouts are only for requests that were sent), `first_byte_timeout` (no response byte within `--first-byte-timeout`), `ttft_timeout` (no first content token within `--ttft-timeout`), `request_timeout` (tokstress gave up: response not complete within `--request-timeout`, measured over the whole request), `http_error` (with counts per status code), `no_response` (closed before any response byte), `mid_stream_disconnect` (the *server* closed after at least one byte), `empty_response` (a complete 200 response without a single content token: the server sent nothing, answered with one JSON object although asked to stream, or used a format tokstress does not recognize; see [Diagnosing a server](#diagnosing-a-server)), `incomplete_stream` (tokens, then a clean end without `[DONE]`, a `finish_reason` or usage), `unsupported_encoding` (a compressed response although tokstress asks for `Accept-Encoding: identity`), `malformed_response`, `missing_usage`, `cancelled`. Failed requests contribute no TTFT/TPOT/ITL/E2E samples; a latency row with no samples prints `n/a` (`null` in `summary.json`) |
