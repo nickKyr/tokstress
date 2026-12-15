@@ -10,6 +10,8 @@
 #include <utility>
 #include <vector>
 
+#include "tokstress/diagnostics.hpp"
+
 namespace tokstress {
 
 namespace {
@@ -303,6 +305,8 @@ void add_settings(CLI::App& app, RunConfig& cfg) {
 std::variant<CommandLine, CommandLineExit> parse_command_line(int argc, const char* const* argv) {
     CommandLine result;
     CLI::App app{kDescription, "tokstress"};
+    app.failure_message(
+        [](const CLI::App*, const CLI::Error& e) { return usage_error_message(e.what()); });
     app.set_version_flag("--version", std::string("tokstress ") + TOKSTRESS_VERSION)
         ->configurable(false);
     app.get_help_ptr()->configurable(false);

@@ -16,6 +16,7 @@
 
 #include "summary_json.hpp"
 #include "tokstress/cli.hpp"
+#include "tokstress/diagnostics.hpp"
 #include "tokstress/report/html_page.hpp"
 #include "tokstress/report/html_reporter.hpp"
 
@@ -393,6 +394,8 @@ int report_command(int argc, const char* const* argv, std::ostream& out, std::os
         "Builds report.html again from the files of a tokstress run or sweep (results "
         "of older versions too).",
         "tokstress report"};
+    app.failure_message(
+        [](const CLI::App*, const CLI::Error& e) { return usage_error_message(e.what()); });
     std::string dir;
     app.add_option("results-dir", dir, "the --output-dir of a run or a sweep")->required();
     try {
@@ -416,7 +419,7 @@ int report_command(int argc, const char* const* argv, std::ostream& out, std::os
         }
         return 0;
     } catch (const std::exception& e) {
-        err << "error: " << e.what() << '\n';
+        err << kErrorPrefix << e.what() << '\n';
         return 1;
     }
 }

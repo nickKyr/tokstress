@@ -4,6 +4,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- Messages on stderr have three levels, each line starting with its prefix: `tokstress: error:`,
+  `tokstress: warning:` and `tokstress: note:`, from `tokstress report` too. Errors that had no
+  prefix (`error: ...`, `invalid configuration:`, a bad flag or config file) and notes that had
+  only `tokstress:` (the raised `--input-max`, how prompts are sized, the 404 hint) now have
+  theirs. The startup lines that describe the run (URL, model, seed, extra body, the sweep's
+  levels) and the progress line are as before, and so is stdout, the summary's own `ABORTED:` and
+  `WARNING:` lines included. Exit codes are unchanged.
+
 ### Fixed
 
 - HTTPS to an IP address (`--url https://10.0.0.5/v1`) no longer sends the address as the TLS

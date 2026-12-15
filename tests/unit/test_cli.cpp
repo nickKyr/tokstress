@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "tokstress/cli.hpp"
+#include "tokstress/diagnostics.hpp"
 
 using namespace tokstress;
 using namespace std::chrono_literals;
@@ -542,4 +543,15 @@ TEST(ConfigTemplate, ARaisedMeanInTheFileRaisesTheMaxAndIsValid) {
     from_record.model = "m";
     ASSERT_EQ(validate(from_record).size(), 1U) << "a run's config.toml gives the max: an error";
     EXPECT_NE(validate(from_record)[0].find("--input-max (4096)"), std::string::npos);
+}
+
+TEST(UsageErrorMessage, PrefixesTheErrorAndPointsToHelp) {
+    EXPECT_EQ(tokstress::usage_error_message("Could not convert: --concurrency = abc"),
+              "tokstress: error: Could not convert: --concurrency = abc\n"
+              "Run with --help for more information.\n");
+}
+
+TEST(UsageErrorMessage, DoesNotRepeatTheProgramNameOrKeepTrailingNewlines) {
+    EXPECT_EQ(tokstress::usage_error_message("tokstress: unexpected --bogus\n"),
+              "tokstress: error: unexpected --bogus\nRun with --help for more information.\n");
 }

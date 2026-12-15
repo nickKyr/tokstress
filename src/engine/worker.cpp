@@ -73,7 +73,7 @@ void Worker::prewarm(std::atomic<std::size_t>& opened) {
     try {
         io_context_.run();
     } catch (const std::exception& e) {
-        std::fprintf(stderr, "tokstress: worker %u: pre-warm exception: %s\n", worker_id_,
+        std::fprintf(stderr, "tokstress: error: worker %u: pre-warm exception: %s\n", worker_id_,
                      e.what());
         prewarm_error_ = ErrorKind::ConnectFailed;
     }
@@ -132,7 +132,7 @@ void Worker::run(TimePoint t0) {
             io_context_.run();
         }
     } catch (const std::exception& e) {
-        std::fprintf(stderr, "tokstress: worker %u: uncaught exception: %s\n", worker_id_,
+        std::fprintf(stderr, "tokstress: error: worker %u: uncaught exception: %s\n", worker_id_,
                      e.what());
     }
 }
@@ -211,8 +211,8 @@ asio::awaitable<Worker::RequestResult> Worker::execute_one_request(PreparedReque
     try {
         co_await execute_one_request_impl(request, rec, retry_after);
     } catch (const std::exception& e) {
-        std::fprintf(stderr, "tokstress: worker %u: request %llu exception: %s\n", worker_id_,
-                     static_cast<unsigned long long>(seq), e.what());
+        std::fprintf(stderr, "tokstress: warning: worker %u: request %llu exception: %s\n",
+                     worker_id_, static_cast<unsigned long long>(seq), e.what());
         if (rec.error == ErrorKind::None) {
             rec.error = ErrorKind::MalformedResponse;
         }

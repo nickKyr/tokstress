@@ -11,6 +11,7 @@
 
 #include "tokstress/cli.hpp"
 #include "tokstress/config.hpp"
+#include "tokstress/diagnostics.hpp"
 #include "tokstress/engine/engine.hpp"
 #include "tokstress/engine/sweep_runner.hpp"
 #include "tokstress/report/failure_hint.hpp"
@@ -27,7 +28,7 @@ namespace {
     file << text;
     file.close();
     if (!file) {
-        std::cerr << "error: cannot write " << path.string() << '\n';
+        std::cerr << tokstress::kErrorPrefix << "cannot write " << path.string() << '\n';
         return false;
     }
     return true;
@@ -36,19 +37,20 @@ namespace {
 /// `--write-config`: writes the settings and notes what still needs fixing before a run.
 [[nodiscard]] int write_config(const tokstress::CommandLine& command_line) {
     if (const auto warning = tokstress::seed_warning(command_line.config)) {
-        std::cerr << "tokstress: warning: " << *warning << '\n';
+        std::cerr << tokstress::kWarningPrefix << *warning << '\n';
     }
     for (const auto& note : command_line.notes) {
-        std::cerr << "tokstress: " << note << '\n';
+        std::cerr << tokstress::kNotePrefix << note << '\n';
     }
     // A file to start from: a max the user did not give stays free to follow an edited mean.
     if (!write_text_file(tokstress::config_template(command_line.config, command_line.given),
                          command_line.write_config)) {
         return tokstress::exit_code::kFailure;
     }
-    std::cerr << "tokstress: wrote the configuration to " << command_line.write_config << '\n';
+    std::cerr << tokstress::kNotePrefix << "wrote the configuration to "
+              << command_line.write_config << '\n';
     for (const auto& problem : tokstress::validate(command_line.config)) {
-        std::cerr << "  note: a run needs this fixed: " << problem << '\n';
+        std::cerr << tokstress::kWarningPrefix << "a run needs this fixed: " << problem << '\n';
     }
     return tokstress::exit_code::kSuccess;
 }
@@ -74,11 +76,16 @@ namespace {
     const bool all_failed =
         summary.total_requests > 0 && summary.error_count() == summary.total_requests;
     if (summary.abort_reason) {
-        std::cerr << "error: run aborted: " << *summary.abort_reason << '\n';
+        std::cerr << kErrorPrefix << "run aborted: " << *summary.abort_reason << '\n';
     }
     if (summary.abort_reason || all_failed) {
         if (const auto hint = report::not_found_hint(summary, cfg.url)) {
-            std::cerr << *hint << '\n';
+            // The hint starts with "hint: " where it stands alone (the sweep table, the page).
+            std::string_view text = *hint;
+            if (text.starts_with("hint: ")) {
+                text.remove_prefix(std::string_view("hint: ").size());
+            }
+            std::cerr << kNotePrefix << text << '\n';
         }
         return exit_code::kFailure;
     }
@@ -169,7 +176,7 @@ void print_sweep_plan(const tokstress::RunConfig& cfg, const std::vector<double>
     report::write_sweep_files(result, cfg);
     const bool page_written = cfg.html && write_page(result, /*complete=*/true);
     if (result.stop == engine::SweepStop::StartupFailed) {
-        std::cerr << "error: " << result.stop_detail.value_or("a sweep step could not start")
+        std::cerr << kErrorPrefix << result.stop_detail.value_or("a sweep step could not start")
                   << '\n';
     }
     if (page_written) {
@@ -202,7 +209,7 @@ int run(int argc, char** argv) {
 
     const auto problems = validate(cfg);
     if (!problems.empty()) {
-        std::cerr << "invalid configuration:\n";
+        std::cerr << kErrorPrefix << "invalid configuration:\n";
         for (const auto& p : problems) {
             std::cerr << "  - " << p << '\n';
         }
@@ -219,14 +226,15 @@ int run(int argc, char** argv) {
         std::cerr << "tokstress: extra body: {" << extra_body_members(cfg.extra_body) << "}\n";
     }
     if (cfg.workload == WorkloadKind::Synthetic) {
-        std::cerr << "tokstress: prompts are sized at ~4 characters per token; the summary's "
+        std::cerr << kNotePrefix
+                  << "prompts are sized at ~4 characters per token; the summary's "
                      "\"input mean\" is the server's count\n";
     }
     for (const auto& note : command_line.notes) {
-        std::cerr << "tokstress: " << note << '\n';
+        std::cerr << kNotePrefix << note << '\n';
     }
     if (const auto warning = seed_warning(cfg)) {
-        std::cerr << "tokstress: warning: " << *warning << '\n';
+        std::cerr << kWarningPrefix << *warning << '\n';
     }
 
     return cfg.sweep.enabled() ? run_sweep(cfg) : run_single(cfg);
@@ -239,9 +247,9 @@ int main(int argc, char** argv) {
     try {
         return run(argc, argv);
     } catch (const std::exception& e) {
-        std::cerr << "error: " << e.what() << '\n';
+        std::cerr << tokstress::kErrorPrefix << e.what() << '\n';
     } catch (...) {
-        std::cerr << "error: unknown exception\n";
+        std::cerr << tokstress::kErrorPrefix << "unknown exception\n";
     }
     return tokstress::exit_code::kFailure;
 }

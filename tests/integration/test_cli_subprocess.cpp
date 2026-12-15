@@ -9,6 +9,7 @@
 #include <fstream>
 #include <iterator>
 #include <nlohmann/json.hpp>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <utility>
@@ -139,7 +140,8 @@ std::pair<int, std::string> run_against_http_error(int status,
 TEST(CliSubprocess, EveryRequestFailingWith404PrintsTheUrlAndModelHint) {
     const auto [exit_code, output] = run_against_http_error(404);
     EXPECT_EQ(exit_code, 1);
-    EXPECT_NE(output.find("hint: the server answered HTTP 404 (not found): check that --url ends "
+    EXPECT_NE(output.find("tokstress: note: the server answered HTTP 404 (not found): check that "
+                          "--url ends "
                           "in /v1 (e.g. http://host:8000/v1)"),
               std::string::npos)
         << output;
@@ -151,14 +153,15 @@ TEST(CliSubprocess, AbortingDuringWarmupOn404sPrintsTheHint) {
     const auto [exit_code, output] =
         run_against_http_error(404, "--warmup 30s --duration 1s --abort-after 1s");
     EXPECT_EQ(exit_code, 1);
-    EXPECT_NE(output.find("error: run aborted"), std::string::npos) << output;
-    EXPECT_NE(output.find("hint: the server answered HTTP 404"), std::string::npos) << output;
+    EXPECT_NE(output.find("tokstress: error: run aborted"), std::string::npos) << output;
+    EXPECT_NE(output.find("tokstress: note: the server answered HTTP 404"), std::string::npos)
+        << output;
 }
 
 TEST(CliSubprocess, EveryRequestFailingWithAnotherStatusPrintsNoHint) {
     const auto [exit_code, output] = run_against_http_error(500);
     EXPECT_EQ(exit_code, 1);
-    EXPECT_EQ(output.find("hint:"), std::string::npos) << output;
+    EXPECT_EQ(output.find("the server answered HTTP 404"), std::string::npos) << output;
 }
 
 TEST(CliSubprocess, RealRunAgainstMockExitsZeroAndWritesOutputs) {
@@ -300,13 +303,13 @@ TEST(CliSubprocess, StartupLinesSayHowPromptsAreSizedAndWhichMaxWasRaised) {
     std::ifstream file(log);
     const std::string contents((std::istreambuf_iterator<char>(file)),
                                std::istreambuf_iterator<char>());
-    EXPECT_NE(contents.find("tokstress: prompts are sized at ~4 characters per token; the "
+    EXPECT_NE(contents.find("tokstress: note: prompts are sized at ~4 characters per token; the "
                             "summary's \"input mean\" is the server's count"),
               std::string::npos)
         << contents;
-    EXPECT_NE(
-        contents.find("tokstress: --input-max raised from 4096 to 5000 to fit --input-mean\n"),
-        std::string::npos)
+    EXPECT_NE(contents.find(
+                  "tokstress: note: --input-max raised from 4096 to 5000 to fit --input-mean\n"),
+              std::string::npos)
         << contents;
     std::ifstream config(out_dir + "/config.toml");
     const std::string written((std::istreambuf_iterator<char>(config)),
@@ -785,5 +788,66 @@ TEST(CliSubprocess, TheSameFilesGiveTheSamePagesButForTheirTime) {
         }
         std::filesystem::remove_all(dir);
     }
+    std::filesystem::remove(log);
+}
+
+// Everything on stderr is an error, a warning or a note, each with its prefix, from `tokstress`
+// and from `tokstress report` alike; exit codes stay 2 for usage errors and 1 for failures.
+TEST(CliSubprocess, StderrHasThreeLevelsErrorWarningAndNote) {
+    const std::string log = temp_log_path();
+    const auto output = [&log] {
+        std::ifstream file(log);
+        return std::string((std::istreambuf_iterator<char>(file)),
+                           std::istreambuf_iterator<char>());
+    };
+    const auto tmp = std::filesystem::temp_directory_path();
+    const std::string pid = std::to_string(::getpid());
+
+    // Errors: a bad flag, a missing config file, an invalid configuration.
+    EXPECT_EQ(run_cli("--url http://localhost:1 --model m --bogus", log), 2);
+    EXPECT_EQ(output(),
+              "tokstress: error: The following argument was not expected: --bogus\n"
+              "Run with --help for more information.\n");
+    const std::string missing = (tmp / ("tokstress_cli_missing_" + pid + ".toml")).string();
+    EXPECT_EQ(run_cli("--config " + missing, log), 2);
+    EXPECT_EQ(output(),
+              "tokstress: error: " + missing +
+                  " was not readable (missing?)\nRun with --help for more information.\n");
+    EXPECT_EQ(run_cli("--url http://localhost:1", log), 2);
+    EXPECT_EQ(output().rfind("tokstress: error: invalid configuration:\n  - ", 0), 0) << output();
+
+    // `tokstress report`: a usage error and a failure.
+    EXPECT_EQ(run_cli("report", log), 2);
+    EXPECT_EQ(output(),
+              "tokstress: error: results-dir is required\n"
+              "Run with --help for more information.\n");
+    const std::string no_dir = (tmp / ("tokstress_cli_no_dir_" + pid)).string();
+    EXPECT_EQ(run_cli("report " + no_dir, log), 1);
+    EXPECT_EQ(output(), "tokstress: error: " + no_dir + " is not a directory\n");
+
+    // A warning and notes: a written config that a run would reject, with a raised max.
+    const std::string written = (tmp / ("tokstress_cli_levels_" + pid + ".toml")).string();
+    EXPECT_EQ(run_cli("--url http://localhost:1 --input-mean 5000 --write-config " + written, log),
+              0);
+    const std::string levels = output();
+    EXPECT_NE(levels.find("tokstress: note: --input-max raised from 4096 to 5000 to fit "
+                          "--input-mean\n"),
+              std::string::npos)
+        << levels;
+    EXPECT_NE(levels.find("tokstress: note: wrote the configuration to " + written + "\n"),
+              std::string::npos)
+        << levels;
+    EXPECT_NE(
+        levels.find("tokstress: warning: a run needs this fixed: --model must not be empty\n"),
+        std::string::npos)
+        << levels;
+    std::istringstream lines(levels);
+    for (std::string line; std::getline(lines, line);) {
+        EXPECT_TRUE(line.starts_with("tokstress: error: ") ||
+                    line.starts_with("tokstress: warning: ") ||
+                    line.starts_with("tokstress: note: "))
+            << line;
+    }
+    std::filesystem::remove(written);
     std::filesystem::remove(log);
 }
