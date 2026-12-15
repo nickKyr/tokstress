@@ -20,8 +20,8 @@ other runtime to install.
 
 - **Built for performance in modern C++.** C++20 with asynchronous networking, simdjson for
   parsing the token stream, and requests prepared ahead of time off the timed path. One standalone
-  binary with no runtime dependencies besides the C library (glibc 2.28+ on Linux): copy it next
-  to the server and run it.
+  binary with nothing to install: copy it next to the server and run it (supported systems in
+  [Standalone binaries](#standalone-binaries)).
 - **Metrics users actually feel.** Time to first token (TTFT: how long until text starts to
   appear), time per output token (TPOT: how fast it then streams) and every gap between tokens
   (ITL), as p50/p90/p99/max, plus whether each answer hit its length limit or finished on its
@@ -860,6 +860,7 @@ GitHub Actions, in [.github/workflows/](https://github.com/nickKyr/tokstress/tre
 |---|---|---|---|
 | `Lint` | `pre-commit` | formatting and lint checks, as in the commit hook | every push and pull request |
 | `Lint` | `hadolint` | checks the Dockerfile (exceptions in `.hadolint.yaml`) | every push and pull request |
+| `Lint` | `gitleaks` | scans the whole git history for secrets (exceptions in `.gitleaksignore` and `.gitleaks.toml`) | every push and pull request |
 | `CI` | `build` | Release build with GCC | if the code or build changed (the `paths` list in `ci.yml`); tags |
 | `CI` | `test` | Debug build with coverage, all tests including the slow ones; JUnit and coverage reports, coverage in the run's summary | same |
 | `CI` | `clang-tidy` | clang-tidy over `src/` and the mock server with the checks in `.clang-tidy`; findings by check in the run's summary and as an artifact. Report only: it never fails the workflow | same |

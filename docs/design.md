@@ -55,7 +55,8 @@ duration, warm-up, SLOs, output dir, connection and timeout knobs. `src/cli.cpp`
 the `RunConfig` fields; CLI11 also reads the `--config` TOML file, whose keys are the flag names, so
 the settings are listed in exactly two places (`RunConfig` and the flag definitions). Layering is
 **defaults < config file < CLI flags**, so `--config run.toml --concurrency 64` works as expected.
-`--write-config FILE` writes every setting back as a config file that reproduces the run.
+`--write-config FILE` writes every setting back as a config file that reproduces the run (a length
+max not given is written commented out, see *Length bounds*).
 The API key is never a flag: it is read from `$TOKSTRESS_API_KEY`, falling back to
 `$OPENAI_API_KEY`, and is redacted in every output.
 
