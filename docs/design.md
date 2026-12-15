@@ -89,7 +89,7 @@ body after the adapter built it, on its helper thread: one string append per req
 parse, and the adapters stay unaware of it. `summary.json` repeats the object as `extra_body`
 (`null` without one), and the startup line prints it, so a run's results say what was sent.
 
-**Length bounds** (from the next patch release; before it, a mean outside the bounds was clamped
+**Length bounds** (from 0.5.2; before it, a mean outside the bounds was clamped
 silently).
 `sample_length()` clamps every sampled length to `[min_tokens, max_tokens]`, and `max_tokens`
 defaults to 4096 for input and output alike, so `--input-mean 16384` sent ~4096-token prompts
