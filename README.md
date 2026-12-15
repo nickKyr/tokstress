@@ -863,6 +863,7 @@ GitHub Actions, in [.github/workflows/](https://github.com/nickKyr/tokstress/tre
 | `Lint` | `gitleaks` | scans the whole git history for secrets (exceptions in `.gitleaksignore` and `.gitleaks.toml`) | every push and pull request |
 | `CI` | `build` | Release build with GCC | if the code or build changed (the `paths` list in `ci.yml`); tags |
 | `CI` | `test` | Debug build with coverage, all tests including the slow ones; JUnit and coverage reports, coverage in the run's summary | same |
+| `CI` | `sanitizers` | the tests under AddressSanitizer with UndefinedBehaviorSanitizer (and LeakSanitizer), and under ThreadSanitizer, two Debug builds; all but the slow, timing and accuracy tests, which the instrumentation slows down too much | same |
 | `CI` | `clang-tidy` | clang-tidy over `src/` and the mock server with the checks in `.clang-tidy`; findings by check in the run's summary and as an artifact. Report only: it never fails the workflow | same |
 | `CI` | `benchmark` | benchmarks; `overhead.md` in the run's summary and as an artifact | same, except pull requests |
 | `Release toolchain` | `wheel-linux` | builds the Linux wheel exactly as `Release` does (both call `build-linux-wheel.yml`), extracts the standalone binary and runs it against the mock server; uploads nothing | if what goes into the wheel or its workflows changed (the `paths` list in `release-toolchain.yml`), except tags; by hand |

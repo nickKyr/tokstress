@@ -1,5 +1,6 @@
-# Build, test with coverage, and benchmarks. Runs when a push or pull request changes what the C++
-# build, tests or benchmarks use (documentation, figures and tools/*.py do not), and on every tag.
+# Build, test with coverage and under the sanitizers, and benchmarks. Runs when a push or pull
+# request changes what the C++ build, tests or benchmarks use (documentation, figures and tools/*.py
+# do not), and on every tag.
 # This is an allow-list on purpose: a build input missing here means a change goes untested.
 name: CI
 
@@ -73,6 +74,47 @@ jobs:
             build/coverage/junit.xml
             coverage.xml
           retention-days: 30
+
+  # The tests under the sanitizers: AddressSanitizer with UndefinedBehaviorSanitizer (and
+  # LeakSanitizer, part of ASan on Linux), and ThreadSanitizer, which cannot share a build with
+  # ASan. Debug builds from the coverage preset, without coverage. The slow, timing and accuracy
+  # tests are left out: the instrumentation slows everything down 2-15x, so they would fail on time
+  # limits, not on bugs.
+  sanitizers:
+    name: Sanitizers (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ASan + UBSan
+            dir: asan
+            flags: -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined
+          - name: TSan
+            dir: tsan
+            flags: -fsanitize=thread -fno-omit-frame-pointer
+    env:
+      ASAN_OPTIONS: detect_stack_use_after_return=1
+      UBSAN_OPTIONS: print_stacktrace=1
+      TSAN_OPTIONS: second_deadlock_stack=1
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get install -y -qq ninja-build > /dev/null
+      # Ubuntu 24.04 randomizes mmap addresses with 32 bits, more than the sanitizers' memory
+      # layout allows ("unexpected memory mapping"); 28 is the default of older kernels.
+      - run: sudo sysctl vm.mmap_rnd_bits=28
+      - uses: ./.github/actions/setup-vcpkg
+        with:
+          cache-key: ubuntu-24.04-coverage  # the same dependencies: the flags apply to tokstress only
+      - name: Configure
+        run: |
+          cmake --preset coverage -B build/${{ matrix.dir }} -DENABLE_COVERAGE=OFF \
+            "-DCMAKE_CXX_FLAGS=${{ matrix.flags }}"
+      - run: cmake --build build/${{ matrix.dir }}
+      - name: Tests except the slow, timing and accuracy ones
+        run: |
+          ctest --test-dir build/${{ matrix.dir }} -LE "slow|timing|accuracy" \
+            --output-on-failure -j "$(nproc)"
 
   # clang-tidy over the library, the CLI and the mock server, with the checks in .clang-tidy. Report
   # only for now: the findings are in the job summary and the `clang-tidy` artifact, and the job
