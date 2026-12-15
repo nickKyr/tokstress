@@ -467,12 +467,79 @@ TEST(LengthBounds, AConfigFileKeyCountsAsGiven) {
     EXPECT_EQ(flag_over_file.config.input_len.max_tokens, 20000U);
 }
 
-TEST(LengthBounds, TheWrittenConfigHasTheRaisedMaxAndRepeatsTheRun) {
-    const auto command_line = parsed({"--input-mean", "16384", "--write-config", "out.toml"});
+TEST(LengthBounds, ARunsConfigTomlRecordsTheRaisedMaxAndRepeatsTheRun) {
+    const auto command_line = parsed({"--input-mean", "16384"});
     const std::string text = config_file(command_line.config);
     EXPECT_NE(text.find("\ninput-max=16384\n"), std::string::npos) << text;
     const TempFile written(text);
     const auto reread = parsed({"--config", written.path()});
     EXPECT_EQ(reread.config, command_line.config);
     EXPECT_TRUE(reread.notes.empty()) << "the file gives the max now";
+}
+
+// ---- --write-config: a template whose maxima follow an edited mean
+
+namespace {
+
+/// `text` with its one `key=...` line replaced by `key=value`; fails the test if there is none.
+std::string with_line(std::string text, const std::string& key, const std::string& value) {
+    const auto at = text.find("\n" + key + "=");
+    if (at == std::string::npos) {
+        ADD_FAILURE() << "no " << key << " line in " << text;
+        return text;
+    }
+    const auto end = text.find('\n', at + 1);
+    return text.replace(at + 1, end - at - 1, key + "=" + value);
+}
+
+}  // namespace
+
+TEST(ConfigTemplate, CommentsOutAMaxNotGivenAndKeepsAGivenOne) {
+    const auto defaults = parsed({});
+    const std::string text = config_template(defaults.config, defaults.given);
+    EXPECT_NE(text.find("\n# input-max=4096 (leave out: raised to fit input-mean/spread; set: a "
+                        "hard cap)\n"),
+              std::string::npos)
+        << text;
+    EXPECT_NE(text.find("\n# output-max=4096 (leave out: raised to fit output-mean/spread; set: a "
+                        "hard cap)\n"),
+              std::string::npos);
+    EXPECT_EQ(text.find("\ninput-max="), std::string::npos);
+    EXPECT_EQ(text.find("\noutput-max="), std::string::npos);
+
+    const auto given = parsed({"--input-max", "8000"});
+    const std::string kept = config_template(given.config, given.given);
+    EXPECT_NE(kept.find("\ninput-max=8000\n"), std::string::npos) << "the user's own cap";
+    EXPECT_NE(kept.find("\n# output-max=4096 "), std::string::npos);
+
+    EXPECT_NE(config_file(defaults.config).find("\ninput-max=4096\n"), std::string::npos)
+        << "a run's config.toml keeps the actual value";
+}
+
+TEST(ConfigTemplate, ReadBackUneditedItGivesTheSameSettings) {
+    for (const auto& args : std::vector<std::vector<std::string>>{
+             {},
+             {"--input-mean", "16384"},  // raised: fitted again to the same mean
+             {"--input-max", "8000", "--output-dist", "uniform", "--output-spread", "50"}}) {
+        const auto command_line = parsed(args);
+        const TempFile written(config_template(command_line.config, command_line.given));
+        EXPECT_EQ(parsed({"--config", written.path()}).config, command_line.config);
+    }
+}
+
+TEST(ConfigTemplate, ARaisedMeanInTheFileRaisesTheMaxAndIsValid) {
+    const auto defaults = parsed({});
+    const std::string text = config_template(defaults.config, defaults.given);
+    const TempFile edited(with_line(with_line(text, "input-mean", "16384"), "output-mean", "6000"));
+    const auto command_line = parsed({"--config", edited.path(), "--model", "m"});
+    EXPECT_EQ(command_line.config.input_len.max_tokens, 16384U);
+    EXPECT_EQ(command_line.config.output_len.max_tokens, 6000U);
+    EXPECT_EQ(command_line.notes.size(), 2U);
+    EXPECT_TRUE(validate(command_line.config).empty());
+
+    const TempFile record(with_line(config_file(defaults.config), "input-mean", "16384"));
+    RunConfig from_record = parsed({"--config", record.path()}).config;
+    from_record.model = "m";
+    ASSERT_EQ(validate(from_record).size(), 1U) << "a run's config.toml gives the max: an error";
+    EXPECT_NE(validate(from_record)[0].find("--input-max (4096)"), std::string::npos);
 }

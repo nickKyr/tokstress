@@ -21,11 +21,10 @@
 
 namespace {
 
-/// Writes `config` as a config file to `path`; false, with an error printed, if it cannot.
-[[nodiscard]] bool write_config_file(const tokstress::RunConfig& config,
-                                     const std::filesystem::path& path) {
+/// Writes `text`, a config file, to `path`; false, with an error printed, if it cannot.
+[[nodiscard]] bool write_text_file(const std::string& text, const std::filesystem::path& path) {
     std::ofstream file(path);
-    file << tokstress::config_file(config);
+    file << text;
     file.close();
     if (!file) {
         std::cerr << "error: cannot write " << path.string() << '\n';
@@ -42,7 +41,9 @@ namespace {
     for (const auto& note : command_line.notes) {
         std::cerr << "tokstress: " << note << '\n';
     }
-    if (!write_config_file(command_line.config, command_line.write_config)) {
+    // A file to start from: a max the user did not give stays free to follow an edited mean.
+    if (!write_text_file(tokstress::config_template(command_line.config, command_line.given),
+                         command_line.write_config)) {
         return tokstress::exit_code::kFailure;
     }
     std::cerr << "tokstress: wrote the configuration to " << command_line.write_config << '\n';
@@ -57,7 +58,8 @@ namespace {
 [[nodiscard]] tokstress::stats::RunSummary run_once(const tokstress::RunConfig& cfg,
                                                     tokstress::report::Reporter& reporter) {
     std::filesystem::create_directories(cfg.output_dir);
-    if (!write_config_file(cfg, std::filesystem::path(cfg.output_dir) / "config.toml")) {
+    if (!write_text_file(tokstress::config_file(cfg),
+                         std::filesystem::path(cfg.output_dir) / "config.toml")) {
         throw std::runtime_error("cannot write the run's config.toml");
     }
     tokstress::engine::Engine engine(cfg);
@@ -158,7 +160,8 @@ void print_sweep_plan(const tokstress::RunConfig& cfg, const std::vector<double>
 
     // The sweep's own settings: `--config` on them repeats the whole sweep.
     std::filesystem::create_directories(cfg.output_dir);
-    if (!write_config_file(cfg, std::filesystem::path(cfg.output_dir) / "config.toml")) {
+    if (!write_text_file(tokstress::config_file(cfg),
+                         std::filesystem::path(cfg.output_dir) / "config.toml")) {
         return exit_code::kFailure;
     }
     const auto result = runner.run();

@@ -29,6 +29,8 @@ struct CommandLine {
     /// What parsing changed for the user, for the startup line: the length maxima that
     /// `fit_length_bounds()` raised.
     std::vector<std::string> notes;
+    /// Which length maxima the user gave (flag or config-file key), for `config_template()`.
+    LengthBoundsGiven given;
 };
 
 /// Parsing stopped instead: `--help` or `--version` (`exit_code::kSuccess`) or an error
@@ -51,6 +53,13 @@ struct CommandLineExit {
 
 /// Every setting of `config` as a config file that reproduces it when given to `--config`, with
 /// each setting's description. Never the API key. An unset setting (no SLO, no seed) is `""`.
+/// The record of a run (`<output-dir>/config.toml`): every value as the run used it.
 [[nodiscard]] std::string config_file(const RunConfig& config);
+
+/// `config_file(config)` as a file to start from (`--write-config`): a length max the user did
+/// not give (`given`) is written commented out, so that editing the mean in the file fits the max
+/// to it again (`fit_length_bounds()`) instead of keeping the old one. Read back unedited it gives
+/// the same settings.
+[[nodiscard]] std::string config_template(const RunConfig& config, LengthBoundsGiven given);
 
 }  // namespace tokstress

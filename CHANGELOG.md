@@ -11,8 +11,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   did not give is now raised to fit the mean and spread (mean + spread for `uniform`, mean + 3
   standard deviations for `normal`), and the startup line says so; the raised max is in
   `config.toml`. A max you gave below the mean, or a min above it, is a usage error (exit code 2)
-  naming both flags. Saved config files have every key, `input-max = 4096` included, so raising
-  `input-mean` (or `output-mean`) in one now also needs its max raised.
+  naming both flags. `--write-config` writes `input-max` and `output-max` commented out unless you
+  gave them, so raising a mean in the file it writes raises the max too. A run's `config.toml`, and
+  config files saved by earlier versions, have every key, `input-max = 4096` included: raising
+  `input-mean` (or `output-mean`) in one of those now also needs its max raised.
 - The startup line says that prompts are sized at ~4 characters per token and that the summary's
   `input mean` is the server's count.
 

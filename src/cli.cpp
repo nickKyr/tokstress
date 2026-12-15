@@ -5,6 +5,8 @@
 #include <array>
 #include <memory>
 #include <sstream>
+#include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -321,8 +323,8 @@ std::variant<CommandLine, CommandLineExit> parse_command_line(int argc, const ch
     }
     // A config-file key counts as given too: CLI11 adds its value to the option's results.
     const auto given = [&app](const char* flag) { return app.get_option(flag)->count() > 0; };
-    result.notes = fit_length_bounds(
-        result.config, {.input_max = given("--input-max"), .output_max = given("--output-max")});
+    result.given = {.input_max = given("--input-max"), .output_max = given("--output-max")};
+    result.notes = fit_length_bounds(result.config, result.given);
     return result;
 }
 
@@ -352,6 +354,27 @@ std::string config_file(const RunConfig& config) {
            " configuration: use with --config FILE. The API key is never in a file: set\n"
            "# $TOKSTRESS_API_KEY or $OPENAI_API_KEY. A key set to \"\" is unset.\n" +
            app.config_to_str(true, true);
+}
+
+std::string config_template(const RunConfig& config, LengthBoundsGiven given) {
+    std::string text = config_file(config);
+    const auto comment_out = [&text](const std::string& name, std::uint32_t value) {
+        const std::string line = "\n" + name + "-max=" + std::to_string(value) + "\n";
+        const auto at = text.find(line);
+        if (at == std::string::npos) {
+            throw std::logic_error("config_file() wrote no " + name + "-max line");
+        }
+        text.replace(at, line.size(),
+                     "\n# " + name + "-max=" + std::to_string(value) +
+                         " (leave out: raised to fit " + name + "-mean/spread; set: a hard cap)\n");
+    };
+    if (!given.input_max) {
+        comment_out("input", config.input_len.max_tokens);
+    }
+    if (!given.output_max) {
+        comment_out("output", config.output_len.max_tokens);
+    }
+    return text;
 }
 
 }  // namespace tokstress

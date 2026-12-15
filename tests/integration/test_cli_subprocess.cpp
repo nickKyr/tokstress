@@ -316,6 +316,51 @@ TEST(CliSubprocess, StartupLinesSayHowPromptsAreSizedAndWhichMaxWasRaised) {
     std::filesystem::remove(log);
 }
 
+TEST(CliSubprocess, AWrittenTemplateWithARaisedMeanRuns) {
+    tokstress::mock::MockConfig mock_cfg;
+    mock_cfg.ttft = std::chrono::milliseconds(5);
+    mock_cfg.output_tokens = 2;
+    tokstress::mock::MockServer server(mock_cfg);
+    server.start();
+    const auto tmp = std::filesystem::temp_directory_path();
+    const std::string pid = std::to_string(::getpid());
+    const std::string written = (tmp / ("tokstress_cli_template_" + pid + ".toml")).string();
+    const std::string out_dir = (tmp / ("tokstress_cli_template_" + pid)).string();
+    const std::string log = temp_log_path();
+    ASSERT_EQ(run_cli("--url " + server.base_url() +
+                          "/v1 --model m --concurrency 1 --duration 300ms --no-progress "
+                          "--output-dir " +
+                          out_dir + " --write-config " + written,
+                      log),
+              0);
+    std::string text;
+    {
+        std::ifstream file(written);
+        text.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    }
+    EXPECT_NE(text.find("\n# input-max=4096 (leave out"), std::string::npos) << text;
+    const auto at = text.find("\ninput-mean=128\n");
+    ASSERT_NE(at, std::string::npos) << text;
+    text.replace(at, std::string("\ninput-mean=128\n").size(), "\ninput-mean=5000\n");
+    std::ofstream(written) << text;
+
+    EXPECT_EQ(run_cli("--config " + written, log), 0);
+    std::ifstream log_file(log);
+    const std::string output((std::istreambuf_iterator<char>(log_file)),
+                             std::istreambuf_iterator<char>());
+    EXPECT_NE(output.find("--input-max raised from 4096 to 5000 to fit --input-mean"),
+              std::string::npos)
+        << output;
+    std::ifstream config(out_dir + "/config.toml");
+    const std::string recorded((std::istreambuf_iterator<char>(config)),
+                               std::istreambuf_iterator<char>());
+    EXPECT_NE(recorded.find("\ninput-max=5000\n"), std::string::npos)
+        << "the run's own config.toml records the value it ran with";
+    std::filesystem::remove(written);
+    std::filesystem::remove_all(out_dir);
+    std::filesystem::remove(log);
+}
+
 TEST(CliSubprocess, AGivenMaxBelowTheMeanOrMinAboveItExitsTwo) {
     const std::string log = temp_log_path();
     for (const auto& [flags, message] : std::vector<std::pair<std::string, std::string>>{

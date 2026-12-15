@@ -104,10 +104,15 @@ without a word. The rule, applied per distribution (input and output):
   `--input-mean (16384) is above --input-max (4096): raise --input-max or lower --input-mean`, exit
   code 2. A given max between the mean and the upper end stays as given: cutting the tail is a
   choice the user made.
-- The raised max is part of `RunConfig`, so `config.toml` and `--write-config` write it, and the
-  file repeats the run as it ran. A config file written by an earlier version has every key,
-  `input-max = 4096` included, so raising `input-mean` in such a file is the error case; the
-  message names both keys.
+- The raised max is part of `RunConfig`, so a run's `<output-dir>/config.toml` records it: the
+  file is the record of the run, with the values it ran with. `--write-config` writes a starting
+  file instead (`config_template()`): a max the user did not give is written commented out,
+  `# input-max=4096 (leave out: raised to fit input-mean/spread; set: a hard cap)`, so editing
+  `input-mean` in the file raises the max again rather than hitting the error. Read back
+  unedited, the template gives the same settings, because the max is fitted to the same mean.
+  A run's `config.toml`, or a file written by an earlier version, has every key, `input-max =
+  4096` included, so raising `input-mean` in one of those is the error case; the message names
+  both keys.
 - For the synthetic workload, the startup line also says how prompts are sized:
   `tokstress: prompts are sized at ~4 characters per token; the summary's "input mean" is the
   server's count`. Not with `--workload jsonl`, whose prompts are the dataset's.
@@ -121,11 +126,14 @@ without a word. The rule, applied per distribution (input and output):
 `fit_length_bounds(RunConfig&, LengthBoundsGiven)` in `config.hpp` applies the rule and returns
 the startup notes; `parse_command_line` calls it after parsing, with whether each max was given
 (CLI11's option count, which a config-file value also sets), and returns the notes in
-`CommandLine::notes`. The mean-outside-bounds checks are in `validate()`, so they hold for any
+`CommandLine::notes` and the given maxima in `CommandLine::given`, which `--write-config` passes to
+`config_template()`. The mean-outside-bounds checks are in `validate()`, so they hold for any
 `RunConfig`. Tests: `fit_length_bounds` for each kind, input and output, given or not, a default
 already large enough; `validate` for a given max below the mean and a given min above it;
-`parse_command_line` with the flags and with a config file (a key counts as given);
-`--write-config` writing the raised max; the startup lines in the CLI subprocess test.
+`parse_command_line` with the flags and with a config file (a key counts as given); a run's
+`config.toml` with the actual max; the template with the max commented out unless given, read back
+unedited and with a raised `input-mean`; the startup lines and `--write-config` in the CLI
+subprocess test.
 
 ### 2.2 `WorkloadSource` - what to send
 
