@@ -21,7 +21,7 @@ light). Three findings:
 |---|---|
 | Server | A hosted OpenAI-compatible API; hardware, batching and routing unknown |
 | Model | A 27B open-weights chat model, thinking off (`--extra-body '{"chat_template_kwargs":{"enable_thinking":false}}'`) |
-| Client | tokstress 0.5.1, Debug build, Apple M2, macOS, over the internet; the runs with prompts over 4,096 tokens used the length-bounds fix from 0.5.2 |
+| Client | tokstress 0.5.1, Debug build (it adds under 1 ms to TTFT, negligible next to 1.5 s and more), Apple M2, macOS, over the internet; the runs with prompts over 4,096 tokens used the length-bounds fix from 0.5.2 |
 | Load | Open loop, `--mode constant_rate`, 0.2-0.4 requests/s, below the account's rate limit |
 | Workload | Synthetic prompts with fresh random words (no cache hits unless shared on purpose), 32-128 output tokens |
 

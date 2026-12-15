@@ -113,6 +113,20 @@ The wheels hold only the native executable (Linux x86-64 with glibc 2.28+, macOS
 - **Docker**: build the image yourself (see [Docker](#docker)).
 - **From source**: as below. How the wheels are built and published: [packaging/README.md](https://github.com/nickKyr/tokstress/blob/main/packaging/README.md).
 
+### Run it
+
+Against a real server, here a local llama.cpp `llama-server` (its output is under
+[Example output](#example-output)):
+
+```bash
+tokstress --url http://localhost:8080/v1 --model qwen2.5-0.5b-instruct \
+    --concurrency 8 --duration 60s --slo-ttft 500ms --slo-tpot 50ms \
+    --output-dir results/readme-example
+```
+
+If the server needs an API key, set `TOKSTRESS_API_KEY` (or `OPENAI_API_KEY`) first. No server at
+hand? Build from source and try the bundled mock server, below.
+
 ### Build from source
 
 ```bash
@@ -129,16 +143,9 @@ Try it against the bundled mock server (no GPU, no API key needed):
 ./build/dev/tokstress --url http://localhost:8000/v1 --model demo --concurrency 32 --duration 30s
 ```
 
-Against a real server, here a local llama.cpp `llama-server` (its output is under
-[Example output](#example-output)):
-
-```bash
-./build/dev/tokstress --url http://localhost:8080/v1 --model qwen2.5-0.5b-instruct \
-    --concurrency 8 --duration 60s --slo-ttft 500ms --slo-tpot 50ms \
-    --output-dir results/readme-example
-```
-
-If the server needs an API key, set `TOKSTRESS_API_KEY` (or `OPENAI_API_KEY`) first.
+The `dev` preset is a Debug build: it adds under 1 ms to each TTFT. For measurements, use the
+installed `tokstress` or a Release build (`cmake --preset release && cmake --build --preset release`,
+then `./build/release/tokstress`).
 
 ## Standalone binaries
 
@@ -188,27 +195,27 @@ xattr -d com.apple.quarantine tokstress-macos-arm64
 ## Example output
 
 ```
-tokstress: http://localhost:8080/v1 model=qwen2.5-0.5b-instruct seed=2788870741556831 (random) api_key=(none)
+tokstress: http://localhost:8080/v1 model=qwen2.5-0.5b-instruct seed=6819227862582658 (random) api_key=(none)
 tokstress: prompts are sized at ~4 characters per token; the summary's "input mean" is the server's count
-[  60.0s /   60.0s] drain  2.4s / 30.0s started=194    completed=194    errors=0    tokens=15148
+[  60.0s /   60.0s] drain  2.4s / 30.0s started=192    completed=192    errors=0    tokens=15291
 
 === tokstress summary ===
-requests: 194 measured, 194 succeeded, 0 truncated, 0 errors (0.00% error rate)
-throughput: 3.23 req/s, 252.5 tok/s (attempted: 3.23 req/s)
-tokens/request: input mean=138.3, output mean=78.1 (max_tokens mean=128.0)
+requests: 192 measured, 192 succeeded, 0 truncated, 0 errors (0.00% error rate)
+throughput: 3.20 req/s, 254.8 tok/s (attempted: 3.20 req/s)
+tokens/request: input mean=138.1, output mean=79.6 (max_tokens mean=128.0)
 cached prompt tokens: mean=23.5, 17.0% of input
-finish: 70 hit length limit, 124 stopped early
-goodput: 2.06%
+finish: 68 hit length limit, 124 stopped early
+goodput: 2.60%
 latency:
-  ttft            mean= 1339.52ms  p50= 1355.81ms  p90= 1838.15ms  p99= 1996.49ms  max= 2004.88ms  (n=194)
-  tpot            mean=   15.60ms  p50=   15.43ms  p90=   17.89ms  p99=   20.28ms  max=   26.08ms  (n=194)
-  itl             mean=   15.54ms  p50=   12.76ms  p90=   15.07ms  p99=   85.00ms  max=  196.21ms  (n=14830)
-  e2e             mean= 2537.43ms  p50= 2634.02ms  p90= 3609.20ms  p99= 3896.51ms  max= 4066.38ms  (n=194)
-  schedule_delay  mean=    0.02ms  p50=    0.02ms  p90=    0.03ms  p99=    0.06ms  max=    0.23ms  (n=194)
+  ttft            mean= 1352.00ms  p50= 1355.81ms  p90= 1865.42ms  p99= 2027.95ms  max= 2107.64ms  (n=192)
+  tpot            mean=   15.23ms  p50=   15.35ms  p90=   17.45ms  p99=   19.78ms  max=   23.27ms  (n=192)
+  itl             mean=   15.25ms  p50=   12.68ms  p90=   14.46ms  p99=   85.46ms  max=  150.47ms  (n=14975)
+  e2e             mean= 2551.72ms  p50= 2520.78ms  p90= 3625.98ms  p99= 3972.01ms  max= 4032.82ms  (n=192)
+  schedule_delay  mean=    0.01ms  p50=    0.01ms  p90=    0.01ms  p99=    0.02ms  max=    0.09ms  (n=192)
 report: results/readme-example/report.html
 ```
 
-*The Quick start command against llama.cpp b12926 (`llama-server --parallel 4`) serving
+*The Quick start command (tokstress 0.5.2 from PyPI) against llama.cpp b12926 (`llama-server --parallel 4`) serving
 Qwen2.5-0.5B-Instruct Q4_K_M on an Apple M2 with 16 GB.*
 
 Plus, in `--output-dir` (default `results/`):
@@ -812,8 +819,8 @@ CI runs the same steps (see [CI pipeline](#ci-pipeline)) and keeps the results a
 
 ## Manual check against a real server
 
-The acceptance criteria require a documented manual run against a real vLLM or llama.cpp server
-(not automatable in CI, which has no GPU). To do this:
+CI has no GPU, so a check against a real vLLM or llama.cpp server is done by hand, with a Release
+build:
 
 ```bash
 ./build/release/tokstress --url http://<your-server>:8000/v1 --model <model> \
