@@ -82,6 +82,17 @@ The full report, with setup, more charts and commands to reproduce:
 [vLLM on a free Kaggle T4](https://github.com/nickKyr/tokstress/blob/main/docs/examples/vllm-kaggle-t4-2026-12-05.md): capacity sweep (1–128
 users), closed vs open loop, the overload point, block-granular prefix caching.
 
+Against a hosted API, one run with random prompt lengths shows what a long prompt costs before the
+first token:
+
+![TTFT against prompt length on a hosted API](https://raw.githubusercontent.com/nickKyr/tokstress/main/docs/examples/images/hosted_ttft_vs_prompt.png)
+
+*A 27B open-weights model behind a hosted OpenAI-compatible API, measured from a Mac over the
+internet.* On the same service, a system prompt that was 97 % served from the prompt cache made the
+first token only 12 % sooner, and about 3 % of streams stalled for seconds mid-answer while every
+median looked healthy:
+[a hosted API](https://github.com/nickKyr/tokstress/blob/main/docs/examples/hosted-api-2026-12-15.md).
+
 ## Quick start
 
 ### Install
