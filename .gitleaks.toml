@@ -1,0 +1,10 @@
+# gitleaks configuration: the default rules, minus known false positives.
+# Single findings are in .gitleaksignore; a `gitleaks:allow` comment marks one line.
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "GitHub Actions cache names (the setup-vcpkg action's cache-key input), not keys"
+regexTarget = "line"
+regexes = ['''^\s*cache-key:\s''']

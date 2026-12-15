@@ -58,13 +58,32 @@ pre-commit run --all-files --hook-stage pre-push   # push checks
 CI runs the same checks, plus the slow tests and a Release build, on Linux. A pull request needs
 them green.
 
+### Secrets
+
+The commit hook runs [gitleaks](https://github.com/gitleaks/gitleaks) on the staged changes and
+refuses a commit that contains an API key, a token or a private key. There is nothing to install:
+`./scripts/bootstrap.sh` (or `pre-commit install`) sets up the hook, and pre-commit downloads and
+builds gitleaks on the first commit, which takes a minute once. CI scans the whole history on
+every push and pull request.
+
+If it stops your commit:
+
+- **A real key:** take it out of the change and pass it through the environment instead
+  (`TOKSTRESS_API_KEY`). If it was ever pushed, revoke it at the provider: removing the commit
+  does not take it back.
+- **A false positive** (a fake key in a test, an identifier that looks random): add a
+  `gitleaks:allow` comment at the end of that line. For a pattern that recurs, add an allowlist to
+  `.gitleaks.toml`; for one finding in a file that cannot have comments, add its fingerprint (from
+  `gitleaks git -v`) to `.gitleaksignore`.
+
 ## Commits and pull requests
 
 - Keep each pull request to one topic, and each commit buildable.
 - Commit messages start with a type: `feat:`, `fix:`, `docs:`, `test:`, `bench:`, `refactor:`,
   `ci:` or `chore:`, followed by a short summary of what changes for a user.
 - Never commit API keys, datasets or large binaries. Put keys in the environment
-  (`TOKSTRESS_API_KEY`) or in an untracked `.env`.
+  (`TOKSTRESS_API_KEY`) or in an untracked `.env`; the gitleaks hook (see [Secrets](#secrets))
+  catches most slips.
 
 ## License
 

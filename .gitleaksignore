@@ -1,0 +1,7 @@
+# Known false positives of gitleaks (https://github.com/gitleaks/gitleaks), by fingerprint
+# (commit:file:rule:line, as `gitleaks git -v` prints it). Mark new ones in the code with a
+# `gitleaks:allow` comment on the line instead; patterns that recur go in .gitleaks.toml.
+
+# The fake key in the test that checks the key never reaches a result file; the line has
+# `gitleaks:allow` now, but the commit that added it did not.
+893749793994461430c6cdff7d31139b4a9a98c8:tests/integration/test_cli_subprocess.cpp:generic-api-key:258

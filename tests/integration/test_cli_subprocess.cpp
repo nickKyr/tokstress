@@ -314,7 +314,7 @@ TEST(CliSubprocess, TheRunsConfigIsWrittenAndTheApiKeyIsInNoConfigFile) {
     const std::string written = (dir / "written.toml").string();
     std::filesystem::create_directories(dir);
     const std::string log = temp_log_path();
-    const std::string key = "TOKSTRESS_API_KEY=sk-secret-key-in-the-env";
+    const std::string key = "TOKSTRESS_API_KEY=sk-secret-key-in-the-env";  // gitleaks:allow
     const std::string args = "--url " + server.base_url() +
                              "/v1 --model m --concurrency 2 --duration 300ms --no-progress "
                              "--output-dir " +
