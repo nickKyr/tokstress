@@ -64,16 +64,11 @@ using namespace asio::experimental::awaitable_operators;
         return std::nullopt;
     }
     std::size_t value = 0;
-    for (char c : s) {
-        const int digit = std::isxdigit(static_cast<unsigned char>(c)) != 0
-                              ? (std::isdigit(static_cast<unsigned char>(c)) != 0
-                                     ? c - '0'
-                                     : std::tolower(static_cast<unsigned char>(c)) - 'a' + 10)
-                              : -1;
-        if (digit < 0) {
-            return std::nullopt;
-        }
-        value = value * 16 + static_cast<std::size_t>(digit);
+    const auto* const end = s.data() + s.size();
+    const auto res = std::from_chars(s.data(), end, value, 16);
+    // Not hex, or too large for size_t (from_chars reports it instead of wrapping around).
+    if (res.ec != std::errc{} || res.ptr != end) {
+        return std::nullopt;
     }
     return value;
 }

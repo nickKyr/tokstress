@@ -73,13 +73,16 @@ const TestCertificate& certificate() {
 
 /// Connects to a one-shot TLS server presenting `certificate()` and returns the client's handshake
 /// result, as `Http1Client` would see it, for server name `host`. `trust` adds the certificate to
-/// the client's trusted CAs.
-asio::error_code handshake(const std::string& host, bool trust = true) {
+/// the client's trusted CAs. `sni`, if given, receives the server name the server was sent
+/// (nullopt: none).
+asio::error_code handshake(const std::string& host, bool trust = true,
+                           std::optional<std::string>* sni = nullptr) {
     asio::io_context io;
     asio::ip::tcp::acceptor acceptor(io, {asio::ip::make_address("127.0.0.1"), 0});
     const auto port = acceptor.local_endpoint().port();
 
-    std::thread server([&acceptor, &cert = certificate()] {
+    std::optional<std::string> seen_sni;
+    std::thread server([&acceptor, &seen_sni, &cert = certificate()] {
         asio::ssl::context ctx(asio::ssl::context::tls_server);
         ctx.use_certificate(asio::buffer(cert.cert_pem), asio::ssl::context::pem);
         ctx.use_private_key(asio::buffer(cert.key_pem), asio::ssl::context::pem);
@@ -90,6 +93,10 @@ asio::error_code handshake(const std::string& host, bool trust = true) {
         }
         asio::ssl::stream<asio::ip::tcp::socket> stream(std::move(socket), ctx);
         stream.handshake(asio::ssl::stream_base::server, ec);  // fails if the client rejects us
+        if (const char* name =
+                SSL_get_servername(stream.native_handle(), TLSEXT_NAMETYPE_host_name)) {
+            seen_sni = name;
+        }
     });
 
     asio::ssl::context client_ctx(asio::ssl::context::tls_client);
@@ -106,6 +113,9 @@ asio::error_code handshake(const std::string& host, bool trust = true) {
     io.run();
     tls.close();
     server.join();
+    if (sni != nullptr) {
+        *sni = seen_sni;
+    }
     EXPECT_TRUE(result.has_value());
     return result.value_or(asio::error::operation_aborted);
 }
@@ -123,6 +133,14 @@ TEST(TlsVerification, RejectsATrustedCertificateForAnotherHost) {
     ASSERT_TRUE(ec);
     EXPECT_EQ(ec.category(), asio::error::get_ssl_category()) << ec.message();
     EXPECT_TRUE(handshake("127.0.0.2")) << "another IP address";
+}
+
+TEST(TlsVerification, SendsTheHostNameButNoIpAddressAsSni) {
+    std::optional<std::string> sni;
+    EXPECT_FALSE(handshake("localhost", true, &sni));
+    EXPECT_EQ(sni, "localhost");
+    EXPECT_FALSE(handshake("127.0.0.1", true, &sni));
+    EXPECT_EQ(sni, std::nullopt) << "RFC 6066 does not allow an IP address in SNI";
 }
 
 TEST(TlsVerification, RejectsAnUntrustedCertificate) {

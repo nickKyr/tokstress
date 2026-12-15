@@ -2,6 +2,18 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- HTTPS to an IP address (`--url https://10.0.0.5/v1`) no longer sends the address as the TLS
+  server name (SNI), which RFC 6066 does not allow and strict servers reject. Host names are sent
+  as before.
+- A chunk size too large for the client (more than 64 bits) is a malformed response; it used to
+  wrap around and end the response early.
+- Any unexpected error ends in `error: ...` and exit code 1, never an abort; so does a mock server
+  whose port is in use.
+
 ## [0.5.2] - 2026-12-15
 
 ### Fixed

@@ -143,6 +143,15 @@ TEST(StreamFraming, BareLfInTheHttpFramingAndCrlfInTheStream) {
     expect_all(replay(chunked_response(body, 100, "\n")), ErrorKind::None);
 }
 
+TEST(StreamFraming, AChunkSizeTooLargeForSizeTIsMalformed) {
+    // 17 hex digits: 2^64, which used to wrap around to 0 and end the body early and quietly.
+    char size[32];
+    std::snprintf(size, sizeof size, "%zx", kToken.size());
+    const std::string raw = sse_headers() + "Transfer-Encoding: chunked\r\n\r\n" + size + "\r\n" +
+                            kToken + "\r\n" + "10000000000000000\r\n" + kDone + "\r\n0\r\n\r\n";
+    expect_all(replay(raw), ErrorKind::MalformedResponse);
+}
+
 TEST(StreamFraming, ContentLengthAndCloseDelimitedBodies) {
     const std::string body = kToken + kFinish + kUsage + kDone;
     expect_all(replay(sse_headers() + "Content-Length: " + std::to_string(body.size()) +

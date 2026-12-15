@@ -3,6 +3,7 @@
 #include <asio.hpp>
 #include <asio/ssl.hpp>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace tokstress::net {
@@ -63,6 +64,17 @@ private:
     asio::ip::tcp::socket socket_;
 };
 
+/// Whether a TLS connection to `host` names it in SNI: a DNS name does, an IP address (v4, or v6
+/// with or without brackets) does not (RFC 6066 3).
+[[nodiscard]] inline bool sends_sni(std::string_view host) {
+    if (host.size() >= 2 && host.front() == '[' && host.back() == ']') {
+        host = host.substr(1, host.size() - 2);
+    }
+    asio::error_code ec;
+    (void)asio::ip::make_address(host, ec);
+    return static_cast<bool>(ec);
+}
+
 class TlsStream final : public IStream {
 public:
     TlsStream(asio::ip::tcp::socket socket, asio::ssl::context& ctx)
@@ -71,10 +83,15 @@ public:
     /// Fails unless the server's certificate chains to a trusted CA (the context's `verify_peer`)
     /// and is for `sni_host`: one of its DNS names, or its IP address for an IP literal.
     asio::awaitable<asio::error_code> async_handshake(const std::string& sni_host) override {
-        // SNI must be set before the handshake so virtual-hosted servers present the right cert.
-        // Spelled out because the SSL_set_tlsext_host_name() macro contains an old-style cast.
-        ::SSL_ctrl(stream_.native_handle(), SSL_CTRL_SET_TLSEXT_HOSTNAME, TLSEXT_NAMETYPE_host_name,
-                   const_cast<char*>(sni_host.c_str()));
+        // SNI must be set before the handshake so virtual-hosted servers present the right cert,
+        // and only for a DNS name: RFC 6066 3 does not allow an IP address in it.
+        if (sends_sni(sni_host)) {
+            // Spelled out because the SSL_set_tlsext_host_name() macro has an old-style cast;
+            // OpenSSL's C API takes the name as void* but does not modify it.
+            ::SSL_ctrl(stream_.native_handle(), SSL_CTRL_SET_TLSEXT_HOSTNAME,
+                       TLSEXT_NAMETYPE_host_name,
+                       const_cast<char*>(sni_host.c_str()));  // NOLINT(*-const-cast)
+        }
         // A valid chain alone is not enough: any CA-signed certificate, for any site, has one.
         asio::error_code verify_ec;
         stream_.set_verify_callback(asio::ssl::host_name_verification(sni_host), verify_ec);

@@ -6,7 +6,9 @@
 
 #include "tokstress/mock/mock_server.hpp"
 
-int main(int argc, char** argv) {
+namespace {
+
+int run(int argc, char** argv) {
     // Writing to a socket whose peer has already reset the connection raises SIGPIPE on BSD/macOS;
     // the default disposition terminates the process outright, bypassing every try/catch. Every
     // long-running network server needs this.
@@ -72,15 +74,29 @@ int main(int argc, char** argv) {
 
     tokstress::mock::MockServer server(cfg);
     server.start(port);
-    std::cout << "tokstress-mock-server listening on " << server.base_url() << std::endl;
-    std::cout << "  POST " << server.base_url() << "/v1/chat/completions" << std::endl;
-    std::cout << "  GET  " << server.base_url() << "/__stats" << std::endl;
-    std::cout << "  GET  " << server.base_url() << "/__send_delay" << std::endl;
-    std::cout << "Press Ctrl+C to stop." << std::endl;
+    std::cout << "tokstress-mock-server listening on " << server.base_url() << '\n';
+    std::cout << "  POST " << server.base_url() << "/v1/chat/completions" << '\n';
+    std::cout << "  GET  " << server.base_url() << "/__stats" << '\n';
+    std::cout << "  GET  " << server.base_url() << "/__send_delay" << '\n';
+    std::cout << "Press Ctrl+C to stop.\n" << std::flush;  // scripts wait for these lines
 
     // The server's own io_context runs on its internal thread (MockServer::start); block the
     // main thread here forever rather than returning, which would destroy the server.
     for (;;) {
         std::this_thread::sleep_for(std::chrono::hours(24));
     }
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    // A port already in use, for one, ends in a message and exit code 1, not std::terminate().
+    try {
+        return run(argc, argv);
+    } catch (const std::exception& e) {
+        std::cerr << "tokstress-mock-server: error: " << e.what() << '\n';
+    } catch (...) {
+        std::cerr << "tokstress-mock-server: error: unknown exception\n";
+    }
+    return 1;
 }

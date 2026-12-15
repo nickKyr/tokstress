@@ -2,6 +2,7 @@
 
 #include "tokstress/net/http1_client.hpp"
 #include "tokstress/net/http_request.hpp"
+#include "tokstress/net/stream.hpp"
 
 using namespace tokstress::net;
 
@@ -74,4 +75,15 @@ TEST(ClassifyConnectError, IsConnectError) {
     EXPECT_FALSE(is_connect_error(ErrorKind::None));
     EXPECT_FALSE(is_connect_error(ErrorKind::NoResponse));
     EXPECT_FALSE(is_connect_error(ErrorKind::ConnectionWaitTimeout));
+}
+
+TEST(SendsSni, ForDnsNamesOnly) {
+    EXPECT_TRUE(sends_sni("localhost"));
+    EXPECT_TRUE(sends_sni("api.example.com"));
+    EXPECT_TRUE(sends_sni("10.0.0.5.nip.io")) << "a DNS name that contains an address";
+    EXPECT_FALSE(sends_sni("10.0.0.5"));
+    EXPECT_FALSE(sends_sni("127.0.0.1"));
+    EXPECT_FALSE(sends_sni("::1"));
+    EXPECT_FALSE(sends_sni("[::1]")) << "as an IPv6 host is written in a URL";
+    EXPECT_FALSE(sends_sni("[2001:db8::1]"));
 }

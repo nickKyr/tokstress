@@ -179,9 +179,8 @@ void print_sweep_plan(const tokstress::RunConfig& cfg, const std::vector<double>
     return result.failed() ? exit_code::kFailure : exit_code::kSuccess;
 }
 
-}  // namespace
-
-int main(int argc, char** argv) {
+/// Everything `main` does; any exception that gets out is caught there.
+int run(int argc, char** argv) {
     using namespace tokstress;
 
     // `tokstress report <dir>` has its own arguments: the run's are not parsed at all.
@@ -228,10 +227,19 @@ int main(int argc, char** argv) {
         std::cerr << "tokstress: warning: " << *warning << '\n';
     }
 
+    return cfg.sweep.enabled() ? run_sweep(cfg) : run_single(cfg);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    // Whatever goes wrong ends in a message and exit code 1, never std::terminate().
     try {
-        return cfg.sweep.enabled() ? run_sweep(cfg) : run_single(cfg);
+        return run(argc, argv);
     } catch (const std::exception& e) {
         std::cerr << "error: " << e.what() << '\n';
-        return exit_code::kFailure;
+    } catch (...) {
+        std::cerr << "error: unknown exception\n";
     }
+    return tokstress::exit_code::kFailure;
 }
