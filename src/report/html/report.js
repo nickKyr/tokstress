@@ -1,4 +1,4 @@
-/* tokstress report: builds the page from the embedded data (docs/design.md 10.3). Numbers are
+/* tokstress report: builds the page from the embedded data. Numbers are
    rounded as in the terminal's summary table, so the page and the terminal agree. */
 "use strict";
 

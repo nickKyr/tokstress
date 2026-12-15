@@ -1,7 +1,7 @@
-// Building the HTML report at the end of a run, data and page (docs/design.md 10.1 and 10.4): time
+// Building the HTML report at the end of a run, data and page: time
 // and size for a 1-minute run at 1,000 req/s and for 1 million requests over an hour. Off the
-// measured path: it runs after the run has ended, but it must stay fast (spec: under 2 s for 1
-// million requests).
+// measured path: it runs after the run has ended, but it must stay fast (under 2 s for 1 million
+// requests).
 #include <benchmark/benchmark.h>
 
 #include <chrono>

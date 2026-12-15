@@ -129,7 +129,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   starting if the highest level needs more connections than `ulimit -n` allows. See "Sweep mode" in
   the README.
 - `tools/plot_sweep.py`: charts a sweep (throughput, TTFT, goodput per level, with the knee) from
-  its `sweep.json`. First real-server sweep: `docs/examples/llamacpp-sweep-mac-2026-12-10.md`.
+  its `sweep.json`.
 - Mock server: `--max-parallel N` (`MockConfig::max_parallel`) generates at most N responses at
   once and queues the rest, like llama.cpp's `--parallel`, so its TTFT grows with the load.
 

@@ -2,8 +2,7 @@
 
 // The client's overhead against the mock, computed exactly from the per-request records instead
 // of from the summary's histogram p50, whose 3 significant figures make it move in steps (0.262 ms
-// at a 500 ms TTFT). Used by the accuracy tests and bench_e2e_overhead (docs/design.md 5, "Exact
-// overhead").
+// at a 500 ms TTFT). Used by the accuracy tests and bench_e2e_overhead.
 
 #include <algorithm>
 #include <cstddef>

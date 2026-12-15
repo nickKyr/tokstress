@@ -1,4 +1,4 @@
-# Opens HTML reports in headless Chromium, Firefox and WebKit (docs/design.md 10.12, D8): pages
+# Opens HTML reports in headless Chromium, Firefox and WebKit: pages
 # rebuilt by `tokstress report` from the committed fixtures (a run, an older run without timelines,
 # a summary-only run and a sweep) and the page of a run whose requests all failed. Fails on any
 # console error or warning, exception or network request, or a page that does not finish rendering.

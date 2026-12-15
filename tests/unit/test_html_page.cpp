@@ -16,7 +16,7 @@
 #include "tokstress/report/html_page.hpp"
 #include "tokstress/report/report_data.hpp"
 
-// The HTML report's page (docs/design.md 10.8, 10.9): the data block cannot be broken out of, the
+// The HTML report's page: the data block cannot be broken out of, the
 // Content-Security-Policy admits exactly the page's own script and styles, and nothing can load
 // from anywhere.
 

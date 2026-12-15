@@ -9,9 +9,10 @@
 #include "tokstress/backend/openai_chat_adapter.hpp"
 #include "tokstress/sse/sse_event_assembler.hpp"
 
-// A real stream from a router (TokenLab, curl capture of the body), with `id:` after every event,
-// `event: done` before `data: [DONE]`, finish_reason in an earlier chunk than usage, and a second
-// usage chunk from another backend with `delta: {}` and `finish_reason: null`.
+// A stream shaped like one from a router in front of several backends (modelled on a real capture):
+// `id:` after every event, `event: done` before `data: [DONE]`, finish_reason in an earlier chunk
+// than usage, and a second usage chunk from another backend with `delta: {}` and
+// `finish_reason: null`. One token is multi-byte UTF-8, so byte-wise reads split a character.
 
 using namespace tokstress;
 
@@ -83,25 +84,25 @@ Totals totals_of(const std::vector<Event>& events) {
 
 }  // namespace
 
-TEST(TokenLabFixture, ParsesCompletely) {
-    const auto events = events_of(fixture("tokenlab_nothink_stream.txt"));
-    ASSERT_EQ(events.size(), 133U);
+TEST(RouterStreamFixture, ParsesCompletely) {
+    const auto events = events_of(fixture("router_stream.txt"));
+    ASSERT_EQ(events.size(), 9U);
     EXPECT_EQ(events.back().data, "[DONE]");
     EXPECT_EQ(events.back().event, "done") << "an event name does not hide [DONE]";
     const auto t = totals_of(events);
     EXPECT_EQ(t.malformed, 0);
-    EXPECT_EQ(t.content_events, 128) << "the first chunk's empty content is no token";
+    EXPECT_EQ(t.content_events, 4) << "the first chunk's empty content is no token";
     EXPECT_TRUE(t.done);
     EXPECT_EQ(t.finish, FinishReason::Length)
         << "kept, though a later chunk has finish_reason null";
     ASSERT_TRUE(t.usage);
-    EXPECT_EQ(t.usage->prompt_tokens, 19U);
-    EXPECT_EQ(t.usage->completion_tokens, 128U);
-    EXPECT_EQ(t.cached, 0U);
+    EXPECT_EQ(t.usage->prompt_tokens, 12U);
+    EXPECT_EQ(t.usage->completion_tokens, 4U);
+    EXPECT_EQ(t.cached, 8U);
 }
 
-TEST(TokenLabFixture, SameEventsWhereverTheReadsEnd) {
-    const std::string stream = fixture("tokenlab_nothink_stream.txt");
+TEST(RouterStreamFixture, SameEventsWhereverTheReadsEnd) {
+    const std::string stream = fixture("router_stream.txt");
     const auto whole = events_of(stream);
     for (std::size_t cut = 1; cut < stream.size(); ++cut) {
         ASSERT_EQ(events_of(stream, {cut}), whole) << "split at byte " << cut;
@@ -113,8 +114,8 @@ TEST(TokenLabFixture, SameEventsWhereverTheReadsEnd) {
     EXPECT_EQ(events_of(stream, every_byte), whole) << "one byte per read";
 }
 
-TEST(TokenLabFixture, SameEventsWithCrlfOrCrLineEndings) {
-    const std::string stream = fixture("tokenlab_nothink_stream.txt");
+TEST(RouterStreamFixture, SameEventsWithCrlfOrCrLineEndings) {
+    const std::string stream = fixture("router_stream.txt");
     const auto whole = events_of(stream);
     for (const std::string_view ending : {"\r\n", "\r"}) {
         const std::string converted = replace_all(stream, "\n", ending);

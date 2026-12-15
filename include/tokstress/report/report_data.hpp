@@ -17,7 +17,7 @@
 #include "tokstress/stats/summary.hpp"
 #include "tokstress/time.hpp"
 
-// The data of the HTML report (docs/design.md section 10.3): one JSON object, built after the run
+// The data of the HTML report: one JSON object, built after the run
 // from what tokstress already has. No HTML here.
 
 namespace tokstress::report {
@@ -106,7 +106,7 @@ inline constexpr std::int64_t kMinBuckets = 10;
 inline constexpr std::uint64_t kRequestsPerBucket = 20;
 
 /// The bucket size in ms for a timeline from `first_ms` to `last_ms` with `requests` scheduled in
-/// it (docs/design.md 10.4). Sizes are 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 30, 60, 120, 300, 600, ...
+/// it. Sizes are 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 30, 60, 120, 300, 600, ...
 /// s, at most 1,000 buckets, and at least 1 s for spans of 20 s or more. Of these: the smallest
 /// with at least 20 requests per bucket on average; but if that leaves fewer than 10 buckets, the
 /// largest that still has 10 (the smallest allowed if none has). Buckets are aligned to the

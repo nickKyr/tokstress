@@ -7,7 +7,7 @@
 #include "tokstress/report/report_data.hpp"
 #include "tokstress/stats/summary.hpp"
 
-// `tokstress report <results-dir>` (docs/design.md 10.11): builds report.html again from the files
+// `tokstress report <results-dir>`: builds report.html again from the files
 // a run or a sweep wrote, for older results too.
 
 namespace tokstress::report {

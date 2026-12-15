@@ -28,9 +28,8 @@ the bundled mock server: see [Build from source](README.md#build-from-source).
 
 ## Making a change
 
-- **Design first for new features.** Describe the change in [docs/design.md](docs/design.md) (and
-  the PlantUML diagrams in `docs/diagrams/` if the structure changes), and get it reviewed in the
-  issue or pull request before implementing it.
+- **Describe new features first.** For a new feature, open an issue or a draft pull request
+  describing it before writing the code.
 - **Tests.** Every public function gets GoogleTest unit tests in `tests/`, including edge cases
   and error paths. Tests that take long or depend on timing carry the ctest labels `slow`,
   `timing` or `accuracy`.

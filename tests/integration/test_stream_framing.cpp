@@ -125,13 +125,13 @@ void expect_all(const Result& r, ErrorKind kind) {
 
 }  // namespace
 
-TEST(StreamFraming, TheTokenLabCaptureInTinyChunksAndReads) {
-    const auto r = replay(chunked_response(fixture("tokenlab_nothink_stream.txt"), 7), 61);
+TEST(StreamFraming, ARouterStreamInTinyChunksAndReads) {
+    const auto r = replay(chunked_response(fixture("router_stream.txt"), 7), 61);
     expect_all(r, ErrorKind::None);
     for (const auto& rec : r.records) {
-        EXPECT_EQ(rec.output_tokens, 128U);
-        EXPECT_EQ(rec.prompt_tokens, 19U);
-        EXPECT_EQ(rec.content_events, 128U);
+        EXPECT_EQ(rec.output_tokens, 4U);
+        EXPECT_EQ(rec.prompt_tokens, 12U);
+        EXPECT_EQ(rec.content_events, 4U);
         EXPECT_FALSE(rec.tokens_estimated);
         EXPECT_EQ(rec.finish_reason, FinishReason::Length);
         EXPECT_TRUE(rec.ttft());
@@ -139,7 +139,7 @@ TEST(StreamFraming, TheTokenLabCaptureInTinyChunksAndReads) {
 }
 
 TEST(StreamFraming, BareLfInTheHttpFramingAndCrlfInTheStream) {
-    const std::string body = replace_all(fixture("tokenlab_nothink_stream.txt"), "\n", "\r\n");
+    const std::string body = replace_all(fixture("router_stream.txt"), "\n", "\r\n");
     expect_all(replay(chunked_response(body, 100, "\n")), ErrorKind::None);
 }
 

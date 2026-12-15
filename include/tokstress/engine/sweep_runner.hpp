@@ -12,7 +12,7 @@
 #include "tokstress/config.hpp"
 #include "tokstress/stats/summary.hpp"
 
-// Sweep mode (docs/design.md 2.11): one complete run per load level, from low to high, stopping at
+// Sweep mode: one complete run per load level, from low to high, stopping at
 // the knee. The runs themselves are ordinary `Engine::run()`s; this file only derives each step's
 // configuration, decides whether to continue and picks the knee.
 

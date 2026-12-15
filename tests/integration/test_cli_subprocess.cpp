@@ -498,7 +498,7 @@ TEST(CliSubprocess, InvalidSweepFailsValidationWithExitTwo) {
     std::filesystem::remove(log);
 }
 
-// --- report.html (docs/design.md 10.1, 10.10) --------------------------------------------------
+// --- report.html ---------------------------------------------------------------------------------
 
 namespace {
 

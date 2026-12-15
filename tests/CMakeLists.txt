@@ -105,7 +105,6 @@ set(slow_tests
     RequestTimeout.StallInEveryResponsePhase
     StaleConnection.IdleCloseIsRetriedOnAFreshConnection
     SweepAgainstFourSlots.*
-    TokenLabFixture.SameEventsWhereverTheReadsEnd
     WarmupExclusionIntegration.SlowWarmupDoesNotAffectMeasuredStatistics)
 list(JOIN slow_tests ":" slow_filter)
 # Tests whose checks depend on how fast the machine runs them (an upper limit on

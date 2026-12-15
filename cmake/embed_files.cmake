@@ -1,6 +1,6 @@
-# Embeds files into a C++ header as byte arrays, for the HTML report's page
-# (docs/design.md 10.8). Run by a custom command at build time, so the files
-# stay ordinary files in the repository:
+# Embeds files into a C++ header as byte arrays, for the HTML report's page. Run
+# by a custom command at build time, so the files stay ordinary files in the
+# repository:
 #
 # cmake -DOUTPUT=<header> -DINPUT_DIR=<dir> -DFILES="a.html|b.css"
 # -DNAMESPACE=ns -P embed_files.cmake

@@ -13,7 +13,7 @@
 
 namespace tokstress::report {
 
-/// Writes a run's report.html (docs/design.md 10.1). `make_run_reporter()` adds it last, so it runs
+/// Writes a run's report.html. `make_run_reporter()` adds it last, so it runs
 /// after the engine has stopped and every other output is written. A page that cannot be built or
 /// written costs one warning on stderr and nothing else: `on_finish()` never throws, and no
 /// half-written file is left. Off with `RunConfig::html == false` (`--no-html`).

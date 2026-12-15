@@ -1,5 +1,5 @@
-/* tokstress report: a small SVG chart module shared by every chart on the page (docs/design.md
-   10.7). Three kinds only: line, bar (stacked) and histogram, sharing one frame (axes with nice
+/* tokstress report: a small SVG chart module shared by every chart on the page.
+   Three kinds only: line, bar (stacked) and histogram, sharing one frame (axes with nice
    ticks, linear or log x), one tooltip and one "show as table". Text is only ever set with
    textContent; nothing is fetched. */
 "use strict";

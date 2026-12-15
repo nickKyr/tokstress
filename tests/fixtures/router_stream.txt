@@ -1,0 +1,28 @@
+data: {"id":"chatcmpl-0001","object":"chat.completion.chunk","created":1700000000,"model":"example-model","choices":[{"index":0,"delta":{"reasoning_content":null,"role":"assistant","content":""},"logprobs":null,"finish_reason":null,"matched_stop":null}]}
+id: 0
+
+data: {"id":"chatcmpl-0001","object":"chat.completion.chunk","created":1700000000,"model":"example-model","choices":[{"index":0,"delta":{"reasoning_content":null,"content":"Load"},"logprobs":null,"finish_reason":null,"matched_stop":null}]}
+id: 1
+
+data: {"id":"chatcmpl-0001","object":"chat.completion.chunk","created":1700000000,"model":"example-model","choices":[{"index":0,"delta":{"reasoning_content":null,"content":" testing"},"logprobs":null,"finish_reason":null,"matched_stop":null}]}
+id: 2
+
+data: {"id":"chatcmpl-0001","object":"chat.completion.chunk","created":1700000000,"model":"example-model","choices":[{"index":0,"delta":{"reasoning_content":null,"content":"\n-"},"logprobs":null,"finish_reason":null,"matched_stop":null}]}
+id: 3
+
+data: {"id":"chatcmpl-0001","object":"chat.completion.chunk","created":1700000000,"model":"example-model","choices":[{"index":0,"delta":{"reasoning_content":null,"content":" café"},"logprobs":null,"finish_reason":null,"matched_stop":null}]}
+id: 4
+
+data: {"id":"chatcmpl-0001","object":"chat.completion.chunk","created":1700000000,"model":"example-model","choices":[{"index":0,"delta":{"reasoning_content":null},"logprobs":null,"finish_reason":"length","matched_stop":null}]}
+id: 5
+
+data: {"id":"chatcmpl-0001","object":"chat.completion.chunk","created":1700000000,"model":"example-model","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":4,"total_tokens":16,"reasoning_tokens":0,"prompt_tokens_details":{"cached_tokens":8}}}
+id: 6
+
+data: {"id":"chatcmpl-0002","object":"chat.completion.chunk","created":1700000001,"model":"example-model","choices":[{"index":0,"delta":{},"finish_reason":null}],"usage":{"prompt_tokens":12,"completion_tokens":4,"total_tokens":16,"prompt_tokens_details":{"cached_tokens":8,"cache_write_tokens":0},"cost":1e-05,"completion_tokens_details":{"reasoning_tokens":0}}}
+id: 7
+
+event: done
+data: [DONE]
+id: 8
+

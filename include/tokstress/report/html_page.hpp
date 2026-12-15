@@ -4,7 +4,7 @@
 #include <string>
 #include <string_view>
 
-// The HTML report's page (docs/design.md 10.7-10.9): the embedded template, styles and script,
+// The HTML report's page: the embedded template, styles and script,
 // and the report data (report_data.hpp) in a JSON block.
 
 namespace tokstress::report {

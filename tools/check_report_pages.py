@@ -1,6 +1,6 @@
 """Open tokstress report pages in Chromium, Firefox and WebKit and fail on any problem.
 
-Used by .github/workflows/report-browser.yml (docs/design.md 10.12), and by hand:
+Used by .github/workflows/report-browser.yml, and by hand:
 
     pip install -r requirements-ci.txt && playwright install chromium firefox webkit
     python tools/check_report_pages.py --screenshots shots results/run/report.html ...

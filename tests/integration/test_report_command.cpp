@@ -21,7 +21,7 @@
 #include "tokstress/report/multi_reporter.hpp"
 #include "tokstress/report/report_command.hpp"
 
-// `tokstress report <dir>` (docs/design.md 10.11) on the committed results in
+// `tokstress report <dir>` on the committed results in
 // tests/fixtures/report_dirs: a run and a sweep recorded with this version, and variants derived
 // from them as older versions wrote them (see each test).
 

@@ -20,7 +20,7 @@ MultiReporter make_run_reporter(bool summary_table, std::optional<SweepStepLink>
     reporter.add(std::make_unique<JsonSummaryReporter>());
     reporter.add(std::make_unique<JsonlRawReporter>());
     reporter.add(std::make_unique<CsvReporter>());
-    // Last: after the run has ended and every other output is written (docs/design.md 10.1).
+    // Last: after the run has ended and every other output is written.
     reporter.add(std::make_unique<HtmlReporter>(std::move(sweep_step)));
     return reporter;
 }

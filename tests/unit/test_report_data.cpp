@@ -15,7 +15,7 @@
 #include "tokstress/stats/aggregator.hpp"
 #include "tokstress/stats/histogram.hpp"
 
-// The HTML report's data (docs/design.md 10.3-10.6), compared with golden files in
+// The HTML report's data, compared with golden files in
 // tests/fixtures/report/. After an intended change, regenerate them with
 //   TOKSTRESS_UPDATE_GOLDEN=1 ./build/dev/tests/tokstress_tests --gtest_filter='ReportData*'
 // and review the diff.
@@ -145,7 +145,7 @@ void golden_text(const json& j, std::string& out, int indent) {
 }
 
 /// With TOKSTRESS_REPORT_PAGES=<dir>, the page of each case is also written there, to look at in a
-/// browser (and for the browser test, docs/design.md 10.12).
+/// browser (and for the browser test).
 void write_page(const json& data, const std::string& name) {
     if (const char* dir = std::getenv("TOKSTRESS_REPORT_PAGES")) {
         std::filesystem::create_directories(dir);
