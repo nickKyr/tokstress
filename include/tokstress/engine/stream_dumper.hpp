@@ -23,6 +23,8 @@ public:
 
     StreamDumper(const StreamDumper&) = delete;
     StreamDumper& operator=(const StreamDumper&) = delete;
+    StreamDumper(StreamDumper&&) = delete;
+    StreamDumper& operator=(StreamDumper&&) = delete;
 
     /// Queues `bytes` for `DIR/<seq>.http`; never blocks on I/O.
     void submit(std::uint64_t seq, std::string bytes);

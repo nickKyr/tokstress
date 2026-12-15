@@ -28,11 +28,19 @@ struct ProgressSnapshot {
 /// implements what it cares about.
 class Reporter {
 public:
+    Reporter() = default;
     virtual ~Reporter() = default;
     virtual void on_run_start(const RunConfig& /*config*/) {}
     virtual void on_progress(const ProgressSnapshot& /*snapshot*/) {}
     virtual void on_finish(const stats::RunSummary& /*summary*/,
                            std::span<const stats::RequestRecord> /*records*/) {}
+
+protected:
+    // Not through the interface (that would slice), only by a derived class (C.67).
+    Reporter(const Reporter&) = default;
+    Reporter& operator=(const Reporter&) = default;
+    Reporter(Reporter&&) = default;
+    Reporter& operator=(Reporter&&) = default;
 };
 
 }  // namespace tokstress::report

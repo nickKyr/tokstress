@@ -17,6 +17,7 @@ using IoResult = std::pair<asio::error_code, std::size_t>;
 /// implement the same seam one level up, over whichever `IStream` it opens.
 class IStream {
 public:
+    IStream() = default;
     virtual ~IStream() = default;
 
     /// No-op for plain TCP. For TLS, sets SNI to `sni_host` and performs the handshake.
@@ -24,6 +25,13 @@ public:
     virtual asio::awaitable<IoResult> async_read_some(asio::mutable_buffer buf) = 0;
     virtual asio::awaitable<IoResult> async_write_some(asio::const_buffer buf) = 0;
     virtual void close() = 0;
+
+protected:
+    // Not through the interface (that would slice), only by a derived class (C.67).
+    IStream(const IStream&) = default;
+    IStream& operator=(const IStream&) = default;
+    IStream(IStream&&) = default;
+    IStream& operator=(IStream&&) = default;
 };
 
 class TcpStream final : public IStream {

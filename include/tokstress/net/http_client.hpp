@@ -42,6 +42,7 @@ struct SendDeadlines {
 /// behind this same interface with no change to `ConnectionPool` or `Worker`.
 class HttpClient {
 public:
+    HttpClient() = default;
     virtual ~HttpClient() = default;
 
     /// Connects (and TLS-handshakes) if not already connected. Returns the failure reason, or
@@ -63,6 +64,13 @@ public:
 
     [[nodiscard]] virtual bool is_open() const = 0;
     virtual void close() = 0;
+
+protected:
+    // Not through the interface (that would slice), only by a derived class (C.67).
+    HttpClient(const HttpClient&) = default;
+    HttpClient& operator=(const HttpClient&) = default;
+    HttpClient(HttpClient&&) = default;
+    HttpClient& operator=(HttpClient&&) = default;
 };
 
 }  // namespace tokstress::net

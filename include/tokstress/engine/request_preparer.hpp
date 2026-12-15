@@ -45,6 +45,8 @@ public:
 
     RequestPreparer(const RequestPreparer&) = delete;
     RequestPreparer& operator=(const RequestPreparer&) = delete;
+    RequestPreparer(RequestPreparer&&) = delete;
+    RequestPreparer& operator=(RequestPreparer&&) = delete;
 
     /// Starts the thread; call once, before the first `pop()`.
     void start();

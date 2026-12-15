@@ -36,6 +36,7 @@ struct StreamEvent {
 /// request.
 class BackendAdapter {
 public:
+    BackendAdapter() = default;
     virtual ~BackendAdapter() = default;
 
     virtual void build_request(const workload::GeneratedRequest& req, const std::string& model,
@@ -43,6 +44,13 @@ public:
                                net::HttpRequest& out) const = 0;
 
     [[nodiscard]] virtual StreamEvent parse_event(std::string_view data) const = 0;
+
+protected:
+    // Not through the interface (that would slice), only by a derived class (C.67).
+    BackendAdapter(const BackendAdapter&) = default;
+    BackendAdapter& operator=(const BackendAdapter&) = default;
+    BackendAdapter(BackendAdapter&&) = default;
+    BackendAdapter& operator=(BackendAdapter&&) = default;
 };
 
 }  // namespace tokstress::backend

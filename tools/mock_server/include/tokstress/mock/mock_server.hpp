@@ -136,6 +136,8 @@ public:
 
     MockServer(const MockServer&) = delete;
     MockServer& operator=(const MockServer&) = delete;
+    MockServer(MockServer&&) = delete;
+    MockServer& operator=(MockServer&&) = delete;
 
     /// Starts listening on an ephemeral port (or `port` if nonzero) and spawns its own thread.
     void start(unsigned short port = 0);

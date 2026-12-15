@@ -182,6 +182,8 @@ asio::awaitable<void> MockServer::token_delay(Duration d) {
         ~Registration() { set.erase(it); }
         Registration(const Registration&) = delete;
         Registration& operator=(const Registration&) = delete;
+        Registration(Registration&&) = delete;
+        Registration& operator=(Registration&&) = delete;
     };
     asio::steady_timer timer(io_context_);
     timer.expires_after(d);
@@ -224,6 +226,8 @@ asio::awaitable<std::uint64_t> MockServer::acquire_slot() {
         }
         Registration(const Registration&) = delete;
         Registration& operator=(const Registration&) = delete;
+        Registration(Registration&&) = delete;
+        Registration& operator=(Registration&&) = delete;
     };
     const Registration registration(slot_waiters_, &timer);
     co_await timer.async_wait(asio::as_tuple(asio::use_awaitable));
@@ -285,6 +289,8 @@ asio::awaitable<void> MockServer::serve_connection(asio::ip::tcp::socket socket)
         ~Registration() { set.erase(socket); }
         Registration(const Registration&) = delete;
         Registration& operator=(const Registration&) = delete;
+        Registration(Registration&&) = delete;
+        Registration& operator=(Registration&&) = delete;
     };
     const Registration registration(open_sockets_, &socket);
     accepted_connections_.fetch_add(1);
@@ -589,9 +595,16 @@ asio::awaitable<void> MockServer::serve_connection_impl(asio::ip::tcp::socket& s
         TimePoint ttft_from = received_at;
         struct SlotRelease {
             SlotRelease(MockServer* s, std::uint64_t r) : server(s), request(r) {}
-            ~SlotRelease() { server->release_slot(request); }
+            ~SlotRelease() {
+                try {
+                    server->release_slot(request);
+                } catch (...) {  // NOLINT(bugprone-empty-catch): a destructor must not throw
+                }
+            }
             SlotRelease(const SlotRelease&) = delete;
             SlotRelease& operator=(const SlotRelease&) = delete;
+            SlotRelease(SlotRelease&&) = delete;
+            SlotRelease& operator=(SlotRelease&&) = delete;
             MockServer* server;
             std::uint64_t request;
         };
