@@ -382,13 +382,17 @@ asio::awaitable<void> MockServer::serve_connection_impl(asio::ip::tcp::socket& s
         const std::string body = buf.substr(pos, content_length);
 
         if (target == "/__stats") {
-            std::lock_guard<std::mutex> lock(received_mutex_);
             nlohmann::json doc = nlohmann::json::array();
-            for (const auto& r : received_) {
-                doc.push_back({{"model", r.model},
-                               {"has_system_prompt", r.has_system_prompt},
-                               {"system_prompt_hash", r.system_prompt_hash},
-                               {"message_count", r.message_count}});
+            {
+                // Released before the writes below: a coroutine must not suspend holding a
+                // std::mutex, or another connection on this thread that locks it deadlocks.
+                const std::lock_guard<std::mutex> lock(received_mutex_);
+                for (const auto& r : received_) {
+                    doc.push_back({{"model", r.model},
+                                   {"has_system_prompt", r.has_system_prompt},
+                                   {"system_prompt_hash", r.system_prompt_hash},
+                                   {"message_count", r.message_count}});
+                }
             }
             const std::string response_body = doc.dump();
             const std::string headers =

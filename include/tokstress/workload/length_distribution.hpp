@@ -14,10 +14,9 @@ namespace tokstress::workload {
 /// state, so it is deterministic for a given seed (unit-tested directly in test_workload.cpp).
 [[nodiscard]] inline std::uint32_t sample_length(const LengthDistribution& dist,
                                                  std::mt19937_64& rng) {
-    double raw = dist.mean;
+    double raw = dist.mean;  // Fixed
     switch (dist.kind) {
         case LengthDistKind::Fixed:
-            raw = dist.mean;
             break;
         case LengthDistKind::Uniform: {
             std::uniform_real_distribution<double> u(dist.mean - dist.spread,

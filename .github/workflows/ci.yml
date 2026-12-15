@@ -131,12 +131,17 @@ jobs:
           cache-key: ubuntu-24.04-release
       - name: Configure (for compile_commands.json and the dependencies' headers)
         run: cmake --preset release
+      # Generated at build time, which this job skips: without it html_page.cpp is not analysed.
+      - name: Generate the HTML report's embedded page
+        run: cmake --build --preset release --target generated/tokstress/html_assets.hpp
       - name: Run clang-tidy
         run: |
           run-clang-tidy-18 -p build/release -quiet -j "$(nproc)" \
             'src/.*\.cpp$' 'tools/mock_server/src/.*\.cpp$' > clang-tidy.log 2>&1 || true
-          # A header's warnings repeat in every file that includes it: count each once.
-          grep -E '^/.*: (warning|error): ' clang-tidy.log | sort -u > findings.txt || true
+          # A header's warnings repeat in every file that includes it: count each once. The
+          # dependencies' headers (vcpkg_installed/) are not ours: their findings are left out.
+          grep -E '^/.*: (warning|error): ' clang-tidy.log | grep -v '/vcpkg_installed/' |
+            sort -u > findings.txt || true
           {
             echo "### clang-tidy: $(wc -l < findings.txt) findings (report only)"
             echo
