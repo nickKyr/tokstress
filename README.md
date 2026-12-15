@@ -188,22 +188,23 @@ xattr -d com.apple.quarantine tokstress-macos-arm64
 ## Example output
 
 ```
-tokstress: http://localhost:8080/v1 model=qwen2.5-0.5b-instruct seed=8737991653906123 (random) api_key=(none)
-[  60.0s /   60.0s] drain  1.7s / 30.0s started=206    completed=206    errors=0    tokens=16356
+tokstress: http://localhost:8080/v1 model=qwen2.5-0.5b-instruct seed=2788870741556831 (random) api_key=(none)
+tokstress: prompts are sized at ~4 characters per token; the summary's "input mean" is the server's count
+[  60.0s /   60.0s] drain  2.4s / 30.0s started=194    completed=194    errors=0    tokens=15148
 
 === tokstress summary ===
-requests: 206 measured, 206 succeeded, 0 truncated, 0 errors (0.00% error rate)
-throughput: 3.43 req/s, 272.6 tok/s (attempted: 3.43 req/s)
-tokens/request: input mean=138.2, output mean=79.4 (max_tokens mean=128.0)
+requests: 194 measured, 194 succeeded, 0 truncated, 0 errors (0.00% error rate)
+throughput: 3.23 req/s, 252.5 tok/s (attempted: 3.23 req/s)
+tokens/request: input mean=138.3, output mean=78.1 (max_tokens mean=128.0)
 cached prompt tokens: mean=23.5, 17.0% of input
-finish: 78 hit length limit, 128 stopped early
-goodput: 1.94%
+finish: 70 hit length limit, 124 stopped early
+goodput: 2.06%
 latency:
-  ttft            mean= 1257.43ms  p50= 1238.37ms  p90= 1679.82ms  p99= 1822.43ms  max= 1861.22ms  (n=206)
-  tpot            mean=   13.99ms  p50=   14.04ms  p90=   15.79ms  p99=   20.73ms  max=   22.25ms  (n=206)
-  itl             mean=   14.14ms  p50=   11.50ms  p90=   12.48ms  p99=   80.15ms  max=  140.64ms  (n=16022)
-  e2e             mean= 2365.63ms  p50= 2415.92ms  p90= 3248.49ms  p99= 3661.63ms  max= 3678.40ms  (n=206)
-  schedule_delay  mean=    0.02ms  p50=    0.01ms  p90=    0.02ms  p99=    0.40ms  max=    0.42ms  (n=206)
+  ttft            mean= 1339.52ms  p50= 1355.81ms  p90= 1838.15ms  p99= 1996.49ms  max= 2004.88ms  (n=194)
+  tpot            mean=   15.60ms  p50=   15.43ms  p90=   17.89ms  p99=   20.28ms  max=   26.08ms  (n=194)
+  itl             mean=   15.54ms  p50=   12.76ms  p90=   15.07ms  p99=   85.00ms  max=  196.21ms  (n=14830)
+  e2e             mean= 2537.43ms  p50= 2634.02ms  p90= 3609.20ms  p99= 3896.51ms  max= 4066.38ms  (n=194)
+  schedule_delay  mean=    0.02ms  p50=    0.02ms  p90=    0.03ms  p99=    0.06ms  max=    0.23ms  (n=194)
 report: results/readme-example/report.html
 ```
 
