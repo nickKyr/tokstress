@@ -160,7 +160,10 @@ void add_length_options(CLI::App& app, const std::string& prefix, LengthDistribu
         "--" + prefix + "-spread", dist.spread,
         prefix + " length spread: half-width for uniform, standard deviation for normal");
     app.add_option("--" + prefix + "-min", dist.min_tokens, "shortest " + prefix + ", in tokens");
-    app.add_option("--" + prefix + "-max", dist.max_tokens, "longest " + prefix + ", in tokens");
+    app.add_option("--" + prefix + "-max", dist.max_tokens,
+                   "longest " + prefix +
+                       ", in tokens; if not given, raised to fit the mean and "
+                       "spread");
 }
 
 /// Every setting, in groups as in the README's CLI reference.
@@ -316,6 +319,10 @@ std::variant<CommandLine, CommandLineExit> parse_command_line(int argc, const ch
         const bool success = app.exit(e, out, out) == 0;  // --help, --version
         return CommandLineExit{success ? exit_code::kSuccess : exit_code::kUsage, out.str()};
     }
+    // A config-file key counts as given too: CLI11 adds its value to the option's results.
+    const auto given = [&app](const char* flag) { return app.get_option(flag)->count() > 0; };
+    result.notes = fit_length_bounds(
+        result.config, {.input_max = given("--input-max"), .output_max = given("--output-max")});
     return result;
 }
 

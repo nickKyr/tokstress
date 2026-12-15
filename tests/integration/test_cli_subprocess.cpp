@@ -281,6 +281,59 @@ TEST(CliSubprocess, ExtraBodyIsSentPrintedAndWrittenToTheSummary) {
     std::filesystem::remove(log);
 }
 
+TEST(CliSubprocess, StartupLinesSayHowPromptsAreSizedAndWhichMaxWasRaised) {
+    tokstress::mock::MockConfig mock_cfg;
+    mock_cfg.ttft = std::chrono::milliseconds(5);
+    mock_cfg.output_tokens = 2;
+    tokstress::mock::MockServer server(mock_cfg);
+    server.start();
+    const std::string out_dir = (std::filesystem::temp_directory_path() /
+                                 ("tokstress_cli_bounds_" + std::to_string(::getpid())))
+                                    .string();
+    const std::string log = temp_log_path();
+    EXPECT_EQ(run_cli("--url " + server.base_url() +
+                          "/v1 --model m --concurrency 1 --duration 300ms --no-progress "
+                          "--input-mean 5000 --output-dir " +
+                          out_dir,
+                      log),
+              0);
+    std::ifstream file(log);
+    const std::string contents((std::istreambuf_iterator<char>(file)),
+                               std::istreambuf_iterator<char>());
+    EXPECT_NE(contents.find("tokstress: prompts are sized at ~4 characters per token; the "
+                            "summary's \"input mean\" is the server's count"),
+              std::string::npos)
+        << contents;
+    EXPECT_NE(
+        contents.find("tokstress: --input-max raised from 4096 to 5000 to fit --input-mean\n"),
+        std::string::npos)
+        << contents;
+    std::ifstream config(out_dir + "/config.toml");
+    const std::string written((std::istreambuf_iterator<char>(config)),
+                              std::istreambuf_iterator<char>());
+    EXPECT_NE(written.find("\ninput-max=5000\n"), std::string::npos) << "the run as it ran";
+    std::filesystem::remove_all(out_dir);
+    std::filesystem::remove(log);
+}
+
+TEST(CliSubprocess, AGivenMaxBelowTheMeanOrMinAboveItExitsTwo) {
+    const std::string log = temp_log_path();
+    for (const auto& [flags, message] : std::vector<std::pair<std::string, std::string>>{
+             {"--input-mean 16384 --input-max 4096",
+              "--input-mean (16384) is above --input-max (4096): raise --input-max or lower "
+              "--input-mean"},
+             {"--output-mean 8 --output-min 64",
+              "--output-mean (8) is below --output-min (64): lower --output-min or raise "
+              "--output-mean"}}) {
+        EXPECT_EQ(run_cli("--url http://localhost:1 --model m " + flags, log), 2) << flags;
+        std::ifstream file(log);
+        const std::string contents((std::istreambuf_iterator<char>(file)),
+                                   std::istreambuf_iterator<char>());
+        EXPECT_NE(contents.find(message), std::string::npos) << contents;
+    }
+    std::filesystem::remove(log);
+}
+
 TEST(CliSubprocess, InvalidExtraBodyFailsValidationWithExitTwo) {
     const std::string log = temp_log_path();
     EXPECT_EQ(

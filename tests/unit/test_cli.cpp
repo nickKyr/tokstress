@@ -415,3 +415,64 @@ TEST(WriteConfig, HasEverySettingAndNeverTheApiKey) {
     EXPECT_EQ(text.find("\nconfig="), std::string::npos);
     EXPECT_EQ(text.find("\nwrite-config="), std::string::npos);
 }
+
+// ---- Length bounds: which maxima count as given
+
+TEST(LengthBounds, AMaxNotGivenIsRaisedToFitTheFlagsAndNoted) {
+    const auto command_line = parsed({"--input-mean", "16384", "--output-dist", "uniform",
+                                      "--output-mean", "4000", "--output-spread", "1000"});
+    EXPECT_EQ(command_line.config.input_len.max_tokens, 16384U);
+    EXPECT_EQ(command_line.config.output_len.max_tokens, 5000U);
+    EXPECT_EQ(command_line.notes,
+              (std::vector<std::string>{
+                  "--input-max raised from 4096 to 16384 to fit --input-mean",
+                  "--output-max raised from 4096 to 5000 to fit --output-mean/--output-spread"}));
+}
+
+TEST(LengthBounds, NothingIsRaisedOrNotedWhenTheDefaultsFit) {
+    EXPECT_TRUE(parsed({}).notes.empty());
+    EXPECT_TRUE(parsed({"--input-mean", "4096"}).notes.empty());
+}
+
+TEST(LengthBounds, AGivenMaxStaysForValidateToJudge) {
+    const auto command_line =
+        parsed({"--input-mean", "16384", "--input-max", "4096", "--output-max", "100"});
+    EXPECT_TRUE(command_line.notes.empty());
+    EXPECT_EQ(command_line.config.input_len.max_tokens, 4096U);
+    EXPECT_EQ(command_line.config.output_len.max_tokens, 100U);
+    RunConfig cfg = command_line.config;
+    cfg.model = "m";
+    const auto problems = validate(cfg);
+    ASSERT_EQ(problems.size(), 2U);
+    EXPECT_NE(problems[0].find("--input-mean (16384) is above --input-max (4096)"),
+              std::string::npos);
+    EXPECT_NE(problems[1].find("--output-mean (128) is above --output-max (100)"),
+              std::string::npos);
+}
+
+TEST(LengthBounds, AConfigFileKeyCountsAsGiven) {
+    // As in a config.toml written by an earlier version, which has every key.
+    const TempFile with_max("input-mean = 16384\ninput-max = 4096\n");
+    const auto kept = parsed({"--config", with_max.path()});
+    EXPECT_TRUE(kept.notes.empty());
+    EXPECT_EQ(kept.config.input_len.max_tokens, 4096U);
+
+    const TempFile without_max("input-mean = 16384\noutput-mean = 8000\n");
+    const auto raised = parsed({"--config", without_max.path()});
+    EXPECT_EQ(raised.config.input_len.max_tokens, 16384U);
+    EXPECT_EQ(raised.config.output_len.max_tokens, 8000U);
+    EXPECT_EQ(raised.notes.size(), 2U);
+
+    const auto flag_over_file = parsed({"--config", with_max.path(), "--input-max", "20000"});
+    EXPECT_EQ(flag_over_file.config.input_len.max_tokens, 20000U);
+}
+
+TEST(LengthBounds, TheWrittenConfigHasTheRaisedMaxAndRepeatsTheRun) {
+    const auto command_line = parsed({"--input-mean", "16384", "--write-config", "out.toml"});
+    const std::string text = config_file(command_line.config);
+    EXPECT_NE(text.find("\ninput-max=16384\n"), std::string::npos) << text;
+    const TempFile written(text);
+    const auto reread = parsed({"--config", written.path()});
+    EXPECT_EQ(reread.config, command_line.config);
+    EXPECT_TRUE(reread.notes.empty()) << "the file gives the max now";
+}

@@ -167,6 +167,22 @@ struct RunConfig {
 /// stopping at the first, so the CLI can report everything in one pass.
 [[nodiscard]] std::vector<std::string> validate(const RunConfig& cfg);
 
+/// The longest length `dist` asks for, before its bounds: the mean (fixed), mean + spread
+/// (uniform) or mean + 3 x spread (normal, so the cap cuts ~0.1 % of the samples), rounded up.
+[[nodiscard]] double length_upper_end(const LengthDistribution& dist);
+
+/// Which length maxima the user gave, by a flag or by a config-file key.
+struct LengthBoundsGiven {
+    bool input_max = false;
+    bool output_max = false;
+};
+
+/// Raises each length max the user did not give to the distribution's `length_upper_end()` when
+/// that is above it, so the lengths asked for are not cut at the default 4096. Returns one note
+/// per raise, for the startup line ("--input-max raised from 4096 to 16384 to fit --input-mean").
+/// A max that was given is left alone: `validate()` reports it if it is below the mean.
+[[nodiscard]] std::vector<std::string> fit_length_bounds(RunConfig& cfg, LengthBoundsGiven given);
+
 /// Why `json` cannot be `--extra-body`: not JSON, not an object, or it sets a field tokstress sets
 /// itself. nullopt if it can.
 [[nodiscard]] std::optional<std::string> extra_body_error(std::string_view json);

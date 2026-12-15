@@ -2,6 +2,7 @@
 
 #include <string>
 #include <variant>
+#include <vector>
 
 #include "tokstress/config.hpp"
 
@@ -25,6 +26,9 @@ struct CommandLine {
     RunConfig config;
     /// `--write-config FILE`: write `config_file(config)` there instead of running; empty == run.
     std::string write_config;
+    /// What parsing changed for the user, for the startup line: the length maxima that
+    /// `fit_length_bounds()` raised.
+    std::vector<std::string> notes;
 };
 
 /// Parsing stopped instead: `--help` or `--version` (`exit_code::kSuccess`) or an error

@@ -88,6 +88,45 @@ body after the adapter built it, on its helper thread: one string append per req
 parse, and the adapters stay unaware of it. `summary.json` repeats the object as `extra_body`
 (`null` without one), and the startup line prints it, so a run's results say what was sent.
 
+**Length bounds** (from the next patch release; before it, a mean outside the bounds was clamped
+silently).
+`sample_length()` clamps every sampled length to `[min_tokens, max_tokens]`, and `max_tokens`
+defaults to 4096 for input and output alike, so `--input-mean 16384` sent ~4096-token prompts
+without a word. The rule, applied per distribution (input and output):
+
+- *The upper end* is the longest length the distribution asks for: the mean for `fixed`,
+  mean + spread for `uniform`, mean + 3 x spread for `normal` (a cap at mean + 1 sd would cut 16 %
+  of the samples; at 3 sd, 0.1 %), rounded up.
+- *Max not given* (neither the flag nor the config-file key): if the upper end is above the
+  default max, the max is raised to the upper end, and the startup line says so:
+  `tokstress: --input-max raised from 4096 to 16384 to fit --input-mean/--input-spread`.
+- *Max given*, by the flag or by the config file, and below the **mean**: `validate()` reports
+  `--input-mean (16384) is above --input-max (4096): raise --input-max or lower --input-mean`, exit
+  code 2. A given max between the mean and the upper end stays as given: cutting the tail is a
+  choice the user made.
+- The raised max is part of `RunConfig`, so `config.toml` and `--write-config` write it, and the
+  file repeats the run as it ran. A config file written by an earlier version has every key,
+  `input-max = 4096` included, so raising `input-mean` in such a file is the error case; the
+  message names both keys.
+- For the synthetic workload, the startup line also says how prompts are sized:
+  `tokstress: prompts are sized at ~4 characters per token; the summary's "input mean" is the
+  server's count`. Not with `--workload jsonl`, whose prompts are the dataset's.
+- The min side mirrors it: a min above the **mean** is reported by `validate()` the same way,
+  `--input-mean (8) is below --input-min (64): lower --input-min or raise --input-mean`, exit code
+  2. The default min is 1, so without `--input-min` this only rejects a mean below 1 token. A min
+  is never changed for the user.
+- Out of scope: `--prefix-tokens`, which `--input-max` does not bound: a prompt is the shared
+  prefix plus the input length.
+
+`fit_length_bounds(RunConfig&, LengthBoundsGiven)` in `config.hpp` applies the rule and returns
+the startup notes; `parse_command_line` calls it after parsing, with whether each max was given
+(CLI11's option count, which a config-file value also sets), and returns the notes in
+`CommandLine::notes`. The mean-outside-bounds checks are in `validate()`, so they hold for any
+`RunConfig`. Tests: `fit_length_bounds` for each kind, input and output, given or not, a default
+already large enough; `validate` for a given max below the mean and a given min above it;
+`parse_command_line` with the flags and with a config file (a key counts as given);
+`--write-config` writing the raised max; the startup lines in the CLI subprocess test.
+
 ### 2.2 `WorkloadSource` - what to send
 
 ```cpp

@@ -39,6 +39,9 @@ namespace {
     if (const auto warning = tokstress::seed_warning(command_line.config)) {
         std::cerr << "tokstress: warning: " << *warning << '\n';
     }
+    for (const auto& note : command_line.notes) {
+        std::cerr << "tokstress: " << note << '\n';
+    }
     if (!write_config_file(command_line.config, command_line.write_config)) {
         return tokstress::exit_code::kFailure;
     }
@@ -210,6 +213,13 @@ int main(int argc, char** argv) {
               << '\n';
     if (!cfg.extra_body.empty()) {
         std::cerr << "tokstress: extra body: {" << extra_body_members(cfg.extra_body) << "}\n";
+    }
+    if (cfg.workload == WorkloadKind::Synthetic) {
+        std::cerr << "tokstress: prompts are sized at ~4 characters per token; the summary's "
+                     "\"input mean\" is the server's count\n";
+    }
+    for (const auto& note : command_line.notes) {
+        std::cerr << "tokstress: " << note << '\n';
     }
     if (const auto warning = seed_warning(cfg)) {
         std::cerr << "tokstress: warning: " << *warning << '\n';

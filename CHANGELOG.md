@@ -4,6 +4,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A length mean outside its bounds was clamped without a word: `--input-mean 16384` sent
+  ~4096-token prompts, because `--input-max` defaults to 4096 (the same for `--output-*`). A max you
+  did not give is now raised to fit the mean and spread (mean + spread for `uniform`, mean + 3
+  standard deviations for `normal`), and the startup line says so; the raised max is in
+  `config.toml`. A max you gave below the mean, or a min above it, is a usage error (exit code 2)
+  naming both flags. Saved config files have every key, `input-max = 4096` included, so raising
+  `input-mean` (or `output-mean`) in one now also needs its max raised.
+- The startup line says that prompts are sized at ~4 characters per token and that the summary's
+  `input mean` is the server's count.
+
 ## [0.5.1] - 2026-12-15
 
 ### Changed

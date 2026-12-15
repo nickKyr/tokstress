@@ -327,7 +327,8 @@ workload:
   --input-mean / --output-mean    token length mean (default 128 / 128); input is approximate
   --input-spread / --output-spread
                                   uniform: half-width; normal: stddev
-  --input-min / --input-max       bounds (also -output-)
+  --input-min / --input-max       bounds (also -output-, default 1 / 4096); a max not given is
+                                  raised to fit the mean and spread
   --prefix-groups N               shared-prefix groups (0 = disabled)
   --prefix-tokens N               shared system-prompt length, approximate (default 512)
 
@@ -594,6 +595,8 @@ which prompts two runs had in common.
 
 `--input-mean`, `--input-spread`, `--input-min`/`--input-max` and `--prefix-tokens` are approximate. There is no tokenizer, prompts are sized at 4
 characters per token, and the server adds its chat template; `input mean` in the summary is the real size.
+With `--prefix-groups`, a prompt is the `--prefix-tokens` shared prefix plus the input length, and
+`--input-max` limits only the input part.
 Prompts and request bodies are built ahead of time, off the timed path, so their length does not
 add to `schedule_delay`, unless very long prompts are sent faster than they can be built: tokstress
 then says so (*request preparation* under [the metrics](#how-to-read-the-metrics)).

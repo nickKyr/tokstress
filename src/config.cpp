@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <limits>
 #include <nlohmann/json.hpp>
 #include <random>
 #include <stdexcept>
@@ -297,6 +298,37 @@ std::string redact_api_key(const std::string& key) {
     return key.substr(0, 2) + std::string(key.size() - 4, '*') + key.substr(key.size() - 2);
 }
 
+double length_upper_end(const LengthDistribution& dist) {
+    const double spread = std::max(dist.spread, 0.0);
+    double upper = dist.mean;
+    if (dist.kind == LengthDistKind::Uniform) {
+        upper += spread;
+    } else if (dist.kind == LengthDistKind::Normal) {
+        upper += 3.0 * spread;
+    }
+    return std::ceil(upper);
+}
+
+std::vector<std::string> fit_length_bounds(RunConfig& cfg, LengthBoundsGiven given) {
+    std::vector<std::string> notes;
+    const auto fit = [&notes](LengthDistribution& dist, bool max_given, const std::string& name) {
+        const double upper = length_upper_end(dist);
+        if (max_given || !(upper > static_cast<double>(dist.max_tokens))) {
+            return;
+        }
+        const double cap = std::numeric_limits<std::uint32_t>::max();
+        const auto raised = static_cast<std::uint32_t>(std::min(upper, cap));
+        const bool spread_used = dist.kind != LengthDistKind::Fixed && dist.spread > 0.0;
+        notes.push_back(fmt::format("--{0}-max raised from {1} to {2} to fit --{0}-mean{3}", name,
+                                    dist.max_tokens, raised,
+                                    spread_used ? "/--" + name + "-spread" : std::string()));
+        dist.max_tokens = raised;
+    };
+    fit(cfg.input_len, given.input_max, "input");
+    fit(cfg.output_len, given.output_max, "output");
+    return notes;
+}
+
 std::vector<std::string> validate(const RunConfig& cfg) {
     std::vector<std::string> problems;
 
@@ -341,6 +373,15 @@ std::vector<std::string> validate(const RunConfig& cfg) {
         }
         if (dist->min_tokens > dist->max_tokens) {
             problems.emplace_back("--" + std::string(name) + "-min must be <= --" + name + "-max");
+        } else if (dist->mean > static_cast<double>(dist->max_tokens)) {
+            // Only a max the user gave: fit_length_bounds() raised any other.
+            problems.push_back(fmt::format(
+                "--{0}-mean ({1}) is above --{0}-max ({2}): raise --{0}-max or lower --{0}-mean",
+                name, dist->mean, dist->max_tokens));
+        } else if (dist->mean < static_cast<double>(dist->min_tokens)) {
+            problems.push_back(fmt::format(
+                "--{0}-mean ({1}) is below --{0}-min ({2}): lower --{0}-min or raise --{0}-mean",
+                name, dist->mean, dist->min_tokens));
         }
     }
     if (cfg.prefix_groups > 0 && cfg.prefix_tokens == 0) {

@@ -422,3 +422,126 @@ TEST(Seed, ASweepWarnsWhenItsLastLevelReaches2To53) {
     EXPECT_NE(warning->find("the sweep's last level the seed 9007199254740992"), std::string::npos)
         << *warning;
 }
+
+// ---- Length bounds: a mean outside [min, max] is never clamped silently
+
+namespace {
+
+LengthDistribution dist_of(LengthDistKind kind, double mean, double spread = 0.0) {
+    LengthDistribution dist;
+    dist.kind = kind;
+    dist.mean = mean;
+    dist.spread = spread;
+    return dist;
+}
+
+}  // namespace
+
+TEST(LengthUpperEnd, IsTheLongestLengthEachKindAsksFor) {
+    EXPECT_EQ(length_upper_end(dist_of(LengthDistKind::Fixed, 16384, 999)), 16384.0)
+        << "fixed ignores the spread";
+    EXPECT_EQ(length_upper_end(dist_of(LengthDistKind::Uniform, 8320, 8064)), 16384.0);
+    EXPECT_EQ(length_upper_end(dist_of(LengthDistKind::Normal, 4000, 500)), 5500.0)
+        << "mean + 3 standard deviations";
+    EXPECT_EQ(length_upper_end(dist_of(LengthDistKind::Fixed, 4096.2)), 4097.0) << "rounded up";
+    EXPECT_EQ(length_upper_end(dist_of(LengthDistKind::Uniform, 100, -50)), 100.0)
+        << "a negative spread adds nothing";
+}
+
+TEST(FitLengthBounds, RaisesAMaxNotGivenToFitTheMeanAndSaysSo) {
+    RunConfig cfg = minimal_valid_config();
+    cfg.input_len = dist_of(LengthDistKind::Fixed, 16384);
+    const auto notes = fit_length_bounds(cfg, {});
+    EXPECT_EQ(cfg.input_len.max_tokens, 16384U);
+    ASSERT_EQ(notes.size(), 1U);
+    EXPECT_EQ(notes[0], "--input-max raised from 4096 to 16384 to fit --input-mean");
+    EXPECT_TRUE(validate(cfg).empty()) << "the raised max fits the mean";
+}
+
+TEST(FitLengthBounds, FitsTheSpreadOfUniformAndNormalAndOutputsToo) {
+    RunConfig cfg;
+    cfg.input_len = dist_of(LengthDistKind::Uniform, 4000, 1000);  // mean below the max
+    cfg.output_len = dist_of(LengthDistKind::Normal, 6000, 1000);
+    const auto notes = fit_length_bounds(cfg, {});
+    EXPECT_EQ(cfg.input_len.max_tokens, 5000U) << "the upper half of the uniform is not cut";
+    EXPECT_EQ(cfg.output_len.max_tokens, 9000U);
+    ASSERT_EQ(notes.size(), 2U);
+    EXPECT_EQ(notes[0], "--input-max raised from 4096 to 5000 to fit --input-mean/--input-spread");
+    EXPECT_EQ(notes[1],
+              "--output-max raised from 4096 to 9000 to fit --output-mean/--output-spread");
+}
+
+TEST(FitLengthBounds, LeavesAGivenMaxOrOneThatAlreadyFitsAlone) {
+    RunConfig cfg;
+    cfg.input_len = dist_of(LengthDistKind::Fixed, 16384);
+    cfg.output_len = dist_of(LengthDistKind::Fixed, 16384);
+    EXPECT_TRUE(fit_length_bounds(cfg, {.input_max = true, .output_max = true}).empty());
+    EXPECT_EQ(cfg.input_len.max_tokens, 4096U);
+    EXPECT_EQ(cfg.output_len.max_tokens, 4096U);
+
+    RunConfig defaults;
+    EXPECT_TRUE(fit_length_bounds(defaults, {}).empty()) << "128 fits in 4096";
+    EXPECT_EQ(defaults, RunConfig{});
+
+    RunConfig at_the_max;
+    at_the_max.input_len = dist_of(LengthDistKind::Fixed, 4096);
+    EXPECT_TRUE(fit_length_bounds(at_the_max, {}).empty()) << "exactly the max fits";
+
+    RunConfig only_input_given;
+    only_input_given.input_len = dist_of(LengthDistKind::Fixed, 8000);
+    only_input_given.output_len = dist_of(LengthDistKind::Fixed, 8000);
+    EXPECT_EQ(fit_length_bounds(only_input_given, {.input_max = true}).size(), 1U);
+    EXPECT_EQ(only_input_given.input_len.max_tokens, 4096U);
+    EXPECT_EQ(only_input_given.output_len.max_tokens, 8000U);
+}
+
+TEST(FitLengthBounds, AHugeMeanIsCappedAtTheLargestMax) {
+    RunConfig cfg;
+    cfg.input_len = dist_of(LengthDistKind::Fixed, 1e12);
+    ASSERT_EQ(fit_length_bounds(cfg, {}).size(), 1U);
+    EXPECT_EQ(cfg.input_len.max_tokens, std::numeric_limits<std::uint32_t>::max());
+}
+
+TEST(Validate, AGivenMaxBelowTheMeanIsAnErrorNamingBothFlags) {
+    RunConfig cfg = minimal_valid_config();
+    cfg.input_len = dist_of(LengthDistKind::Fixed, 16384);
+    cfg.output_len = dist_of(LengthDistKind::Fixed, 5000);
+    cfg.output_len.max_tokens = 4096;
+    const auto problems = validate(cfg);
+    ASSERT_EQ(problems.size(), 2U);
+    EXPECT_EQ(problems[0],
+              "--input-mean (16384) is above --input-max (4096): raise --input-max or lower "
+              "--input-mean");
+    EXPECT_EQ(problems[1],
+              "--output-mean (5000) is above --output-max (4096): raise --output-max or lower "
+              "--output-mean");
+}
+
+TEST(Validate, AMaxBetweenTheMeanAndTheUpperEndIsTheUsersChoice) {
+    RunConfig cfg = minimal_valid_config();
+    cfg.input_len = dist_of(LengthDistKind::Uniform, 3000, 2000);  // asks for up to 5000
+    EXPECT_TRUE(validate(cfg).empty()) << "the tail above 4096 is cut, as the max says";
+}
+
+TEST(Validate, AMinAboveTheMeanIsAnErrorNamingBothFlags) {
+    RunConfig cfg = minimal_valid_config();
+    cfg.input_len = dist_of(LengthDistKind::Fixed, 8);
+    cfg.input_len.min_tokens = 64;
+    cfg.output_len = dist_of(LengthDistKind::Fixed, 0.5);  // below the default min of 1
+    const auto problems = validate(cfg);
+    ASSERT_EQ(problems.size(), 2U);
+    EXPECT_EQ(
+        problems[0],
+        "--input-mean (8) is below --input-min (64): lower --input-min or raise --input-mean");
+    EXPECT_EQ(problems[1],
+              "--output-mean (0.5) is below --output-min (1): lower --output-min or raise "
+              "--output-mean");
+}
+
+TEST(Validate, AMeanAtEitherBoundIsValid) {
+    RunConfig cfg = minimal_valid_config();
+    cfg.input_len = dist_of(LengthDistKind::Fixed, 64);
+    cfg.input_len.min_tokens = 64;
+    cfg.output_len = dist_of(LengthDistKind::Fixed, 4096);
+    EXPECT_TRUE(validate(cfg).empty());
+}
