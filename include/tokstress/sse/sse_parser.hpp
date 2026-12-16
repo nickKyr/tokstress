@@ -33,9 +33,18 @@ public:
                 pos = 1;
             }
         }
+        // The next '\n' and '\r' at or after `pos`, each searched for again only once `pos` has
+        // passed it: one search per line for both would scan to the end of `bytes` for the one a
+        // stream never uses, quadratic in a read of many lines. npos stays npos: none further on.
+        std::size_t nl = bytes.find('\n', pos);
+        std::size_t cr = bytes.find('\r', pos);
         while (pos < bytes.size()) {
-            const std::size_t nl = bytes.find('\n', pos);
-            const std::size_t cr = bytes.find('\r', pos);
+            if (nl < pos) {
+                nl = bytes.find('\n', pos);
+            }
+            if (cr < pos) {
+                cr = bytes.find('\r', pos);
+            }
             const std::size_t term = nl < cr ? nl : cr;
             if (term == std::string_view::npos) {
                 partial_line_.append(bytes.substr(pos));

@@ -1,5 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <cstddef>
+#include <string>
+#include <string_view>
 #include <vector>
 
 #include "tokstress/sse/sse_event_assembler.hpp"
@@ -145,6 +148,46 @@ TEST(SseParser, MixedLineEndingsSplitAtEveryOffset) {
     const std::string stream = "data: a\r\ndata: b\n\r\ndata: c\rdata: d\n\n";
     const auto expected = feed_whole(stream);
     expect_split_invariant(stream, expected);
+}
+
+TEST(SseParser, ManyLinesInOneReadWithCrAndCrlfFarAhead) {
+    // The parser remembers where the next '\n' and '\r' are and searches again only once it has
+    // passed them: every line here must still end at its own terminator, whichever comes first.
+    std::string stream;
+    std::vector<std::string> expected;
+    for (int i = 0; i < 1000; ++i) {
+        stream += "data: x" + std::to_string(i) + "\n\n";
+        expected.push_back("x" + std::to_string(i));
+    }
+    stream += "data: cr\r\rdata: crlf\r\n\r\n";
+    expected.emplace_back("cr");
+    expected.emplace_back("crlf");
+    for (int i = 0; i < 1000; ++i) {
+        stream += "data: y" + std::to_string(i) + "\n\n";
+        expected.push_back("y" + std::to_string(i));
+    }
+    stream += "data: tail\rdata: more\n\n";
+    expected.emplace_back("tail\nmore");
+
+    const auto events = feed_whole(stream);
+    ASSERT_EQ(events.size(), expected.size());
+    for (std::size_t i = 0; i < events.size(); ++i) {
+        EXPECT_EQ(events[i].data, expected[i]) << "event " << i;
+    }
+    // In two reads, split inside the CR lines and inside the CRLF.
+    for (const std::string_view at : {"\rdata: crlf", "\n\r\ndata: y0"}) {
+        const std::size_t split = stream.find(at) + 1;
+        SseEventAssembler a;
+        std::vector<SseEvent> split_events;
+        a.feed(std::string_view(stream).substr(0, split),
+               [&](const SseEvent& e) { split_events.push_back(e); });
+        a.feed(std::string_view(stream).substr(split),
+               [&](const SseEvent& e) { split_events.push_back(e); });
+        ASSERT_EQ(split_events.size(), expected.size()) << "split at " << split;
+        for (std::size_t i = 0; i < split_events.size(); ++i) {
+            EXPECT_EQ(split_events[i].data, expected[i]) << "split at " << split << " event " << i;
+        }
+    }
 }
 
 TEST(SseParser, ResetClearsPartialState) {
