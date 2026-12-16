@@ -17,7 +17,7 @@ body:
     attributes:
       label: tokstress version
       description: The output of `tokstress --version`.
-      placeholder: tokstress 0.5.2
+      placeholder: tokstress 0.6.0
     validations:
       required: true
   - type: dropdown
