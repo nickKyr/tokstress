@@ -1,5 +1,7 @@
 #include "tokstress/cli.hpp"
 
+#include <fmt/format.h>
+
 #include <CLI/CLI.hpp>
 #include <algorithm>
 #include <array>
@@ -148,6 +150,14 @@ CLI::Option* add_switch(CLI::App& app, const std::string& names, bool& field,
     return app.add_flag(names, field, description)->default_str(field ? "true" : "false");
 }
 
+/// A floating-point setting. CLI11 would write it to a config file with 6 significant digits
+/// (`1234567` as `1.23457e+06`, `1/3` as `0.333333`), so the file would not repeat the run; this
+/// writes the shortest form that reads back to exactly the same value.
+CLI::Option* add_real(CLI::App& app, const std::string& flag, double& field,
+                      const std::string& description) {
+    return app.add_option(flag, field, description)->default_str(fmt::format("{}", field));
+}
+
 /// An optional number. CLI11 does not capture an optional's value as the default, which a config
 /// file is written from.
 template <typename Number>
@@ -164,11 +174,10 @@ void add_length_options(CLI::App& app, const std::string& prefix, LengthDistribu
                                 {"uniform", LengthDistKind::Uniform},
                                 {"normal", LengthDistKind::Normal}},
                                prefix + " length distribution");
-    app.add_option("--" + prefix + "-mean", dist.mean,
-                   prefix + " length mean in tokens; the fixed length for fixed" + note);
-    app.add_option(
-        "--" + prefix + "-spread", dist.spread,
-        prefix + " length spread: half-width for uniform, standard deviation for normal");
+    add_real(app, "--" + prefix + "-mean", dist.mean,
+             prefix + " length mean in tokens; the fixed length for fixed" + note);
+    add_real(app, "--" + prefix + "-spread", dist.spread,
+             prefix + " length spread: half-width for uniform, standard deviation for normal");
     app.add_option("--" + prefix + "-min", dist.min_tokens, "shortest " + prefix + ", in tokens");
     app.add_option("--" + prefix + "-max", dist.max_tokens,
                    "longest " + prefix +
@@ -214,7 +223,7 @@ void add_settings(CLI::App& app, RunConfig& cfg) {
                           {"constant", LoadMode::ConstantRate}},
                          "load mode");
     app.add_option("--concurrency", cfg.concurrency, "closed loop: requests kept in flight");
-    app.add_option("--rate", cfg.rate_per_s, "poisson and constant_rate: target requests/second");
+    add_real(app, "--rate", cfg.rate_per_s, "poisson and constant_rate: target requests/second");
     add_duration(app, "--duration", cfg.duration, "measurement duration, e.g. 30s");
     add_duration(app, "--warmup", cfg.warmup, "warm-up before it, excluded from the statistics");
     add_switch(app, "--precise-timers", cfg.precise_timers,
@@ -242,11 +251,11 @@ void add_settings(CLI::App& app, RunConfig& cfg) {
                    "closed loop, --rate in open loop; a list (1,4,16) or a range (1:1024:x2 "
                    "doubles, 2:10:+2 adds)")
         ->type_name("LEVELS");
-    app.add_option("--sweep-min-goodput", cfg.sweep.min_goodput,
-                   "with an SLO: a level passes if its goodput is at least this (0-1)");
-    app.add_option("--sweep-plateau", cfg.sweep.plateau,
-                   "without an SLO: a level passes if it raises output tok/s by at least this "
-                   "share over the previous one (0 = off: every level runs, no knee)");
+    add_real(app, "--sweep-min-goodput", cfg.sweep.min_goodput,
+             "with an SLO: a level passes if its goodput is at least this (0-1)");
+    add_real(app, "--sweep-plateau", cfg.sweep.plateau,
+             "without an SLO: a level passes if it raises output tok/s by at least this "
+             "share over the previous one (0 = off: every level runs, no knee)");
 
     app.option_defaults()->group("Workload");
     add_choice<WorkloadKind>(

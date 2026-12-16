@@ -260,7 +260,9 @@ std::optional<Duration> parse_duration(std::string_view text) {
     } else {
         return std::nullopt;
     }
-    return std::chrono::duration_cast<Duration>(std::chrono::duration<double, std::milli>(millis));
+    // Rounded, not truncated: "1.000001ms" is 1.0000009999... ms in binary, which truncation would
+    // read as 1 ms, so a written config would not repeat the run.
+    return std::chrono::round<Duration>(std::chrono::duration<double, std::milli>(millis));
 }
 
 std::string format_duration(Duration d) {

@@ -16,6 +16,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A written config file (`--write-config`, and a run's `config.toml`) repeats the run exactly:
+  decimal settings (`--input-mean`, the spreads, `--rate`, `--sweep-min-goodput`,
+  `--sweep-plateau`) were written with 6 significant digits, so `--input-mean 1234567` came back
+  as 1234570, and a duration with a fraction of a millisecond could be read back 1 ns short.
 - HTTPS to an IP address (`--url https://10.0.0.5/v1`) no longer sends the address as the TLS
   server name (SNI), which RFC 6066 does not allow and strict servers reject. Host names are sent
   as before.

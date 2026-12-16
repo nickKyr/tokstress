@@ -48,6 +48,17 @@ TEST(ParseDuration, FractionalValue) {
     EXPECT_EQ(*parse_duration("1.5s"), std::chrono::milliseconds(1500));
 }
 
+TEST(ParseDuration, ReadsEveryWrittenDurationBackToTheNanosecond) {
+    using namespace std::chrono_literals;
+    // Rounded, not truncated: 1.000001 is 1.0000009999... in binary.
+    EXPECT_EQ(parse_duration("1.000001ms"), Duration(1'000'001ns));
+    for (const Duration d :
+         {Duration(1ns), Duration(999ns), Duration(1'000'001ns), Duration(123'456'789ns),
+          Duration(9'999'999'999ns), Duration(std::chrono::hours(24) + 1ns)}) {
+        EXPECT_EQ(parse_duration(format_duration(d)), d) << format_duration(d);
+    }
+}
+
 TEST(ParseDuration, WhitespaceTolerated) {
     EXPECT_EQ(*parse_duration(" 30 s "), std::chrono::seconds(30));
 }

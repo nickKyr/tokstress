@@ -528,6 +528,36 @@ TEST(ConfigTemplate, ReadBackUneditedItGivesTheSameSettings) {
     }
 }
 
+// Every number as it is: CLI11's default 6 significant digits would write 1234567 as 1.23457e+06
+// and 1/3 as 0.333333, so the file would not repeat the run.
+TEST(WriteConfig, EveryNumberReadsBackExactlyFromTheRecordAndTheTemplate) {
+    RunConfig cfg = every_key_config();
+    cfg.input_len = {LengthDistKind::Normal, 1234567.0, 0.1 + 0.2, 3, 4'000'000};
+    cfg.output_len = {LengthDistKind::Uniform, 4096.5, 1.0 / 3.0, 7, 8191};
+    cfg.rate_per_s = 2.0 / 3.0;
+    cfg.sweep = {"0.5:12.5:+0.25", 0.123456789012345, 1e-9};
+    cfg.duration = 61'234'567'891ns;
+    cfg.warmup = 1ns;
+    cfg.slo = {123'456'789ns, 1'000'001ns, 9'999'999'999ns};
+    cfg.request_timeout = 0s;
+    cfg.seed = std::uint64_t{1} << 52U;
+
+    const TempFile record(config_file(cfg));
+    EXPECT_EQ(parsed({"--config", record.path()}).config, cfg) << config_file(cfg);
+
+    // A template with both maxima given writes them, and reads back the same.
+    const TempFile both(config_template(cfg, {.input_max = true, .output_max = true}));
+    EXPECT_EQ(parsed({"--config", both.path()}).config, cfg);
+
+    // One without them comments the maxima out; read back, they are fitted to the same lengths.
+    RunConfig fitted = cfg;
+    fitted.input_len.max_tokens = 4096;
+    fitted.output_len.max_tokens = 4096;
+    (void)fit_length_bounds(fitted, {});
+    const TempFile none(config_template(fitted, {}));
+    EXPECT_EQ(parsed({"--config", none.path()}).config, fitted);
+}
+
 TEST(ConfigTemplate, ARaisedMeanInTheFileRaisesTheMaxAndIsValid) {
     const auto defaults = parsed({});
     const std::string text = config_template(defaults.config, defaults.given);
