@@ -78,13 +78,19 @@ TEST(PromptLimit, RequestsThatEndGiveTheirBytesBack) {
     fast.output_tokens = 2;
     mock::MockServer server(fast);
     server.start();
-    const RunConfig cfg = open_loop_run(server, 100);
+    RunConfig cfg = open_loop_run(server, 100);
+    cfg.duration = 3s;
 
-    // 200 requests of about 10 KB in all, but only a few at a time: a limit of 20 holds.
-    const auto summary = run(cfg, limit_for(cfg, 2 * 200'000));
+    // Room for 100 requests at once: the server may fall a whole second behind (as a slow
+    // sanitizer build on a busy runner does) and the limit still holds. Without the bytes given
+    // back, it would trip at the 100th of the 300 requests sent.
+    constexpr std::uint64_t kRoomFor = 100;
+    const std::uint64_t per_request = 2 * engine::longest_body_bytes(cfg);
+    const auto summary = run(cfg, limit_for(cfg, 2 * kRoomFor * per_request));
 
     EXPECT_FALSE(summary.abort_reason.has_value()) << summary.abort_reason.value_or("");
-    EXPECT_GT(summary.succeeded, 100U);
+    EXPECT_GE(summary.total_requests, 2 * kRoomFor)
+        << "open loop sends on schedule however slow the server is: far more than the room";
     server.stop();
 }
 

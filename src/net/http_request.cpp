@@ -80,8 +80,11 @@ Endpoint parse_endpoint(const std::string& url) {
     if (ep.host.empty()) {
         invalid(url, "no host");
     }
-    ep.port =
-        after_host.empty() ? (ep.use_tls ? "443" : "80") : parse_port(url, after_host.substr(1));
+    if (after_host.empty()) {
+        ep.port = ep.use_tls ? "443" : "80";
+    } else {
+        ep.port = parse_port(url, after_host.substr(1));
+    }
     return ep;
 }
 
