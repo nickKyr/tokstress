@@ -69,9 +69,15 @@ constexpr std::uint64_t kNoCgroupLimit = std::uint64_t{1} << 60U;
     return load;
 }
 
-[[nodiscard]] int percent(std::uint64_t part, std::uint64_t whole) {
-    return static_cast<int>(
-        std::lround(100.0 * static_cast<double>(part) / static_cast<double>(whole)));
+/// `part` as a percentage of `whole`, e.g. "57%"; "more than 99999%" for anything above that,
+/// so a saturated estimate never overflows the integer conversion.
+[[nodiscard]] std::string percent(std::uint64_t part, std::uint64_t whole) {
+    constexpr double kMaxPercent = 99999.0;
+    const double value = 100.0 * static_cast<double>(part) / static_cast<double>(whole);
+    if (!(value <= kMaxPercent)) {  // also NaN, should `whole` be 0
+        return "more than 99999%";
+    }
+    return fmt::format("{}%", std::lround(value));
 }
 
 /// What to lower, for `config`'s mode; `in_flight`: also what sets the requests in flight. Ends
@@ -258,7 +264,7 @@ MemoryCheck check_prompt_memory(const RunConfig& config, const PromptMemory& mem
     const std::uint64_t available = *physical;
     if (memory.certain > available / 2) {
         return {MemoryVerdict::Error,
-                fmt::format("prompts would need at least about {} of memory, {}% of the {} "
+                fmt::format("prompts would need at least about {} of memory, {} of the {} "
                             "available: {}",
                             format_memory(memory.certain), percent(memory.certain, available),
                             format_memory(available),
@@ -268,7 +274,7 @@ MemoryCheck check_prompt_memory(const RunConfig& config, const PromptMemory& mem
     if (total > available / 10) {
         if (memory.estimated > 0) {
             return {MemoryVerdict::Warning,
-                    fmt::format("prompts may need about {} of memory, {}% of the {} available "
+                    fmt::format("prompts may need about {} of memory, {} of the {} available "
                                 "(an estimate: it counts --rate x min(--request-timeout, 60 s) "
                                 "requests in flight); to reduce it, {}",
                                 format_memory(total), percent(total, available),
@@ -276,7 +282,7 @@ MemoryCheck check_prompt_memory(const RunConfig& config, const PromptMemory& mem
         }
         return {
             MemoryVerdict::Warning,
-            fmt::format("prompts will need about {} of memory, {}% of the {} available",
+            fmt::format("prompts will need about {} of memory, {} of the {} available",
                         format_memory(total), percent(total, available), format_memory(available))};
     }
     return {};

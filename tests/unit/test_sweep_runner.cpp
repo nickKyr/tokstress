@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <optional>
 #include <stdexcept>
@@ -154,6 +155,49 @@ TEST(SweepLevels, BadSpecsSayWhatIsWrong) {
               "closed-loop levels are concurrencies: the range must start at 1 or more");
 }
 
+TEST(SweepLevels, NanInfinityZeroAndNegativeLevelsAreRejected) {
+    for (const auto mode : {LoadMode::ClosedLoop, LoadMode::Poisson}) {
+        SCOPED_TRACE(static_cast<int>(mode));
+        // In a list.
+        EXPECT_EQ(error_of("nan,2", mode), "'nan' is not a number");
+        EXPECT_EQ(error_of("1,inf", mode), "'inf' is not a number");
+        EXPECT_EQ(error_of("1,-inf", mode), "'-inf' is not a number");
+        EXPECT_EQ(error_of("0,1", mode), "levels must be > 0, not 0");
+        EXPECT_EQ(error_of("-1,2", mode), "levels must be > 0, not -1");
+        // In a range: its start, end and step.
+        EXPECT_NE(error_of("nan:4:x2", mode).find("start:end:xFACTOR"), std::string::npos);
+        EXPECT_NE(error_of("1:inf:x2", mode).find("start:end:xFACTOR"), std::string::npos);
+        EXPECT_NE(error_of("1:4:xinf", mode).find("start:end:xFACTOR"), std::string::npos);
+        EXPECT_NE(error_of("1:4:+nan", mode).find("start:end:xFACTOR"), std::string::npos);
+        EXPECT_EQ(error_of("0:4:x2", mode), "the range must start above 0");
+        EXPECT_EQ(error_of("-2:4:+1", mode), "the range must start above 0");
+        EXPECT_EQ(error_of("1:4:+-1", mode), "the step must be > 0");
+        EXPECT_EQ(error_of("1:4:x0", mode), "the factor must be > 1");
+    }
+}
+
+TEST(SweepLevels, ARangeThatOverflowsToInfinityIsRejected) {
+    // An end at the top of the double range: its tolerance overflows, so nothing stops the values
+    // before they do.
+    for (const char* spec :
+         {"1:1.7976931348623157e308:x1e300", "1e308:1.7976931348623157e308:+5e307"}) {
+        EXPECT_EQ(error_of(spec, LoadMode::Poisson),
+                  "the range reaches a level too large to be a number")
+            << spec;
+    }
+}
+
+TEST(SweepLevels, HugeButFiniteRangesStayFinite) {
+    // These used to give an infinite level: rounding to 9 decimals multiplied by 1e9 and
+    // overflowed. Where it would, the value is kept as it is.
+    EXPECT_EQ(levels_of("1:1.7e308:x1e300", LoadMode::Poisson), (std::vector<double>{1, 1e300}));
+    const auto levels = levels_of("1e300:1e301:+1e300", LoadMode::Poisson);
+    ASSERT_EQ(levels.size(), 10U);
+    for (const double level : levels) {
+        EXPECT_TRUE(std::isfinite(level)) << level;
+    }
+}
+
 TEST(SweepLevels, AtMostAHundredLevels) {
     EXPECT_EQ(levels_of("1:100:+1").size(), 100U);
     EXPECT_EQ(error_of("1:101:+1"), "more than 100 levels");
@@ -181,7 +225,7 @@ TEST(SweepValidate, ReportsBadLevelsAndThresholds) {
     ASSERT_EQ(problems.size(), 3U);
     EXPECT_EQ(problems[0], "--sweep: levels must increase: 2 after 4");
     EXPECT_EQ(problems[1], "--sweep-min-goodput must be > 0 and <= 1");
-    EXPECT_EQ(problems[2], "--sweep-plateau must be >= 0");
+    EXPECT_EQ(problems[2], "--sweep-plateau must be a finite number >= 0");
     cfg.sweep.min_goodput = 1.5;
     EXPECT_EQ(validate(cfg)[1], "--sweep-min-goodput must be > 0 and <= 1");
 }

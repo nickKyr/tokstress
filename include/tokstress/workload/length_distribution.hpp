@@ -15,7 +15,10 @@ namespace tokstress::workload {
 [[nodiscard]] inline std::uint32_t sample_length(const LengthDistribution& dist,
                                                  std::mt19937_64& rng) {
     double raw = dist.mean;  // Fixed
-    switch (dist.kind) {
+    // A spread of 0 (or below, should validate() have been skipped) is a fixed length: the
+    // distributions require a > b (uniform) and a standard deviation above 0 (normal).
+    const LengthDistKind kind = dist.spread > 0.0 ? dist.kind : LengthDistKind::Fixed;
+    switch (kind) {
         case LengthDistKind::Fixed:
             break;
         case LengthDistKind::Uniform: {
@@ -29,6 +32,9 @@ namespace tokstress::workload {
             raw = n(rng);
             break;
         }
+    }
+    if (!std::isfinite(raw)) {
+        raw = 1.0;  // only without validate(): a NaN must not reach the cast below
     }
     const double rounded = std::round(raw);
     const double clamped = std::clamp(rounded, static_cast<double>(dist.min_tokens),

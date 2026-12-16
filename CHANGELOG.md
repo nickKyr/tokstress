@@ -39,6 +39,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`ffffffffffffffff`, which used to wrap the arithmetic and end as a misleading error), no
   longer builds up in memory, and tokens inside a large chunk are now timestamped as they arrive,
   not all at the chunk's end. A chunk size of more than 16 hex digits is a malformed response.
+- Length and load settings that the standard library cannot use are usage errors: a negative
+  `--input-spread`/`--output-spread` (it built a uniform distribution with its ends swapped, or a
+  normal one with a negative standard deviation: undefined behaviour), a `--rate` that is NaN or
+  infinite, an infinite `--sweep-plateau`, and a `--sweep` range that overflows to infinity. A
+  uniform or normal length with spread 0 is the fixed length it describes; it used to build a
+  normal distribution with a standard deviation of 0. The memory messages say "more than
+  99999%" where a saturated estimate used to overflow the percentage.
 - A response line (the status line, a header, a chunk-size line or a trailer) of more than
   64 KiB, or a header section of more than 64 KiB, is a malformed response. A server that never
   ended a line made the buffer grow until a timeout fired.

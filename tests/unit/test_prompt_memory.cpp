@@ -338,3 +338,26 @@ TEST(PromptLimitReason, SmallLimitsAreNotShownAsZeroGiB) {
               "the 1.9 MiB available, less 0 bytes for the prompts the run holds anyway): the "
               "server fell behind --rate 100; lower --rate");
 }
+
+TEST(PromptMemoryCheck, ASaturatedEstimateNeverOverflowsThePercentage) {
+    // What an infinite --rate would have given before validate() rejected it: the estimate
+    // saturates at the 64-bit maximum, and the percentage must say so rather than wrap.
+    RunConfig cfg = open_loop(std::numeric_limits<double>::infinity());
+    const PromptMemory memory = engine::estimate_prompt_memory(cfg, 8);
+    EXPECT_EQ(memory.estimated, std::numeric_limits<std::uint64_t>::max());
+    const auto check = engine::check_prompt_memory(cfg, memory, 16 * kGiB);
+    EXPECT_EQ(check.verdict, MemoryVerdict::Warning);
+    EXPECT_NE(check.message.find("more than 99999% of the 16.0 GiB available"), std::string::npos)
+        << check.message;
+
+    // NaN gives nothing in flight rather than garbage.
+    cfg.rate_per_s = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_EQ(engine::estimate_prompt_memory(cfg, 8).estimated, 0U);
+
+    // A certain part above everything: the error says so too.
+    EXPECT_NE(
+        engine::check_prompt_memory(
+            closed_loop(16), {.certain = std::numeric_limits<std::uint64_t>::max()}, 16 * kGiB)
+            .message.find("more than 99999%"),
+        std::string::npos);
+}

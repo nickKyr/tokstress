@@ -145,7 +145,15 @@ using LevelsOrError = std::variant<std::vector<double>, std::string>;
         if (value > limit) {
             break;
         }
-        value = whole ? std::round(value) : std::round(value * 1e9) / 1e9;
+        if (!std::isfinite(value)) {
+            // Near the top of the double range, `limit` itself overflows: no level may be infinite.
+            return std::string("the range reaches a level too large to be a number");
+        }
+        if (whole) {
+            value = std::round(value);
+        } else if (const double rounded = std::round(value * 1e9) / 1e9; std::isfinite(rounded)) {
+            value = rounded;  // to 9 decimals, unless the multiplication itself overflows
+        }
         if (!levels.empty() && value <= levels.back()) {
             continue;
         }
@@ -374,8 +382,9 @@ std::vector<std::string> validate(const RunConfig& cfg) {
     }
     if (!cfg.sweep.enabled() &&
         (cfg.mode == LoadMode::Poisson || cfg.mode == LoadMode::ConstantRate) &&
-        cfg.rate_per_s <= 0.0) {
-        problems.emplace_back("--rate must be > 0 in poisson and constant_rate mode");
+        (!std::isfinite(cfg.rate_per_s) || cfg.rate_per_s <= 0.0)) {  // isfinite: NaN fails
+        problems.emplace_back(
+            "--rate must be a finite number > 0 in poisson and constant_rate mode");
     }
     if (cfg.connect_concurrency == 0U) {
         problems.emplace_back("--connect-concurrency must be > 0");
@@ -407,6 +416,9 @@ std::vector<std::string> validate(const RunConfig& cfg) {
                             format_tokens(dist->mean), kMaxTokens));
         } else if (!std::isfinite(dist->spread)) {
             problems.push_back(fmt::format("--{}-spread must be a finite number of tokens", name));
+        } else if (dist->spread < 0.0) {
+            problems.push_back(fmt::format("--{0}-spread must be >= 0, not {1}", name,
+                                           format_tokens(dist->spread)));
         } else if (const double upper = length_upper_end(*dist); !(upper <= limit)) {
             problems.push_back(fmt::format(
                 "the upper end of --{0}-mean/--{0}-spread ({1} = {2}) is above the {3}-token "
@@ -469,8 +481,8 @@ std::vector<std::string> validate(const RunConfig& cfg) {
     if (!(cfg.sweep.min_goodput > 0.0 && cfg.sweep.min_goodput <= 1.0)) {
         problems.emplace_back("--sweep-min-goodput must be > 0 and <= 1");
     }
-    if (!(cfg.sweep.plateau >= 0.0)) {
-        problems.emplace_back("--sweep-plateau must be >= 0");
+    if (!std::isfinite(cfg.sweep.plateau) || cfg.sweep.plateau < 0.0) {  // isfinite: NaN fails
+        problems.emplace_back("--sweep-plateau must be a finite number >= 0");
     }
     return problems;
 }

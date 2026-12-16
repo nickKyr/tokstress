@@ -2,6 +2,7 @@
 #include <unistd.h>
 
 #include <fstream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <random>
@@ -16,6 +17,32 @@
 
 using namespace tokstress;
 using namespace tokstress::workload;
+
+TEST(LengthDistribution, ASpreadOfZeroOrBelowIsAFixedLength) {
+    // Normal with a standard deviation of 0, uniform with a > b: no distribution is built.
+    std::mt19937_64 rng(7);
+    for (const auto kind : {LengthDistKind::Uniform, LengthDistKind::Normal}) {
+        for (const double spread : {0.0, -5.0, -1e300}) {
+            SCOPED_TRACE(spread);
+            const LengthDistribution dist{kind, 200, spread, 1, 4096};
+            for (int i = 0; i < 100; ++i) {
+                ASSERT_EQ(sample_length(dist, rng), 200U);
+            }
+        }
+    }
+}
+
+TEST(LengthDistribution, ANonFiniteMeanStillGivesALengthWithinTheBounds) {
+    // Only without validate(); the cast to an integer must never see a NaN.
+    std::mt19937_64 rng(7);
+    for (const double mean :
+         {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()}) {
+        const LengthDistribution dist{LengthDistKind::Fixed, mean, 0, 10, 4096};
+        const auto length = sample_length(dist, rng);
+        EXPECT_GE(length, 10U);
+        EXPECT_LE(length, 4096U);
+    }
+}
 
 TEST(LengthDistribution, FixedReturnsExactValue) {
     LengthDistribution dist;

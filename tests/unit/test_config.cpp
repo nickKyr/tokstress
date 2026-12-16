@@ -170,6 +170,52 @@ TEST(Validate, AnUnusableUrlIsAUsageErrorWithTheParsersReason) {
     }
 }
 
+TEST(Validate, ASpreadMustNotBeNegative) {
+    for (const auto kind : {LengthDistKind::Uniform, LengthDistKind::Normal}) {
+        RunConfig cfg = minimal_valid_config();
+        cfg.input_len.kind = kind;
+        cfg.input_len.spread = -5;
+        cfg.output_len.kind = kind;
+        cfg.output_len.spread = -0.5;
+        const auto problems = validate(cfg);
+        ASSERT_EQ(problems.size(), 2U);
+        EXPECT_EQ(problems[0], "--input-spread must be >= 0, not -5");
+        EXPECT_EQ(problems[1], "--output-spread must be >= 0, not -0.5");
+        cfg.input_len.spread = 0;
+        cfg.output_len.spread = 0;
+        EXPECT_TRUE(validate(cfg).empty()) << "a spread of 0 is a fixed length, not an error";
+    }
+}
+
+TEST(Validate, TheRateMustBeAFiniteNumberAboveZero) {
+    for (const auto mode : {LoadMode::Poisson, LoadMode::ConstantRate}) {
+        for (const double rate :
+             {0.0, -1.0, std::numeric_limits<double>::quiet_NaN(),
+              std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity()}) {
+            SCOPED_TRACE(rate);
+            RunConfig cfg = minimal_valid_config();
+            cfg.mode = mode;
+            cfg.rate_per_s = rate;
+            const auto problems = validate(cfg);
+            ASSERT_EQ(problems.size(), 1U);
+            EXPECT_EQ(problems[0],
+                      "--rate must be a finite number > 0 in poisson and constant_rate mode");
+        }
+    }
+}
+
+TEST(Validate, TheSweepPlateauMustBeFinite) {
+    RunConfig cfg = minimal_valid_config();
+    cfg.sweep.levels = "1,2";
+    for (const double plateau : {std::numeric_limits<double>::infinity(),
+                                 std::numeric_limits<double>::quiet_NaN(), -0.1}) {
+        cfg.sweep.plateau = plateau;
+        const auto problems = validate(cfg);
+        ASSERT_EQ(problems.size(), 1U) << plateau;
+        EXPECT_EQ(problems[0], "--sweep-plateau must be a finite number >= 0");
+    }
+}
+
 TEST(Validate, ClosedLoopRequiresPositiveConcurrency) {
     RunConfig cfg = minimal_valid_config();
     cfg.concurrency = 0;
