@@ -214,6 +214,31 @@ TEST(ResponseLimits, LargeButReasonableHeadersAreFine) {
     EXPECT_EQ(r.outcome.status, 200);
 }
 
+TEST(Http10, KeepsTheConnectionOnlyWithConnectionKeepAlive) {
+    // The server stays silent after the response: whether the connection is kept is the client's
+    // own reading of the response, not a close it saw.
+    const std::string body = "Content-Length: 2\r\n\r\nok";
+    struct Case {
+        std::string name;
+        std::string head;
+        bool keep_alive;
+    };
+    for (const auto& c : std::vector<Case>{
+             {"HTTP/1.0", "HTTP/1.0 200 OK\r\n" + body, false},
+             {"HTTP/1.0 with keep-alive", "HTTP/1.0 200 OK\r\nConnection: keep-alive\r\n" + body,
+              true},
+             {"HTTP/1.0 with Keep-Alive", "HTTP/1.0 200 OK\r\nConnection: Keep-Alive\r\n" + body,
+              true},
+             {"HTTP/1.1", kOk + body, true},
+             {"HTTP/1.1 with close", kOk + "Connection: close\r\n" + body, false},
+         }) {
+        SCOPED_TRACE(c.name);
+        const Result r = exchange({c.head, ""}, kTtft, 5s);
+        EXPECT_TRUE(r.outcome.ok) << to_string(r.outcome.error);
+        EXPECT_EQ(r.outcome.keep_alive, c.keep_alive);
+    }
+}
+
 TEST(UnframedBody, IsNotKeptInMemoryAsItArrives) {
     // A body with neither Content-Length nor chunking ends at EOF. What has been delivered must
     // not stay in the read buffer: if it did, each piece would sit further into a growing buffer,

@@ -42,6 +42,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A response line (the status line, a header, a chunk-size line or a trailer) of more than
   64 KiB, or a header section of more than 64 KiB, is a malformed response. A server that never
   ended a line made the buffer grow until a timeout fired.
+- An HTTP/1.0 response closes its connection unless it says `Connection: keep-alive`, as
+  HTTP/1.0 specifies. The connection used to be kept, so the next request on it found it closed
+  and needed the stale-connection retry.
 - A response with neither Content-Length nor chunking (its body ends when the server closes the
   connection) no longer keeps its whole body in memory while it streams in.
 - Parsing a read that holds many SSE lines is linear again: the parser searched for `\r` to the

@@ -307,6 +307,8 @@ asio::awaitable<HttpOutcome> Http1Client::send(const HttpRequest& request, const
     };
 
     // ---- status line ----
+    // HTTP/1.0 closes the connection after a response unless it says otherwise (RFC 9112 9.3).
+    bool http_1_0 = false;
     {
         const auto line = co_await read_line();
         if (!line) {
@@ -330,6 +332,7 @@ asio::awaitable<HttpOutcome> Http1Client::send(const HttpRequest& request, const
             co_return outcome;
         }
         outcome.status = static_cast<int>(*code);
+        http_1_0 = status_line.substr(0, first_space) == "HTTP/1.0";
         pos = line->next;
     }
 
@@ -337,6 +340,7 @@ asio::awaitable<HttpOutcome> Http1Client::send(const HttpRequest& request, const
     std::optional<std::size_t> content_length;
     bool chunked = false;
     bool conn_close = false;
+    bool keep_alive_asked = false;  ///< `Connection: keep-alive`, which HTTP/1.0 needs
     std::string content_encoding;
     while (true) {
         const auto header = co_await read_line();
@@ -351,6 +355,9 @@ asio::awaitable<HttpOutcome> Http1Client::send(const HttpRequest& request, const
         }
         if (header->end == pos) {
             pos = header->next;
+            if (http_1_0 && !keep_alive_asked) {
+                conn_close = true;
+            }
             break;
         }
         const std::string_view line(buf.data() + pos, header->end - pos);
@@ -364,8 +371,12 @@ asio::awaitable<HttpOutcome> Http1Client::send(const HttpRequest& request, const
                 chunked = true;
             } else if (name == "retry-after" && (outcome.status == 429 || outcome.status == 503)) {
                 outcome.retry_after = parse_retry_after(value, std::chrono::system_clock::now());
-            } else if (name == "connection" && ci_contains(value, "close")) {
-                conn_close = true;
+            } else if (name == "connection") {
+                if (ci_contains(value, "close")) {
+                    conn_close = true;
+                } else if (ci_contains(value, "keep-alive")) {
+                    keep_alive_asked = true;
+                }
             } else if (name == "content-encoding") {
                 content_encoding = ascii_lower(value);
             }
