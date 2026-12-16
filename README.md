@@ -297,7 +297,8 @@ tokstress report <results-dir>    build report.html again from a run's or a swee
                                   (see "HTML report")
 
 connection:
-  --url URL                       endpoint base (default http://localhost:8000/v1)
+  --url URL                       endpoint base (default http://localhost:8000/v1); an IPv6
+                                  address in brackets: http://[::1]:8000/v1
   --model NAME                    model name sent in each request (required)
   --backend KIND                  openai_chat (default) | openai_completions
   --extra-body JSON               JSON object whose fields are added to every request body (see

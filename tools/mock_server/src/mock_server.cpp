@@ -95,7 +95,10 @@ MockServer::~MockServer() {
 
 void MockServer::start(unsigned short port) {
     start_time_ = tokstress::now();
-    const asio::ip::tcp::endpoint endpoint(asio::ip::address_v4::loopback(), port);
+    const asio::ip::tcp::endpoint endpoint(
+        default_config_.ipv6 ? asio::ip::address(asio::ip::address_v6::loopback())
+                             : asio::ip::address(asio::ip::address_v4::loopback()),
+        port);
     acceptor_ = std::make_unique<asio::ip::tcp::acceptor>(io_context_, endpoint.protocol());
     acceptor_->set_option(asio::ip::tcp::acceptor::reuse_address(true));
     acceptor_->bind(endpoint);
@@ -134,7 +137,8 @@ void MockServer::drop_connections() {
 }
 
 std::string MockServer::base_url() const {
-    return "http://127.0.0.1:" + std::to_string(port_);
+    return std::string(default_config_.ipv6 ? "http://[::1]:" : "http://127.0.0.1:") +
+           std::to_string(port_);
 }
 
 std::vector<ReceivedRequest> MockServer::received_requests() const {

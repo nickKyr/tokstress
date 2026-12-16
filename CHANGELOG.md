@@ -25,6 +25,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   as before.
 - A chunk size too large for the client (more than 64 bits) is a malformed response; it used to
   wrap around and end the response early.
+- `--url` with an IPv6 address in brackets works (`http://[::1]:8000/v1`): the host was split at
+  its first `:`. The `Host` header keeps the brackets. A URL with an empty port, a port that is
+  not a number from 1 to 65535, an IPv6 address without brackets, or an IPv6 zone ID (not
+  supported) is now a usage error (exit code 2) that says what is wrong, before anything starts.
 - A response with neither Content-Length nor chunking (its body ends when the server closes the
   connection) no longer keeps its whole body in memory while it streams in.
 - Parsing a read that holds many SSE lines is linear again: the parser searched for `\r` to the

@@ -58,6 +58,9 @@ struct MockConfig {
     /// Length of the listen queue; the kernel caps it (Linux: net.core.somaxconn, usually 4096;
     /// macOS: kern.ipc.somaxconn, 128).
     int listen_backlog = 4096;
+    /// Listen on the IPv6 loopback, ::1, instead of 127.0.0.1; `base_url()` then has `[::1]`.
+    /// Server-wide only. `start()` throws where there is no IPv6 loopback.
+    bool ipv6 = false;
 
     // --- connection faults (server-wide only) ---
     /// Close a keep-alive connection that has been idle this long, like llama.cpp's 5 s

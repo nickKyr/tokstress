@@ -151,6 +151,18 @@ TEST(Validate, RejectsBadUrlScheme) {
     EXPECT_FALSE(validate(cfg).empty());
 }
 
+TEST(Validate, AnUnusableUrlIsAUsageErrorWithTheParsersReason) {
+    RunConfig cfg = minimal_valid_config();
+    cfg.url = "http://localhost:0/v1";
+    const auto problems = validate(cfg);
+    ASSERT_EQ(problems.size(), 1U);
+    EXPECT_EQ(problems[0],
+              "--url: invalid URL http://localhost:0/v1: the port must be a number from 1 to "
+              "65535, not '0'");
+    cfg.url = "http://[::1]:8000/v1";
+    EXPECT_TRUE(validate(cfg).empty()) << "IPv6 in brackets is fine";
+}
+
 TEST(Validate, ClosedLoopRequiresPositiveConcurrency) {
     RunConfig cfg = minimal_valid_config();
     cfg.concurrency = 0;

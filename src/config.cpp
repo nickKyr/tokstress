@@ -17,6 +17,8 @@
 #include <variant>
 #include <vector>
 
+#include "tokstress/net/http_request.hpp"
+
 namespace tokstress {
 
 namespace {
@@ -356,6 +358,12 @@ std::vector<std::string> validate(const RunConfig& cfg) {
         problems.emplace_back("--url must not be empty");
     } else if (!cfg.url.starts_with("http://") && !cfg.url.starts_with("https://")) {
         problems.emplace_back("--url must start with http:// or https://");
+    } else {
+        try {
+            (void)net::parse_endpoint(cfg.url);
+        } catch (const std::invalid_argument& e) {
+            problems.emplace_back(std::string("--url: ") + e.what());
+        }
     }
     if (cfg.model.empty()) {
         problems.emplace_back("--model must not be empty");

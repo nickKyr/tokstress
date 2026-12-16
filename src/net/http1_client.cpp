@@ -98,7 +98,7 @@ struct Line {
         .append(endpoint.base_path)
         .append(request.target)
         .append(" HTTP/1.1\r\n");
-    wire.append("Host: ").append(endpoint.host).append(":").append(endpoint.port).append("\r\n");
+    wire.append("Host: ").append(host_and_port(endpoint)).append("\r\n");
     wire.append("Connection: keep-alive\r\n");
     bool has_content_length = false;
     bool has_accept_encoding = false;
