@@ -34,6 +34,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   query or fragment ended up in the middle of every request's path. The credentials error points
   to `TOKSTRESS_API_KEY`/`OPENAI_API_KEY` and does not print the password; an `api-version` query
   points to Azure OpenAI's v1 endpoint (`https://<resource>.openai.azure.com/openai/v1`).
+- Chunked responses are decoded as they arrive: a chunk's data is passed on piece by piece
+  instead of being collected whole first. A chunk of any size, up to the 64-bit maximum
+  (`ffffffffffffffff`, which used to wrap the arithmetic and end as a misleading error), no
+  longer builds up in memory, and tokens inside a large chunk are now timestamped as they arrive,
+  not all at the chunk's end. A chunk size of more than 16 hex digits is a malformed response.
 - A response with neither Content-Length nor chunking (its body ends when the server closes the
   connection) no longer keeps its whole body in memory while it streams in.
 - Parsing a read that holds many SSE lines is linear again: the parser searched for `\r` to the

@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <utility>
 
+#include "tokstress/net/chunked_decoder.hpp"
 #include "tokstress/net/retry_after.hpp"
 #include "tokstress/time.hpp"
 
@@ -48,27 +49,6 @@ using namespace asio::experimental::awaitable_operators;
     const auto* begin = s.data();
     const auto* end = s.data() + s.size();
     const auto res = std::from_chars(begin, end, value);
-    if (res.ec != std::errc{} || res.ptr != end) {
-        return std::nullopt;
-    }
-    return value;
-}
-
-[[nodiscard]] std::optional<std::size_t> parse_hex_size(std::string_view s) {
-    const auto semi = s.find(';');  // chunk extensions are ignored
-    if (semi != std::string_view::npos) {
-        s = s.substr(0, semi);
-    }
-    s = trim(s);
-    if (s.empty()) {
-        return std::nullopt;
-    }
-    std::size_t value = 0;
-    const auto* const end = s.data() + s.size();
-    // From_chars is given the end pointer, so no terminator is needed.
-    // NOLINTNEXTLINE(bugprone-suspicious-stringview-data-usage)
-    const auto res = std::from_chars(s.data(), end, value, 16);
-    // Not hex, or too large for size_t (from_chars reports it instead of wrapping around).
     if (res.ec != std::errc{} || res.ptr != end) {
         return std::nullopt;
     }
@@ -402,65 +382,27 @@ asio::awaitable<HttpOutcome> Http1Client::send(const HttpRequest& request, const
     };
 
     if (chunked) {
-        // Waits until `n` bytes from `pos` are buffered; false if the connection failed.
-        auto need = [&](std::size_t n) -> asio::awaitable<bool> {
-            while (buf.size() - pos < n) {
-                const auto err = co_await fill_more();
-                if (err) {
-                    close();
-                    outcome.error = *err;
-                    co_return false;
-                }
-            }
-            co_return true;
-        };
-        while (true) {
-            const auto size_line = co_await read_line();
-            if (!size_line) {
-                co_return outcome;
-            }
-            const auto chunk_size =
-                parse_hex_size(std::string_view(buf.data() + pos, size_line->end - pos));
-            if (!chunk_size) {
+        // Each read goes through the decoder and is then dropped: chunk data is delivered as it
+        // arrives, so a huge chunk never builds up in `buf`, and its tokens are timed as they come.
+        ChunkedDecoder decoder;
+        const auto on_data = [&deliver](std::string_view data) { deliver(data); };
+        auto status = decoder.feed(std::string_view(buf).substr(pos), on_data);
+        buf.clear();
+        pos = 0;
+        while (status == ChunkedDecoder::Status::NeedMore) {
+            const auto err = co_await fill_more();
+            if (err) {
                 close();
-                outcome.error = ErrorKind::MalformedResponse;
+                outcome.error = *err;
                 co_return outcome;
             }
-            pos = size_line->next;
-            if (*chunk_size == 0) {
-                // Trailer headers (usually none) up to the terminating blank line.
-                while (true) {
-                    const auto trailer = co_await read_line();
-                    if (!trailer) {
-                        co_return outcome;
-                    }
-                    const bool blank = trailer->end == pos;
-                    pos = trailer->next;
-                    if (blank) {
-                        break;
-                    }
-                }
-                break;
-            }
-            // The data, then CRLF or a bare LF.
-            if (!co_await need(*chunk_size + 1)) {
-                co_return outcome;
-            }
-            deliver(std::string_view(buf).substr(pos, *chunk_size));
-            pos += *chunk_size;
-            if (buf[pos] == '\r') {
-                if (!co_await need(2)) {
-                    co_return outcome;
-                }
-                ++pos;
-            }
-            if (buf[pos] != '\n') {
-                close();
-                outcome.error = ErrorKind::MalformedResponse;
-                co_return outcome;
-            }
-            ++pos;
-            compact();
+            status = decoder.feed(buf, on_data);
+            buf.clear();
+        }
+        if (status == ChunkedDecoder::Status::Malformed) {
+            close();
+            outcome.error = ErrorKind::MalformedResponse;
+            co_return outcome;
         }
     } else if (content_length) {
         std::size_t remaining = *content_length;

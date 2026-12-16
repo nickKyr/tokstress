@@ -4,6 +4,7 @@ include(GoogleTest)
 add_executable(
   tokstress_tests
   unit/test_sse_parser.cpp
+  unit/test_chunked_decoder.cpp
   unit/test_config.cpp
   unit/test_cli.cpp
   unit/test_arrival.cpp

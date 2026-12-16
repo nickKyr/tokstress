@@ -75,6 +75,7 @@ add_library(
   src/config.cpp
   src/cli.cpp
   src/net/http_request.cpp
+  src/net/chunked_decoder.cpp
   src/net/retry_after.cpp
   src/net/http1_client.cpp
   src/net/address_book.cpp
