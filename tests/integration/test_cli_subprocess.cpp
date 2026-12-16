@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "tokstress/engine/prompt_memory.hpp"
 #include "tokstress/mock/mock_server.hpp"
 
 // Exercises src/main.cpp itself (the only file not reachable through the library's own API) by
@@ -29,6 +30,18 @@ namespace {
                           const std::string& env = "") {
     const std::string command =
         env + " \"" + TOKSTRESS_CLI_PATH + "\" " + args + " > \"" + log_path + "\" 2>&1";
+    const int status = std::system(command.c_str());
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+/// Like `run_cli`, but kills the CLI after `seconds`, so that a hang fails the test (as exit code
+/// 143, SIGTERM) instead of hanging it.
+[[nodiscard]] int run_cli_within(int seconds, const std::string& args,
+                                 const std::string& log_path) {
+    const std::string command = "\"" + std::string(TOKSTRESS_CLI_PATH) + "\" " + args + " > \"" +
+                                log_path + "\" 2>&1 & p=$!; (sleep " + std::to_string(seconds) +
+                                "; kill $p 2>/dev/null) & w=$!; wait $p; s=$?; kill $w " +
+                                "2>/dev/null; exit $s";
     const int status = std::system(command.c_str());
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
@@ -849,5 +862,62 @@ TEST(CliSubprocess, StderrHasThreeLevelsErrorWarningAndNote) {
             << line;
     }
     std::filesystem::remove(written);
+    std::filesystem::remove(log);
+}
+
+// Lengths above 2^24 tokens are a usage error before anything starts, from a flag or a config file,
+// and the extreme values that used to hang or use gigabytes stop at once.
+TEST(CliSubprocess, LengthsAboveTheLimitExitTwoAtOnce) {
+    const std::string log = temp_log_path();
+    const auto output = [&log] {
+        std::ifstream file(log);
+        return std::string((std::istreambuf_iterator<char>(file)),
+                           std::istreambuf_iterator<char>());
+    };
+    const std::string run = "--url http://localhost:1 --model m --duration 1s --no-progress ";
+    for (const std::string mean : {"100000000", "4294967295", "4294967296", "1e300"}) {
+        EXPECT_EQ(run_cli_within(20, run + "--input-mean " + mean, log), 2) << mean;
+        EXPECT_NE(output().find("tokstress: error: invalid configuration:\n  - --input-mean"),
+                  std::string::npos)
+            << output();
+        EXPECT_NE(output().find("is above the 16777216-token limit: lower --input-mean"),
+                  std::string::npos)
+            << output();
+    }
+    const std::string config = temp_log_path() + ".toml";
+    {
+        std::ofstream file(config);
+        file << "url = \"http://localhost:1\"\nmodel = \"m\"\nprefix-groups = 2\n"
+                "prefix-tokens = 20000000\n";
+    }
+    EXPECT_EQ(run_cli_within(20, "--config " + config, log), 2);
+    EXPECT_NE(output().find("--prefix-tokens (20000000) is above the 16777216-token limit"),
+              std::string::npos)
+        << "from a config file: " << output();
+    std::filesystem::remove(config);
+    std::filesystem::remove(log);
+}
+
+// Prompts that cannot fit in any machine's memory: a usage error before connecting.
+TEST(CliSubprocess, PromptsBeyondMemoryExitTwoBeforeConnecting) {
+    if (!tokstress::engine::physical_memory_bytes()) {
+        GTEST_SKIP() << "the memory size cannot be read here";
+    }
+    const std::string log = temp_log_path();
+    // 10 million requests of 16 million tokens in flight: about a petabyte.
+    EXPECT_EQ(run_cli_within(20,
+                             "--url http://localhost:1 --model m --duration 1s --no-progress "
+                             "--input-mean 16000000 --concurrency 10000000",
+                             log),
+              2);
+    std::ifstream file(log);
+    const std::string contents((std::istreambuf_iterator<char>(file)),
+                               std::istreambuf_iterator<char>());
+    EXPECT_EQ(contents.rfind("tokstress: error: prompts would need at least about ", 0), 0U)
+        << contents;
+    EXPECT_NE(contents.find("lower --input-mean/--input-spread, --concurrency or --workers\n"),
+              std::string::npos)
+        << contents;
+    EXPECT_EQ(contents.find("cannot connect"), std::string::npos) << "nothing was started";
     std::filesystem::remove(log);
 }

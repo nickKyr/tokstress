@@ -13,6 +13,7 @@
 #include "tokstress/config.hpp"
 #include "tokstress/diagnostics.hpp"
 #include "tokstress/engine/engine.hpp"
+#include "tokstress/engine/prompt_memory.hpp"
 #include "tokstress/engine/sweep_runner.hpp"
 #include "tokstress/report/failure_hint.hpp"
 #include "tokstress/report/html_reporter.hpp"
@@ -216,6 +217,19 @@ int run(int argc, char** argv) {
         return exit_code::kUsage;
     }
 
+    // Before anything starts: prompts that cannot fit in memory are a usage error, not a swap
+    // storm. The synthetic workload only: a dataset's prompts are already in memory.
+    engine::MemoryCheck memory_check;
+    if (cfg.workload == WorkloadKind::Synthetic) {
+        memory_check = engine::check_prompt_memory(
+            cfg, engine::estimate_prompt_memory(cfg, engine::resolve_worker_count(cfg)),
+            engine::physical_memory_bytes());
+        if (memory_check.verdict == engine::MemoryVerdict::Error) {
+            std::cerr << kErrorPrefix << memory_check.message << '\n';
+            return exit_code::kUsage;
+        }
+    }
+
     resolve_seed(cfg);
     // Resolve_seed() on the line above sets it.
     // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
@@ -232,6 +246,11 @@ int run(int argc, char** argv) {
     }
     for (const auto& note : command_line.notes) {
         std::cerr << kNotePrefix << note << '\n';
+    }
+    if (memory_check.verdict == engine::MemoryVerdict::Warning) {
+        std::cerr << kWarningPrefix << memory_check.message << '\n';
+    } else if (memory_check.verdict == engine::MemoryVerdict::Note) {
+        std::cerr << kNotePrefix << memory_check.message << '\n';
     }
     if (const auto warning = seed_warning(cfg)) {
         std::cerr << kWarningPrefix << *warning << '\n';

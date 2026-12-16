@@ -306,6 +306,18 @@ std::string redact_api_key(const std::string& key) {
     return key.substr(0, 2) + std::string(key.size() - 4, '*') + key.substr(key.size() - 2);
 }
 
+namespace {
+
+/// A length for a message: whole numbers in full ("100000000", not "1e+08"), others as `{}`.
+[[nodiscard]] std::string format_tokens(double tokens) {
+    if (std::isfinite(tokens) && tokens == std::floor(tokens) && std::fabs(tokens) < 1e15) {
+        return fmt::format("{:.0f}", tokens);
+    }
+    return fmt::format("{}", tokens);
+}
+
+}  // namespace
+
 double length_upper_end(const LengthDistribution& dist) {
     const double spread = std::max(dist.spread, 0.0);
     double upper = dist.mean;
@@ -324,7 +336,7 @@ std::vector<std::string> fit_length_bounds(RunConfig& cfg, LengthBoundsGiven giv
         if (max_given || !(upper > static_cast<double>(dist.max_tokens))) {
             return;
         }
-        const double cap = std::numeric_limits<std::uint32_t>::max();
+        const double cap = kMaxTokens;
         const auto raised = static_cast<std::uint32_t>(std::min(upper, cap));
         const bool spread_used = dist.kind != LengthDistKind::Fixed && dist.spread > 0.0;
         notes.push_back(fmt::format("--{0}-max raised from {1} to {2} to fit --{0}-mean{3}", name,
@@ -376,11 +388,41 @@ std::vector<std::string> validate(const RunConfig& cfg) {
     const std::array<std::pair<const char*, const LengthDistribution*>, 2> dists{
         {{"input", &cfg.input_len}, {"output", &cfg.output_len}}};
     for (const auto& [name, dist] : dists) {
+        // The ceiling first, in the negated form so that NaN and infinity fail too.
+        const double limit = kMaxTokens;
+        bool mean_usable = false;
+        if (!std::isfinite(dist->mean)) {
+            problems.push_back(fmt::format("--{}-mean must be a finite number of tokens", name));
+        } else if (!(dist->mean <= limit)) {
+            problems.push_back(
+                fmt::format("--{0}-mean ({1}) is above the {2}-token limit: lower --{0}-mean", name,
+                            format_tokens(dist->mean), kMaxTokens));
+        } else if (!std::isfinite(dist->spread)) {
+            problems.push_back(fmt::format("--{}-spread must be a finite number of tokens", name));
+        } else if (const double upper = length_upper_end(*dist); !(upper <= limit)) {
+            problems.push_back(fmt::format(
+                "the upper end of --{0}-mean/--{0}-spread ({1} = {2}) is above the {3}-token "
+                "limit: lower --{0}-spread or --{0}-mean",
+                name, dist->kind == LengthDistKind::Normal ? "mean + 3 x spread" : "mean + spread",
+                format_tokens(upper), kMaxTokens));
+        } else {
+            mean_usable = true;
+        }
+        for (const auto& [bound, value] :
+             {std::pair{"min", dist->min_tokens}, std::pair{"max", dist->max_tokens}}) {
+            if (value > kMaxTokens) {
+                problems.push_back(
+                    fmt::format("--{0}-{1} ({2}) is above the {3}-token limit: lower --{0}-{1}",
+                                name, bound, value, kMaxTokens));
+            }
+        }
         if (dist->min_tokens == 0) {
             problems.emplace_back("--" + std::string(name) + "-min must be >= 1");
         }
         if (dist->min_tokens > dist->max_tokens) {
             problems.emplace_back("--" + std::string(name) + "-min must be <= --" + name + "-max");
+        } else if (!mean_usable) {
+            // Reported above; comparing it with the bounds would only repeat it.
         } else if (dist->mean > static_cast<double>(dist->max_tokens)) {
             // Only a max the user gave: fit_length_bounds() raised any other.
             problems.push_back(fmt::format(
@@ -391,6 +433,11 @@ std::vector<std::string> validate(const RunConfig& cfg) {
                 "--{0}-mean ({1}) is below --{0}-min ({2}): lower --{0}-min or raise --{0}-mean",
                 name, dist->mean, dist->min_tokens));
         }
+    }
+    if (cfg.prefix_tokens > kMaxTokens) {
+        problems.push_back(
+            fmt::format("--prefix-tokens ({}) is above the {}-token limit: lower --prefix-tokens",
+                        cfg.prefix_tokens, kMaxTokens));
     }
     if (cfg.prefix_groups > 0 && cfg.prefix_tokens == 0) {
         problems.emplace_back("--prefix-tokens must be > 0 with --prefix-groups");

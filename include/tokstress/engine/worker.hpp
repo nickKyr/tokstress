@@ -4,6 +4,7 @@
 #include <asio.hpp>
 #include <asio/ssl.hpp>
 #include <atomic>
+#include <cstddef>
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -20,6 +21,10 @@
 #include "tokstress/workload/workload_source.hpp"
 
 namespace tokstress::engine {
+
+/// How many requests a worker's `RequestPreparer` keeps ready (its depth, before the byte limit):
+/// its share of `--concurrency` in closed loop, between 2 and 256; 64 in open loop.
+[[nodiscard]] std::size_t prepared_ahead(LoadMode mode, unsigned per_worker_concurrency);
 
 /// Everything a `Worker` needs that is shared across workers (read-only after construction, or
 /// genuinely atomic).

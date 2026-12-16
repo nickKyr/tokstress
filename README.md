@@ -622,6 +622,14 @@ Prompts and request bodies are built ahead of time, off the timed path, so their
 add to `schedule_delay`, unless very long prompts are sent faster than they can be built: tokstress
 then says so (*request preparation* under [the metrics](#how-to-read-the-metrics)).
 
+Lengths are capped at 16,777,216 tokens (2^24): a mean, its upper end (mean + spread, or mean +
+3 x spread for `normal`), a min or max, or `--prefix-tokens` above it is a usage error (exit code
+2). Before connecting, tokstress also estimates the memory its prompts need: the prompts kept
+ready, the one being built, and those in flight. Above half of the machine's memory (or a
+container's memory limit) it stops with a usage error that names the flags to lower; above a tenth
+it warns. In open loop, the requests in flight are only an estimate (`--rate` x the request
+timeout, counted as at most 60 s), so they can make it warn but not stop.
+
 ### Connecting and reconnecting
 
 At most `--connect-concurrency` connects (default 8 or the number of workers, whichever is larger; always at least one

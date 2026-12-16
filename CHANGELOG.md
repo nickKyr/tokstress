@@ -27,6 +27,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   wrap around and end the response early.
 - Any unexpected error ends in `error: ...` and exit code 1, never an abort; so does a mock server
   whose port is in use.
+- A length above 16,777,216 tokens is a usage error (exit code 2): `--input-mean`,
+  `--output-mean`, their upper end with the spread, `--input-min`/`--input-max`,
+  `--output-min`/`--output-max` and `--prefix-tokens`, from a flag or a config file. A mistyped
+  `--input-mean 100000000` used gigabytes of memory before connecting, and `4294967295` never
+  started. NaN and infinity are rejected too.
+- Before connecting, tokstress estimates the memory its prompts need. Above half of the memory
+  available (the machine's, or a container's limit) it stops with a usage error naming the flags
+  to lower; above a tenth it warns. In open loop the requests in flight are an estimate and can
+  only warn.
 
 ## [0.5.2] - 2026-12-15
 

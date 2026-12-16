@@ -42,6 +42,12 @@ public:
 [[nodiscard]] std::optional<std::string> request_timeout_warning(std::uint32_t max_tokens,
                                                                  Duration request_timeout);
 
+/// The worker threads asked for: `--workers`, or min(hardware threads, 8).
+[[nodiscard]] unsigned requested_worker_count(const RunConfig& config);
+/// The worker threads that run: `requested_worker_count()`, at most `--max-connections` (each
+/// worker needs a connection of its own).
+[[nodiscard]] unsigned resolve_worker_count(const RunConfig& config);
+
 /// Orchestrates one run: resolves the worker count, builds each worker's `WorkloadSource` and
 /// `ArrivalProcess`, runs them on their own threads, ticks the progress reporter, then merges
 /// results and reports them. Assumes `config` has already passed
@@ -62,11 +68,6 @@ public:
     [[nodiscard]] stats::RunSummary run(report::Reporter& reporter);
 
 private:
-    /// `--workers`, or its default.
-    [[nodiscard]] unsigned requested_workers() const;
-    /// The number that runs: at most `max_connections`.
-    [[nodiscard]] unsigned resolve_workers() const;
-
     RunConfig config_;
     WorkloadFactory workload_;  ///< empty: the workload `config_` describes
     std::unique_ptr<backend::BackendAdapter> backend_;

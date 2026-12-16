@@ -167,6 +167,12 @@ struct RunConfig {
 /// stopping at the first, so the CLI can report everything in one pass.
 [[nodiscard]] std::vector<std::string> validate(const RunConfig& cfg);
 
+/// The longest length, in tokens, that any setting may ask for: input and output means, their upper
+/// ends, min and max, and `--prefix-tokens`. About 16 times the largest context window of any model
+/// today, so no real run is affected, while one prompt stays below 64 MiB of text; exact in
+/// `double` and within `uint32_t`, so no comparison or cast loses or wraps anything.
+inline constexpr std::uint32_t kMaxTokens = std::uint32_t{1} << 24U;
+
 /// The longest length `dist` asks for, before its bounds: the mean (fixed), mean + spread
 /// (uniform) or mean + 3 x spread (normal, so the cap cuts ~0.1 % of the samples), rounded up.
 [[nodiscard]] double length_upper_end(const LengthDistribution& dist);
@@ -180,7 +186,8 @@ struct LengthBoundsGiven {
 /// Raises each length max the user did not give to the distribution's `length_upper_end()` when
 /// that is above it, so the lengths asked for are not cut at the default 4096. Returns one note
 /// per raise, for the startup line ("--input-max raised from 4096 to 16384 to fit --input-mean").
-/// A max that was given is left alone: `validate()` reports it if it is below the mean.
+/// A max that was given is left alone: `validate()` reports it if it is below the mean. A max is
+/// raised no further than `kMaxTokens`: `validate()` reports a longer length as above the limit.
 [[nodiscard]] std::vector<std::string> fit_length_bounds(RunConfig& cfg, LengthBoundsGiven given);
 
 /// Why `json` cannot be `--extra-body`: not JSON, not an object, or it sets a field tokstress sets

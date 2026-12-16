@@ -16,14 +16,15 @@ namespace {
 constexpr auto kPollInterval = std::chrono::milliseconds(2);
 constexpr auto kAbortPollInterval = std::chrono::milliseconds(20);
 constexpr std::uint32_t kMaxItlReserve = 4096;  ///< cap on the up-front ITL buffer, in gaps
-constexpr std::size_t kOpenLoopPrepared = 64;   ///< requests prepared ahead (open loop)
-constexpr std::size_t kMaxPrepared = 256;       ///< the same, closed loop
-
-[[nodiscard]] std::size_t prepared_ahead(LoadMode mode, unsigned concurrency) {
-    return mode == LoadMode::ClosedLoop ? std::clamp<std::size_t>(concurrency, 2, kMaxPrepared)
-                                        : kOpenLoopPrepared;
-}
 }  // namespace
+
+std::size_t prepared_ahead(LoadMode mode, unsigned per_worker_concurrency) {
+    constexpr std::size_t kOpenLoopPrepared = 64;  ///< requests prepared ahead (open loop)
+    constexpr std::size_t kMaxPrepared = 256;      ///< the same, closed loop
+    return mode == LoadMode::ClosedLoop
+               ? std::clamp<std::size_t>(per_worker_concurrency, 2, kMaxPrepared)
+               : kOpenLoopPrepared;
+}
 
 Worker::Worker(std::uint16_t worker_id, WorkerSharedState shared,
                std::unique_ptr<workload::WorkloadSource> workload,

@@ -193,24 +193,25 @@ std::optional<std::string> request_timeout_warning(std::uint32_t max_tokens,
            " s at 10 tokens/s, longer than --request-timeout; such requests would fail";
 }
 
-unsigned Engine::requested_workers() const {
-    if (config_.workers != 0) {
-        return config_.workers;
+unsigned requested_worker_count(const RunConfig& config) {
+    if (config.workers != 0) {
+        return config.workers;
     }
     const unsigned hw = std::thread::hardware_concurrency();
     return std::max(1U, std::min(hw == 0 ? 8U : hw, 8U));
 }
 
-unsigned Engine::resolve_workers() const {
-    const unsigned workers = requested_workers();
+unsigned resolve_worker_count(const RunConfig& config) {
+    const unsigned workers = requested_worker_count(config);
     // Every worker needs at least one connection of its own (0 would mean "unlimited").
-    return config_.max_connections == 0 ? workers : std::min(workers, config_.max_connections);
+    return config.max_connections == 0 ? workers : std::min(workers, config.max_connections);
 }
 
 stats::RunSummary Engine::run(report::Reporter& reporter) {
     const net::Endpoint endpoint = net::parse_endpoint(config_.url);
-    const unsigned num_workers = resolve_workers();
-    if (const auto w = connection_split_warning(config_.max_connections, requested_workers())) {
+    const unsigned num_workers = resolve_worker_count(config_);
+    if (const auto w =
+            connection_split_warning(config_.max_connections, requested_worker_count(config_))) {
         std::fprintf(stderr, "tokstress: warning: %s\n", w->c_str());
     }
 

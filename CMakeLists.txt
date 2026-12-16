@@ -89,6 +89,7 @@ add_library(
   src/stats/log_bins.cpp
   src/engine/thread_affinity.cpp
   src/engine/request_preparer.cpp
+  src/engine/prompt_memory.cpp
   src/engine/stream_dumper.cpp
   src/engine/worker.cpp
   src/engine/engine.cpp

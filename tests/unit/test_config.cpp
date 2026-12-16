@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <nlohmann/json.hpp>
 #include <string>
@@ -507,10 +508,101 @@ TEST(FitLengthBounds, LeavesAGivenMaxOrOneThatAlreadyFitsAlone) {
 }
 
 TEST(FitLengthBounds, AHugeMeanIsCappedAtTheLargestMax) {
-    RunConfig cfg;
+    RunConfig cfg = minimal_valid_config();
     cfg.input_len = dist_of(LengthDistKind::Fixed, 1e12);
     ASSERT_EQ(fit_length_bounds(cfg, {}).size(), 1U);
-    EXPECT_EQ(cfg.input_len.max_tokens, std::numeric_limits<std::uint32_t>::max());
+    EXPECT_EQ(cfg.input_len.max_tokens, kMaxTokens) << "raised no further than the limit";
+    const auto problems = validate(cfg);
+    ASSERT_EQ(problems.size(), 1U) << "the limit, not also --input-max";
+    EXPECT_EQ(problems[0],
+              "--input-mean (1000000000000) is above the 16777216-token limit: lower --input-mean");
+}
+
+// ---- The ceiling on lengths: 2^24 tokens
+
+namespace {
+
+[[nodiscard]] std::vector<std::string> problems_with(const std::function<void(RunConfig&)>& set) {
+    RunConfig cfg = minimal_valid_config();
+    set(cfg);
+    (void)fit_length_bounds(cfg, {});
+    return validate(cfg);
+}
+
+}  // namespace
+
+TEST(Validate, TheTokenLimitIsTwoToThe24) {
+    EXPECT_EQ(kMaxTokens, 16'777'216U);
+}
+
+TEST(Validate, EachLengthJustAtTheLimitIsAccepted) {
+    constexpr double limit = kMaxTokens;
+    for (const auto& set : std::vector<std::function<void(RunConfig&)>>{
+             [](RunConfig& c) { c.input_len.mean = limit; },
+             [](RunConfig& c) { c.output_len.mean = limit; },
+             [](RunConfig& c) { c.input_len = dist_of(LengthDistKind::Uniform, limit - 10, 10); },
+             [](RunConfig& c) { c.input_len = dist_of(LengthDistKind::Normal, limit - 30, 10); },
+             [](RunConfig& c) {
+                 c.input_len.max_tokens = kMaxTokens;
+                 c.output_len.max_tokens = kMaxTokens;
+             },
+             [](RunConfig& c) {
+                 c.prefix_groups = 1;
+                 c.prefix_tokens = kMaxTokens;
+             }}) {
+        EXPECT_TRUE(problems_with(set).empty());
+    }
+}
+
+TEST(Validate, EachLengthJustAboveTheLimitIsAnErrorNamingItsFlag) {
+    constexpr double above = kMaxTokens + 1.0;
+    const std::vector<std::pair<std::function<void(RunConfig&)>, std::string>> cases = {
+        {[](RunConfig& c) { c.input_len.mean = above; },
+         "--input-mean (16777217) is above the 16777216-token limit: lower --input-mean"},
+        {[](RunConfig& c) { c.output_len.mean = above; },
+         "--output-mean (16777217) is above the 16777216-token limit: lower --output-mean"},
+        {[](RunConfig& c) { c.input_len = dist_of(LengthDistKind::Uniform, kMaxTokens - 10, 11); },
+         "the upper end of --input-mean/--input-spread (mean + spread = 16777217) is above the "
+         "16777216-token limit: lower --input-spread or --input-mean"},
+        {[](RunConfig& c) { c.output_len = dist_of(LengthDistKind::Normal, kMaxTokens - 30, 11); },
+         "the upper end of --output-mean/--output-spread (mean + 3 x spread = 16777219) is above "
+         "the 16777216-token limit: lower --output-spread or --output-mean"},
+        {[](RunConfig& c) { c.input_len.min_tokens = kMaxTokens + 1; },
+         "--input-min (16777217) is above the 16777216-token limit: lower --input-min"},
+        {[](RunConfig& c) { c.output_len.max_tokens = kMaxTokens + 1; },
+         "--output-max (16777217) is above the 16777216-token limit: lower --output-max"},
+        {[](RunConfig& c) {
+             c.prefix_groups = 1;
+             c.prefix_tokens = kMaxTokens + 1;
+         },
+         "--prefix-tokens (16777217) is above the 16777216-token limit: lower --prefix-tokens"},
+    };
+    for (const auto& [set, message] : cases) {
+        const auto problems = problems_with(set);
+        EXPECT_NE(std::find(problems.begin(), problems.end(), message), problems.end()) << message;
+    }
+}
+
+TEST(Validate, NanAndInfinityAreNotLengths) {
+    for (const double bad :
+         {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()}) {
+        const auto mean = problems_with([bad](RunConfig& c) { c.input_len.mean = bad; });
+        ASSERT_EQ(mean.size(), 1U);
+        EXPECT_EQ(mean[0], "--input-mean must be a finite number of tokens");
+        const auto spread = problems_with(
+            [bad](RunConfig& c) { c.output_len = dist_of(LengthDistKind::Normal, 100, bad); });
+        ASSERT_EQ(spread.size(), 1U);
+        EXPECT_EQ(spread[0], "--output-spread must be a finite number of tokens");
+    }
+}
+
+TEST(Validate, ExtremeMeansAreAboveTheLimitWithoutOverflow) {
+    for (const double mean : {4294967295.0, 4294967296.0, 1e300}) {
+        const auto problems = problems_with([mean](RunConfig& c) { c.input_len.mean = mean; });
+        ASSERT_EQ(problems.size(), 1U) << mean;
+        EXPECT_NE(problems[0].find("is above the 16777216-token limit"), std::string::npos)
+            << problems[0];
+    }
 }
 
 TEST(Validate, AGivenMaxBelowTheMeanIsAnErrorNamingBothFlags) {

@@ -17,6 +17,7 @@ add_executable(
   unit/test_run_control.cpp
   unit/test_failure_backoff.cpp
   unit/test_request_preparer.cpp
+  unit/test_prompt_memory.cpp
   unit/test_thread_affinity.cpp
   unit/test_event_loop.cpp
   unit/test_sweep_runner.cpp
