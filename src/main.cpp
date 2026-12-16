@@ -19,6 +19,7 @@
 #include "tokstress/engine/engine.hpp"
 #include "tokstress/engine/prompt_memory.hpp"
 #include "tokstress/engine/sweep_runner.hpp"
+#include "tokstress/net/http_request.hpp"
 #include "tokstress/report/failure_hint.hpp"
 #include "tokstress/report/html_reporter.hpp"
 #include "tokstress/report/report_command.hpp"
@@ -42,6 +43,15 @@ namespace {
 
 /// `--write-config`: writes the settings and notes what still needs fixing before a run.
 [[nodiscard]] int write_config(const tokstress::CommandLine& command_line) {
+    // A password must not end up in a file: refuse before writing anything.
+    if (tokstress::net::url_has_credentials(command_line.config.url)) {
+        try {
+            (void)tokstress::net::parse_endpoint(command_line.config.url);
+        } catch (const std::invalid_argument& e) {
+            std::cerr << tokstress::kErrorPrefix << "--url: " << e.what() << "; nothing written\n";
+        }
+        return tokstress::exit_code::kUsage;
+    }
     if (const auto warning = tokstress::seed_warning(command_line.config)) {
         std::cerr << tokstress::kWarningPrefix << *warning << '\n';
     }
@@ -219,7 +229,12 @@ int run(int argc, char** argv) {
 
     auto parsed = parse_command_line(argc, argv);
     if (const auto* stop = std::get_if<CommandLineExit>(&parsed)) {
-        (stop->exit_code == exit_code::kSuccess ? std::cout : std::cerr) << stop->output;
+        if (stop->exit_code == exit_code::kSuccess) {
+            std::cout << stop->output;
+        } else {
+            // A parse error may echo what was typed, such as a URL given without --url.
+            std::cerr << net::redact_url_credentials(stop->output);
+        }
         return stop->exit_code;
     }
     auto& command_line = std::get<CommandLine>(parsed);

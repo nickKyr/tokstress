@@ -29,6 +29,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   its first `:`. The `Host` header keeps the brackets. A URL with an empty port, a port that is
   not a number from 1 to 65535, an IPv6 address without brackets, or an IPv6 zone ID (not
   supported) is now a usage error (exit code 2) that says what is wrong, before anything starts.
+- A `--url` with credentials (`user@` or `user:password@`), a query string (`?...`) or a fragment
+  (`#...`) is a usage error (exit code 2). Credentials were taken as part of the host name, and a
+  query or fragment ended up in the middle of every request's path. The credentials error points
+  to `TOKSTRESS_API_KEY`/`OPENAI_API_KEY` and does not print the password; an `api-version` query
+  points to Azure OpenAI's v1 endpoint (`https://<resource>.openai.azure.com/openai/v1`).
 - A response with neither Content-Length nor chunking (its body ends when the server closes the
   connection) no longer keeps its whole body in memory while it streams in.
 - Parsing a read that holds many SSE lines is linear again: the parser searched for `\r` to the
@@ -52,6 +57,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `--dataset` is checked too: a file larger than half of memory is a usage error before it is
   loaded, and the memory estimate uses the longest prompt loaded. The file is loaded once per
   invocation, not once per sweep step.
+
+### Security
+
+- A URL with credentials (`user:password@`) was written in plain text by `--write-config` and
+  echoed in command-line errors. Such URLs are now rejected before anything is written, and
+  credentials are masked (`***@`) in every message.
 
 ## [0.5.2] - 2026-12-15
 

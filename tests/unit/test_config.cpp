@@ -161,6 +161,13 @@ TEST(Validate, AnUnusableUrlIsAUsageErrorWithTheParsersReason) {
               "65535, not '0'");
     cfg.url = "http://[::1]:8000/v1";
     EXPECT_TRUE(validate(cfg).empty()) << "IPv6 in brackets is fine";
+    for (const char* url : {"http://user:pw@localhost:8000/v1", "http://localhost:8000/v1?a=b",
+                            "http://localhost:8000/v1#f"}) {
+        cfg.url = url;
+        const auto rejected = validate(cfg);
+        ASSERT_EQ(rejected.size(), 1U) << url;
+        EXPECT_TRUE(rejected[0].starts_with("--url: invalid URL ")) << rejected[0];
+    }
 }
 
 TEST(Validate, ClosedLoopRequiresPositiveConcurrency) {

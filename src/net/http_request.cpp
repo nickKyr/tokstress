@@ -44,9 +44,34 @@ Endpoint parse_endpoint(const std::string& url) {
         throw std::invalid_argument("url must start with http:// or https://: " + url);
     }
 
-    const auto slash = rest.find('/');
-    const std::string authority = slash == std::string::npos ? rest : rest.substr(0, slash);
-    ep.base_path = slash == std::string::npos ? "" : rest.substr(slash);
+    // The authority ends at the path, or at a query or fragment with no path before it.
+    const auto authority_end = rest.find_first_of("/?#");
+    const std::string authority =
+        authority_end == std::string::npos ? rest : rest.substr(0, authority_end);
+    if (authority.find('@') != std::string::npos) {
+        // Not the URL as given: it would print the password.
+        invalid(redact_url_credentials(url),
+                "credentials in the URL (user@ or user:password@) are not supported; pass the API "
+                "key in TOKSTRESS_API_KEY or OPENAI_API_KEY");
+    }
+    const std::string_view after_authority = authority_end == std::string::npos
+                                                 ? std::string_view{}
+                                                 : std::string_view(rest).substr(authority_end);
+    // A '?' after the '#' is part of the fragment, not a query.
+    const std::string_view before_fragment = after_authority.substr(0, after_authority.find('#'));
+    if (const auto question = before_fragment.find('?'); question != std::string_view::npos) {
+        std::string why = "query strings (the '?' part) are not supported";
+        if (before_fragment.find("api-version", question) != std::string_view::npos) {
+            why +=
+                "; for Azure OpenAI, use its v1 endpoint, which needs no api-version: "
+                "https://<resource>.openai.azure.com/openai/v1";
+        }
+        invalid(url, why);
+    }
+    if (after_authority.find('#') != std::string_view::npos) {
+        invalid(url, "fragments (the '#' part) are not supported: a server never sees them");
+    }
+    ep.base_path = std::string(after_authority);
     if (!ep.base_path.empty() && ep.base_path.back() == '/') {
         ep.base_path.pop_back();
     }
@@ -86,6 +111,39 @@ Endpoint parse_endpoint(const std::string& url) {
         ep.port = parse_port(url, after_host.substr(1));
     }
     return ep;
+}
+
+namespace {
+
+/// Where the authority that starts at `from` ends: at its path, query or fragment, or where the
+/// URL itself ends in running text.
+std::size_t authority_end(std::string_view text, std::size_t from) {
+    const auto end = text.find_first_of("/?# \t\r\n\"'<>", from);
+    return end == std::string_view::npos ? text.size() : end;
+}
+
+}  // namespace
+
+bool url_has_credentials(std::string_view url) {
+    const auto scheme_end = url.find("://");
+    if (scheme_end == std::string_view::npos) {
+        return false;
+    }
+    const auto from = scheme_end + 3;
+    return url.substr(from, authority_end(url, from) - from).find('@') != std::string_view::npos;
+}
+
+std::string redact_url_credentials(std::string text) {
+    for (auto scheme_end = text.find("://"); scheme_end != std::string::npos;
+         scheme_end = text.find("://", scheme_end + 3)) {
+        const auto from = scheme_end + 3;
+        const auto end = authority_end(text, from);
+        const auto at = std::string_view(text).substr(from, end - from).rfind('@');
+        if (at != std::string_view::npos) {
+            text.replace(from, at, "***");  // the host after the last '@' stays
+        }
+    }
+    return text;
 }
 
 std::string host_and_port(const Endpoint& endpoint) {

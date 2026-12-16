@@ -921,3 +921,66 @@ TEST(CliSubprocess, PromptsBeyondMemoryExitTwoBeforeConnecting) {
     EXPECT_EQ(contents.find("cannot connect"), std::string::npos) << "nothing was started";
     std::filesystem::remove(log);
 }
+
+namespace {
+
+std::string read_file(const std::filesystem::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
+/// Every file under `dir` (if it exists) that contains `secret`.
+std::vector<std::string> files_containing(const std::filesystem::path& dir,
+                                          const std::string& secret) {
+    std::vector<std::string> found;
+    if (!std::filesystem::exists(dir)) {
+        return found;
+    }
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(dir)) {
+        if (entry.is_regular_file() && read_file(entry.path()).find(secret) != std::string::npos) {
+            found.push_back(entry.path().string());
+        }
+    }
+    return found;
+}
+
+}  // namespace
+
+TEST(CliSubprocess, APasswordInTheUrlIsNeverPrintedOrWritten) {
+    const std::string secret = "s3cret";
+    const std::string url = "http://user:" + secret + "@localhost:8000/v1";
+    const auto dir = std::filesystem::temp_directory_path() /
+                     ("tokstress_cred_test_" + std::to_string(::getpid()));
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const std::string log = (dir / "cli.log").string();
+    const auto out = dir / "out";
+    const auto written = dir / "written.toml";
+    const auto given = dir / "given.toml";
+    {
+        std::ofstream file(given);
+        file << "url = \"" << url << "\"\nmodel = \"m\"\n";
+    }
+    struct Case {
+        std::string name;
+        std::string args;
+    };
+    const std::vector<Case> cases{
+        {"--write-config", "--url " + url + " --model m --write-config " + written.string()},
+        {"a run", "--url " + url + " --model m --output-dir " + out.string()},
+        {"a URL without --url", url + " --model m --output-dir " + out.string()},
+        {"--config", "--config " + given.string() + " --output-dir " + out.string()},
+        {"--config with --write-config",
+         "--config " + given.string() + " --write-config " + written.string()},
+    };
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.name);
+        EXPECT_EQ(run_cli(c.args, log), 2);
+        const std::string printed = read_file(log);
+        EXPECT_EQ(printed.find(secret), std::string::npos) << printed;
+        EXPECT_NE(printed.find("***@localhost"), std::string::npos) << printed;
+        EXPECT_FALSE(std::filesystem::exists(written)) << "nothing written";
+        EXPECT_EQ(files_containing(out, secret), std::vector<std::string>{});
+    }
+    std::filesystem::remove_all(dir);
+}
