@@ -2,8 +2,11 @@
 
 #include <chrono>
 #include <cstdint>
+#include <initializer_list>
 #include <limits>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "tokstress/config.hpp"
 #include "tokstress/engine/prompt_memory.hpp"
@@ -150,8 +153,8 @@ TEST(PromptMemoryCheck, OpenLoopsEstimateOnlyWarnsAndSaysItIsAnEstimate) {
     EXPECT_EQ(check.message,
               "prompts may need about 7.0 GiB of memory, 88% of the 8.0 GiB available (an "
               "estimate: it counts --rate x min(--request-timeout, 60 s) requests in flight); "
-              "lower --input-mean/--input-spread, --rate, --request-timeout or --workers to reduce "
-              "it");
+              "to reduce it, lower --input-mean/--input-spread, --rate, --request-timeout or "
+              "--workers");
     EXPECT_EQ(
         engine::check_prompt_memory(cfg, {.certain = 5 * kGiB, .estimated = kGiB}, 8 * kGiB)
             .message,
@@ -198,4 +201,113 @@ TEST(PromptMemory, PhysicalMemoryIsReadOnMacOsAndLinux) {
 #else
     GTEST_SKIP() << "no memory size on this platform";
 #endif
+}
+
+namespace {
+
+workload::GeneratedRequest row(std::initializer_list<std::string> contents) {
+    workload::GeneratedRequest request;
+    for (const auto& content : contents) {
+        request.messages.push_back({"user", content});
+    }
+    return request;
+}
+
+RunConfig with_dataset(RunConfig cfg) {
+    cfg.workload = WorkloadKind::JsonlReplay;
+    cfg.dataset_path = "prompts.jsonl";
+    return cfg;
+}
+
+}  // namespace
+
+TEST(PromptMemoryDataset, TheSizeIsTheLongestRowAndAllRowsWithTheirOverhead) {
+    const std::vector<workload::GeneratedRequest> rows{
+        row({std::string(100, 'a')}),
+        row({std::string(300, 'b'), std::string(50, 'c')}),  // the longest: 2 messages
+        row({}),
+    };
+    const auto size = engine::dataset_size(rows);
+    // Each message: "user" (4) + its text + 32 bytes of JSON.
+    EXPECT_EQ(size.longest_prompt, (4 + 300 + 32) + (4 + 50 + 32));
+    // Each row: its messages' role and text + 100 bytes.
+    EXPECT_EQ(size.total, (4 + 100 + 100) + (4 + 300 + 4 + 50 + 100) + 100);
+    EXPECT_EQ(engine::dataset_size({}).total, 0U);
+}
+
+TEST(PromptMemoryDataset, TheLongestRowSetsTheBodyAndTheDatasetIsCertain) {
+    const engine::DatasetSize dataset{.longest_prompt = 10'000, .total = 5 * kGiB};
+    RunConfig cfg = with_dataset(closed_loop(16));
+    cfg.input_len.mean = 1;  // ignored with a dataset
+    const std::uint64_t body = 10'000 + 1024;
+    const PromptMemory memory = engine::estimate_prompt_memory(cfg, 4, &dataset);
+    EXPECT_EQ(memory.certain, 4 * (4 * body + 2 * body) + 16 * 2 * body + 5 * kGiB);
+
+    cfg.prefix_groups = 2;
+    cfg.prefix_tokens = 100;
+    const std::uint64_t with_prefix = body + 4 * 100;
+    const std::uint64_t prefixes = 2 * 4 * 100;
+    EXPECT_EQ(engine::estimate_prompt_memory(cfg, 4, &dataset).certain,
+              4 * (4 * with_prefix + 2 * with_prefix + prefixes) + 16 * 2 * with_prefix + 5 * kGiB)
+        << "prefixes wrap a dataset too";
+}
+
+TEST(PromptMemoryDataset, TheErrorSaysToUseADatasetWithShorterPrompts) {
+    EXPECT_EQ(
+        engine::check_prompt_memory(with_dataset(closed_loop(16)), {.certain = 5 * kGiB}, 8 * kGiB)
+            .message,
+        "prompts would need at least about 5.0 GiB of memory, 63% of the 8.0 GiB available: "
+        "lower --concurrency or --workers, or use a dataset with shorter prompts");
+    EXPECT_EQ(
+        engine::check_prompt_memory(with_dataset(open_loop(10)), {.certain = 5 * kGiB}, 8 * kGiB)
+            .message,
+        "prompts would need at least about 5.0 GiB of memory, 63% of the 8.0 GiB available: "
+        "lower --workers, or use a dataset with shorter prompts");
+}
+
+TEST(PromptMemoryDataset, AFileAboveHalfOfMemoryIsAnErrorBeforeItIsLoaded) {
+    EXPECT_EQ(engine::check_dataset_file("big.jsonl", 4 * kGiB, 8 * kGiB).verdict,
+              MemoryVerdict::Fine)
+        << "exactly half is not above it";
+    const auto check = engine::check_dataset_file("big.jsonl", 4 * kGiB + 1, 8 * kGiB);
+    EXPECT_EQ(check.verdict, MemoryVerdict::Error);
+    EXPECT_EQ(check.message,
+              "--dataset big.jsonl is 4.0 GiB, more than half of the 8.0 GiB available: use a "
+              "smaller file");
+    EXPECT_EQ(engine::check_dataset_file("big.jsonl", 1000 * kGiB, std::nullopt).verdict,
+              MemoryVerdict::Fine)
+        << "an unknown memory size: not checked";
+}
+
+TEST(PromptLimitFromConfig, OpenLoopGetsHalfOfMemoryLessTheCertainPart) {
+    const auto limit = engine::make_prompt_limit(open_loop(50), {.certain = kGiB}, 16 * kGiB);
+    EXPECT_EQ(limit.bytes, 7 * kGiB);
+    EXPECT_EQ(limit.available, 16 * kGiB);
+    EXPECT_EQ(limit.certain, kGiB);
+    EXPECT_EQ(limit.load, "--rate 50");
+    EXPECT_EQ(limit.lower,
+              "lower --rate, --input-mean/--input-spread or --request-timeout (which ends slow "
+              "requests sooner)");
+    EXPECT_EQ(engine::make_prompt_limit(open_loop(2.5), {}, 16 * kGiB).load, "--rate 2.5");
+}
+
+TEST(PromptLimitFromConfig, ClosedLoopAndAnUnknownMemorySizeHaveNoLimit) {
+    EXPECT_EQ(engine::make_prompt_limit(closed_loop(16), {}, 16 * kGiB).bytes, 0U);
+    EXPECT_EQ(engine::make_prompt_limit(open_loop(50), {}, std::nullopt).bytes, 0U);
+}
+
+TEST(PromptLimitFromConfig, ALimitIsAtLeastOneByteSoItNeverMeansNone) {
+    EXPECT_EQ(engine::make_prompt_limit(open_loop(50), {.certain = 9 * kGiB}, 16 * kGiB).bytes, 1U);
+}
+
+TEST(PromptLimitFromConfig, WhatToLowerFollowsThePrefixAndTheDataset) {
+    RunConfig cfg = open_loop(50);
+    cfg.prefix_groups = 2;
+    cfg.prefix_tokens = 100;
+    EXPECT_EQ(engine::make_prompt_limit(cfg, {}, 16 * kGiB).lower,
+              "lower --rate, --input-mean/--input-spread, --prefix-tokens or --request-timeout "
+              "(which ends slow requests sooner)");
+    EXPECT_EQ(engine::make_prompt_limit(with_dataset(open_loop(50)), {}, 16 * kGiB).lower,
+              "lower --rate or --request-timeout (which ends slow requests sooner), or use a "
+              "dataset with shorter prompts");
 }

@@ -1,11 +1,15 @@
+#include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <variant>
 #include <vector>
 
@@ -20,6 +24,7 @@
 #include "tokstress/report/report_command.hpp"
 #include "tokstress/report/run_reporter.hpp"
 #include "tokstress/report/sweep_report.hpp"
+#include "tokstress/workload/jsonl_replay_workload.hpp"
 
 namespace {
 
@@ -58,22 +63,38 @@ namespace {
 
 /// Writes the run's settings, with the seed it uses, to `<output_dir>/config.toml`, so that
 /// `--config` on it repeats the run, then runs it. Throws if config.toml cannot be written.
+/// What every run of this invocation shares, worked out once before the first.
+struct RunInputs {
+    std::optional<std::uint64_t> physical;  ///< the memory available; nullopt: unknown
+    /// `--dataset`: its rows, loaded once for all of a sweep's steps, and their size.
+    std::shared_ptr<const std::vector<tokstress::workload::GeneratedRequest>> dataset;
+    std::optional<tokstress::engine::DatasetSize> dataset_size;
+};
+
 [[nodiscard]] tokstress::stats::RunSummary run_once(const tokstress::RunConfig& cfg,
-                                                    tokstress::report::Reporter& reporter) {
+                                                    tokstress::report::Reporter& reporter,
+                                                    const RunInputs& inputs) {
+    using namespace tokstress;
     std::filesystem::create_directories(cfg.output_dir);
-    if (!write_text_file(tokstress::config_file(cfg),
-                         std::filesystem::path(cfg.output_dir) / "config.toml")) {
+    if (!write_text_file(config_file(cfg), std::filesystem::path(cfg.output_dir) / "config.toml")) {
         throw std::runtime_error("cannot write the run's config.toml");
     }
-    tokstress::engine::Engine engine(cfg);
+    engine::Engine engine(cfg);
+    const auto memory =
+        engine::estimate_prompt_memory(cfg, engine::resolve_worker_count(cfg),
+                                       inputs.dataset_size ? &*inputs.dataset_size : nullptr);
+    engine.set_prompt_limit(engine::make_prompt_limit(cfg, memory, inputs.physical));
+    if (inputs.dataset) {
+        engine.set_dataset(inputs.dataset);
+    }
     return engine.run(reporter);
 }
 
 /// A single run: the summary table and the files in --output-dir.
-[[nodiscard]] int run_single(const tokstress::RunConfig& cfg) {
+[[nodiscard]] int run_single(const tokstress::RunConfig& cfg, const RunInputs& inputs) {
     using namespace tokstress;
     auto reporter = report::make_run_reporter(/*summary_table=*/true);
-    const auto summary = run_once(cfg, reporter);
+    const auto summary = run_once(cfg, reporter, inputs);
     const bool all_failed =
         summary.total_requests > 0 && summary.error_count() == summary.total_requests;
     if (summary.abort_reason) {
@@ -137,7 +158,7 @@ void print_sweep_plan(const tokstress::RunConfig& cfg, const std::vector<double>
 }
 
 /// A sweep: one run per level, a line per step, then the table and sweep.json / sweep.csv.
-[[nodiscard]] int run_sweep(const tokstress::RunConfig& cfg) {
+[[nodiscard]] int run_sweep(const tokstress::RunConfig& cfg, const RunInputs& inputs) {
     using namespace tokstress;
     // The sweep's page is rewritten after each level and at the end; a failure is reported once.
     bool page_failed = false;
@@ -152,12 +173,12 @@ void print_sweep_plan(const tokstress::RunConfig& cfg, const std::vector<double>
     };
     engine::SweepRunner runner(
         cfg,
-        [](const RunConfig& step, const engine::StepInfo& info) {
+        [&inputs](const RunConfig& step, const engine::StepInfo& info) {
             // Its report.html is written when its run has ended, before the next level starts.
             auto reporter = report::make_run_reporter(
                 /*summary_table=*/false,
                 report::SweepStepLink{info.index + 1, info.level, "../report.html"});
-            return run_once(step, reporter);
+            return run_once(step, reporter, inputs);
         },
         [&cfg, &write_page](const engine::SweepResult& so_far, const engine::StepInfo& /*info*/) {
             std::cout << report::format_sweep_step(so_far, cfg) << std::flush;
@@ -218,16 +239,31 @@ int run(int argc, char** argv) {
     }
 
     // Before anything starts: prompts that cannot fit in memory are a usage error, not a swap
-    // storm. The synthetic workload only: a dataset's prompts are already in memory.
-    engine::MemoryCheck memory_check;
-    if (cfg.workload == WorkloadKind::Synthetic) {
-        memory_check = engine::check_prompt_memory(
-            cfg, engine::estimate_prompt_memory(cfg, engine::resolve_worker_count(cfg)),
-            engine::physical_memory_bytes());
-        if (memory_check.verdict == engine::MemoryVerdict::Error) {
-            std::cerr << kErrorPrefix << memory_check.message << '\n';
-            return exit_code::kUsage;
+    // storm. A dataset is checked by its file's size before it is loaded, then by its rows.
+    RunInputs inputs;
+    inputs.physical = engine::physical_memory_bytes();
+    if (cfg.workload == WorkloadKind::JsonlReplay) {
+        std::error_code size_error;
+        const auto file_bytes = std::filesystem::file_size(cfg.dataset_path, size_error);
+        if (!size_error) {  // if not, the loader reports the file
+            const auto file_check =
+                engine::check_dataset_file(cfg.dataset_path, file_bytes, inputs.physical);
+            if (file_check.verdict == engine::MemoryVerdict::Error) {
+                std::cerr << kErrorPrefix << file_check.message << '\n';
+                return exit_code::kUsage;
+            }
         }
+        inputs.dataset = workload::JsonlReplayWorkload::load(cfg.dataset_path).rows;
+        inputs.dataset_size = engine::dataset_size(*inputs.dataset);
+    }
+    const engine::MemoryCheck memory_check = engine::check_prompt_memory(
+        cfg,
+        engine::estimate_prompt_memory(cfg, engine::resolve_worker_count(cfg),
+                                       inputs.dataset_size ? &*inputs.dataset_size : nullptr),
+        inputs.physical);
+    if (memory_check.verdict == engine::MemoryVerdict::Error) {
+        std::cerr << kErrorPrefix << memory_check.message << '\n';
+        return exit_code::kUsage;
     }
 
     resolve_seed(cfg);
@@ -256,7 +292,7 @@ int run(int argc, char** argv) {
         std::cerr << kWarningPrefix << *warning << '\n';
     }
 
-    return cfg.sweep.enabled() ? run_sweep(cfg) : run_single(cfg);
+    return cfg.sweep.enabled() ? run_sweep(cfg, inputs) : run_single(cfg, inputs);
 }
 
 }  // namespace

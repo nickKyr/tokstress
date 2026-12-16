@@ -5,9 +5,12 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "tokstress/backend/backend_adapter.hpp"
 #include "tokstress/config.hpp"
+#include "tokstress/engine/prompt_limit.hpp"
 #include "tokstress/report/reporter.hpp"
 #include "tokstress/stats/summary.hpp"
 #include "tokstress/workload/workload_source.hpp"
@@ -62,14 +65,24 @@ public:
     /// For tests: every worker's workload comes from `workload` (an empty one means the config's).
     Engine(RunConfig config, WorkloadFactory workload);
 
+    /// The limit on the prompts of the requests in flight (`make_prompt_limit()`); none if not set.
+    void set_prompt_limit(PromptLimit limit) { prompt_limit_ = std::move(limit); }
+
+    /// The `--dataset` rows, already loaded; if not set, `run()` loads them itself.
+    void set_dataset(std::shared_ptr<const std::vector<workload::GeneratedRequest>> rows) {
+        dataset_ = std::move(rows);
+    }
+
     /// Throws `StartupError` if the host cannot be resolved, or if pre-warm is enabled and opens no
-    /// connection on any worker. A run cut short by `abort_after` still returns (and reports) its
-    /// partial results, with `RunSummary::abort_reason` set.
+    /// connection on any worker. A run cut short by `abort_after` or by the prompt limit still
+    /// returns (and reports) its partial results, with `RunSummary::abort_reason` set.
     [[nodiscard]] stats::RunSummary run(report::Reporter& reporter);
 
 private:
     RunConfig config_;
     WorkloadFactory workload_;  ///< empty: the workload `config_` describes
+    PromptLimit prompt_limit_;
+    std::shared_ptr<const std::vector<workload::GeneratedRequest>> dataset_;
     std::unique_ptr<backend::BackendAdapter> backend_;
 };
 

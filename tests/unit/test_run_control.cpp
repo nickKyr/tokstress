@@ -1,5 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <cstdint>
+#include <string>
+
 #include "tokstress/engine/run_control.hpp"
 
 using namespace tokstress;
@@ -135,4 +138,97 @@ TEST(RunControl, FailuresWhileDrainingDoNotAbort) {
         control.on_result(ErrorKind::TtftTimeout, kT0 + 60s);
     }
     EXPECT_FALSE(control.aborted());
+}
+
+namespace {
+
+/// A limit of `bytes`, with the rest of its message filled in.
+engine::PromptLimit prompt_limit(std::uint64_t bytes) {
+    engine::PromptLimit limit;
+    limit.bytes = bytes;
+    limit.available = std::uint64_t{16} << 30U;
+    limit.certain = std::uint64_t{1} << 29U;
+    limit.load = "--rate 50";
+    limit.lower = "lower --rate";
+    return limit;
+}
+
+}  // namespace
+
+TEST(RunControlPromptLimit, RequestsThatEndGiveTheirBytesBack) {
+    RunControl control(10s, prompt_limit(1000));
+    control.start(kT0, TimePoint::max());
+    control.add_prompt(400, kT0);
+    control.add_prompt(600, kT0);
+    EXPECT_EQ(control.prompt_bytes_in_flight(), 1000U);
+    control.remove_prompt(400);
+    control.remove_prompt(600);
+    EXPECT_EQ(control.prompt_bytes_in_flight(), 0U);
+    EXPECT_FALSE(control.aborted());
+}
+
+TEST(RunControlPromptLimit, TripsJustAboveTheLimitAndNotAtIt) {
+    RunControl control(10s, prompt_limit(1000));
+    control.start(kT0, TimePoint::max());
+    control.add_prompt(1000, kT0 + 1s);
+    EXPECT_FALSE(control.aborted()) << "at the limit is not above it";
+    control.add_prompt(1, kT0 + 2s);
+    ASSERT_TRUE(control.aborted());
+    EXPECT_EQ(control.abort_time(), kT0 + 2s);
+}
+
+TEST(RunControlPromptLimit, NoLimitNeverTripsAndCountsNothing) {
+    RunControl control(10s);
+    control.start(kT0, TimePoint::max());
+    control.add_prompt(std::uint64_t{1} << 62U, kT0);
+    EXPECT_FALSE(control.aborted());
+    EXPECT_EQ(control.prompt_bytes_in_flight(), 0U);
+    control.remove_prompt(std::uint64_t{1} << 62U);
+    EXPECT_EQ(control.prompt_bytes_in_flight(), 0U) << "no wrap below zero either";
+}
+
+TEST(RunControlPromptLimit, TheReasonNamesTheRequestsTheBytesAndThatTheServerFellBehind) {
+    RunControl control(10s, prompt_limit(std::uint64_t{7} << 30U));
+    control.start(kT0, TimePoint::max());
+    for (int i = 0; i < 4; ++i) {
+        control.add_prompt(std::uint64_t{2} << 30U, kT0);
+    }
+    ASSERT_TRUE(control.aborted());
+    EXPECT_EQ(control.abort_reason(),
+              "4 requests in flight held 8.0 GiB of prompts, above the 7.0 GiB limit (half of the "
+              "16.0 GiB available, less 0.5 GiB for the prompts the run holds anyway): the server "
+              "fell behind --rate 50; lower --rate");
+}
+
+TEST(RunControlPromptLimit, TheFirstCauseWins) {
+    {
+        SCOPED_TRACE("memory first");
+        RunControl control(1s, prompt_limit(10));
+        control.start(kT0, TimePoint::max());
+        control.add_prompt(11, kT0 + 1s);
+        for (int i = 0; i < 4; ++i) {
+            control.on_result(ErrorKind::ConnectFailed, kT0 + 10s);
+        }
+        EXPECT_EQ(control.abort_time(), kT0 + 1s);
+        EXPECT_NE(control.abort_reason().find("requests in flight held"), std::string::npos);
+    }
+    {
+        SCOPED_TRACE("--abort-after first");
+        RunControl control(1s, prompt_limit(10));
+        control.start(kT0, TimePoint::max());
+        for (int i = 0; i < 4; ++i) {
+            control.on_result(ErrorKind::ConnectFailed, kT0 + 10s);
+        }
+        control.add_prompt(11, kT0 + 11s);
+        EXPECT_EQ(control.abort_time(), kT0 + 10s);
+        EXPECT_NE(control.abort_reason().find("--abort-after"), std::string::npos);
+    }
+}
+
+TEST(RunControlPromptLimit, TripsAfterThePlannedEndToo) {
+    // The planned end does not switch it off, unlike --abort-after for failures while draining.
+    RunControl control(10s, prompt_limit(10));
+    control.start(kT0, kT0 + 1s);
+    control.add_prompt(11, kT0 + 2s);
+    EXPECT_TRUE(control.aborted());
 }

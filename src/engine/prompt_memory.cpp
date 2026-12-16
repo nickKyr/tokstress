@@ -31,6 +31,8 @@ constexpr std::uint64_t kBytesPerToken = 4;    ///< as the synthetic workload si
 constexpr std::uint64_t kJsonOverhead = 1024;  ///< the request's JSON around the prompt
 constexpr std::uint64_t kCopiesInFlight = 2;   ///< the body, and the bytes send() writes
 constexpr std::uint64_t kCopiesPreparing = 2;  ///< the text, and the body built from it
+constexpr std::uint64_t kJsonPerMessage = 32;  ///< a dataset message's JSON around its text
+constexpr std::uint64_t kBytesPerRow = 100;    ///< a loaded dataset row's vectors and strings
 constexpr auto kOpenLoopInFlightCap = std::chrono::seconds(60);
 /// cgroup v1 writes "no limit" as a number near 2^63; any limit this large is none.
 constexpr std::uint64_t kNoCgroupLimit = std::uint64_t{1} << 60U;
@@ -75,21 +77,45 @@ constexpr std::uint64_t kNoCgroupLimit = std::uint64_t{1} << 60U;
         std::lround(100.0 * static_cast<double>(part) / static_cast<double>(whole)));
 }
 
-/// What to lower, for `config`'s mode; `in_flight`: also what sets the requests in flight.
-[[nodiscard]] std::string flags_to_lower(const RunConfig& config, bool in_flight) {
-    std::string flags = "--input-mean/--input-spread";
+/// What to lower, for `config`'s mode; `in_flight`: also what sets the requests in flight. Ends
+/// in "lower ...", and for a dataset in ", or use a dataset with shorter prompts".
+[[nodiscard]] std::string what_to_lower(const RunConfig& config, bool in_flight) {
+    const bool dataset = config.workload == WorkloadKind::JsonlReplay;
+    std::vector<std::string> flags;
+    if (!dataset) {
+        flags.emplace_back("--input-mean/--input-spread");
+    }
     if (config.prefix_groups > 0) {
-        flags += ", --prefix-tokens";
+        flags.emplace_back("--prefix-tokens");
     }
     if (in_flight) {
         if (config.mode == LoadMode::ClosedLoop) {
-            flags += config.sweep.enabled() ? ", the highest --sweep level" : ", --concurrency";
+            flags.emplace_back(config.sweep.enabled() ? "the highest --sweep level"
+                                                      : "--concurrency");
         } else {
-            flags += config.sweep.enabled() ? ", the highest --sweep level" : ", --rate";
-            flags += ", --request-timeout";
+            flags.emplace_back(config.sweep.enabled() ? "the highest --sweep level" : "--rate");
+            flags.emplace_back("--request-timeout");
         }
     }
-    return flags + " or --workers";
+    std::string text = "lower ";
+    for (const auto& flag : flags) {
+        text += flag + ", ";
+    }
+    if (!flags.empty()) {
+        text.resize(text.size() - 2);  // the last ", "
+        text += " or ";
+    }
+    text += "--workers";
+    return dataset ? text + ", or use a dataset with shorter prompts" : text;
+}
+
+/// The longest body for `config`, given the longest prompt text in bytes.
+[[nodiscard]] std::uint64_t body_bytes(const RunConfig& config, std::uint64_t prompt_bytes) {
+    std::uint64_t total = prompt_bytes;
+    if (config.prefix_groups > 0) {
+        total = add(total, mul(config.prefix_tokens, kBytesPerToken));
+    }
+    return add(total, kJsonOverhead);
 }
 
 }  // namespace
@@ -102,15 +128,28 @@ std::uint64_t longest_body_bytes(const RunConfig& config) {
     const LengthDistribution& input = config.input_len;
     double tokens = std::min(length_upper_end(input), static_cast<double>(input.max_tokens));
     tokens = std::max(tokens, static_cast<double>(input.min_tokens));
-    std::uint64_t total = count_of(tokens);
-    if (config.prefix_groups > 0) {
-        total = add(total, config.prefix_tokens);
-    }
-    return add(mul(total, kBytesPerToken), kJsonOverhead);
+    return body_bytes(config, mul(count_of(tokens), kBytesPerToken));
 }
 
-PromptMemory estimate_prompt_memory(const RunConfig& config, unsigned workers) {
-    const std::uint64_t body = longest_body_bytes(config);
+DatasetSize dataset_size(const std::vector<workload::GeneratedRequest>& rows) {
+    DatasetSize size;
+    for (const auto& row : rows) {
+        std::uint64_t text = 0;
+        std::uint64_t json = 0;
+        for (const auto& message : row.messages) {
+            text = add(text, add(message.role.size(), message.content.size()));
+            json = add(json, kJsonPerMessage);
+        }
+        size.longest_prompt = std::max(size.longest_prompt, add(text, json));
+        size.total = add(size.total, add(text, kBytesPerRow));
+    }
+    return size;
+}
+
+PromptMemory estimate_prompt_memory(const RunConfig& config, unsigned workers,
+                                    const DatasetSize* dataset) {
+    const std::uint64_t body = dataset != nullptr ? body_bytes(config, dataset->longest_prompt)
+                                                  : longest_body_bytes(config);
     const std::uint64_t worker_count = std::max(1U, workers);
     const bool closed = config.mode == LoadMode::ClosedLoop;
     const double load = peak_load(config);
@@ -130,6 +169,9 @@ PromptMemory estimate_prompt_memory(const RunConfig& config, unsigned workers) {
 
     PromptMemory memory;
     memory.certain = mul(worker_count, per_worker);
+    if (dataset != nullptr) {
+        memory.certain = add(memory.certain, dataset->total);  // shared by the workers
+    }
     const std::uint64_t per_request = mul(kCopiesInFlight, body);
     if (closed) {
         memory.certain = add(memory.certain, mul(count_of(load), per_request));
@@ -205,9 +247,9 @@ MemoryCheck check_prompt_memory(const RunConfig& config, const PromptMemory& mem
     if (memory.certain > available / 2) {
         return {MemoryVerdict::Error,
                 fmt::format("prompts would need at least about {} of memory, {}% of the {} "
-                            "available: lower {}",
+                            "available: {}",
                             gib(memory.certain), percent(memory.certain, available), gib(available),
-                            flags_to_lower(config, config.mode == LoadMode::ClosedLoop))};
+                            what_to_lower(config, config.mode == LoadMode::ClosedLoop))};
     }
     const std::uint64_t total = memory.total();
     if (total > available / 10) {
@@ -215,15 +257,62 @@ MemoryCheck check_prompt_memory(const RunConfig& config, const PromptMemory& mem
             return {MemoryVerdict::Warning,
                     fmt::format("prompts may need about {} of memory, {}% of the {} available "
                                 "(an estimate: it counts --rate x min(--request-timeout, 60 s) "
-                                "requests in flight); lower {} to reduce it",
+                                "requests in flight); to reduce it, {}",
                                 gib(total), percent(total, available), gib(available),
-                                flags_to_lower(config, true))};
+                                what_to_lower(config, true))};
         }
         return {MemoryVerdict::Warning,
                 fmt::format("prompts will need about {} of memory, {}% of the {} available",
                             gib(total), percent(total, available), gib(available))};
     }
     return {};
+}
+
+MemoryCheck check_dataset_file(std::string_view path, std::uint64_t bytes,
+                               std::optional<std::uint64_t> physical) {
+    if (!physical || *physical == 0 || bytes <= *physical / 2) {
+        return {};
+    }
+    return {
+        MemoryVerdict::Error,
+        fmt::format("--dataset {} is {}, more than half of the {} available: use a smaller file",
+                    path, gib(bytes), gib(*physical))};
+}
+
+PromptLimit make_prompt_limit(const RunConfig& config, const PromptMemory& memory,
+                              std::optional<std::uint64_t> physical) {
+    PromptLimit limit;
+    if (config.mode == LoadMode::ClosedLoop || !physical || *physical == 0) {
+        return limit;  // closed loop: what is in flight was checked before the run
+    }
+    const std::uint64_t half = *physical / 2;
+    // The check before the run refused `certain > half`; at least 1 byte, as 0 means no limit.
+    limit.bytes = memory.certain < half ? half - memory.certain : 1;
+    limit.available = *physical;
+    limit.certain = memory.certain;
+    limit.load = "--rate " + format_level(config.rate_per_s);
+    const bool dataset = config.workload == WorkloadKind::JsonlReplay;
+    limit.lower = "lower --rate";
+    if (!dataset) {
+        limit.lower += ", --input-mean/--input-spread";
+    }
+    if (config.prefix_groups > 0) {
+        limit.lower += ", --prefix-tokens";
+    }
+    limit.lower += " or --request-timeout (which ends slow requests sooner)";
+    if (dataset) {
+        limit.lower += ", or use a dataset with shorter prompts";
+    }
+    return limit;
+}
+
+std::string prompt_limit_reason(const PromptLimit& limit, std::uint64_t requests,
+                                std::uint64_t bytes) {
+    return fmt::format(
+        "{} requests in flight held {} of prompts, above the {} limit (half of the {} available, "
+        "less {} for the prompts the run holds anyway): the server fell behind {}; {}",
+        requests, gib(bytes), gib(limit.bytes), gib(limit.available), gib(limit.certain),
+        limit.load, limit.lower);
 }
 
 }  // namespace tokstress::engine

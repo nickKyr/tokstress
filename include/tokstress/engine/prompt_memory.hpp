@@ -4,8 +4,11 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "tokstress/config.hpp"
+#include "tokstress/engine/prompt_limit.hpp"
+#include "tokstress/workload/workload_source.hpp"
 
 namespace tokstress::engine {
 
@@ -25,12 +28,25 @@ struct PromptMemory {
 /// end (within its bounds), plus the shared prefix with --prefix-groups, plus room for the JSON.
 [[nodiscard]] std::uint64_t longest_body_bytes(const RunConfig& config);
 
+/// A loaded dataset's size, in bytes, for the estimate.
+struct DatasetSize {
+    /// The longest row's prompt: its messages' text plus their JSON, without the request's.
+    std::uint64_t longest_prompt = 0;
+    /// All rows as loaded: their text, plus the vectors and strings that hold it.
+    std::uint64_t total = 0;
+};
+
+/// One pass over `rows`.
+[[nodiscard]] DatasetSize dataset_size(const std::vector<workload::GeneratedRequest>& rows);
+
 /// What the prompts of `config`, run on `workers` workers, hold in memory at once. Each worker's
 /// preparer keeps up to its depth of requests but stops at `RequestPreparer::kMaxBufferedBytes`
 /// (always at least one), and holds the one it is preparing twice (text and body); each worker
 /// keeps its own shared prefixes; each request in flight is held twice (its body, and the bytes
-/// `Http1Client::send()` writes). A sweep counts its highest level. 64-bit, saturating.
-[[nodiscard]] PromptMemory estimate_prompt_memory(const RunConfig& config, unsigned workers);
+/// `Http1Client::send()` writes). A sweep counts its highest level. With `dataset`, its longest
+/// row sets the body, and the dataset itself, held once, is certain. 64-bit, saturating.
+[[nodiscard]] PromptMemory estimate_prompt_memory(const RunConfig& config, unsigned workers,
+                                                  const DatasetSize* dataset = nullptr);
 
 /// A cgroup memory limit as its file holds it: a number of bytes; nullopt for none (`max`, cgroup
 /// v1's "unlimited" value of about 2^63) or for anything unreadable.
@@ -58,5 +74,15 @@ struct MemoryCheck {
 /// messages name the flags that lower the number for `config`'s mode.
 [[nodiscard]] MemoryCheck check_prompt_memory(const RunConfig& config, const PromptMemory& memory,
                                               std::optional<std::uint64_t> physical);
+
+/// The dataset file before it is loaded: an error if its `bytes` are above half of `physical`,
+/// as the loaded rows take about as much; Fine when the memory size is unknown.
+[[nodiscard]] MemoryCheck check_dataset_file(std::string_view path, std::uint64_t bytes,
+                                             std::optional<std::uint64_t> physical);
+
+/// The run-time limit for `config` (open loop): half of `physical`, less `memory.certain`, and at
+/// least 1 byte. No limit (0) in closed loop or when the memory size is unknown.
+[[nodiscard]] PromptLimit make_prompt_limit(const RunConfig& config, const PromptMemory& memory,
+                                            std::optional<std::uint64_t> physical);
 
 }  // namespace tokstress::engine

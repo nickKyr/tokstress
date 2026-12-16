@@ -193,6 +193,29 @@ asio::awaitable<void> Worker::drive_open_loop() {
     }
 }
 
+namespace {
+
+/// A request's prompt, counted by `RunControl` while the request is in flight: the body, and the
+/// copy `send()` writes.
+class InFlightPrompt {
+public:
+    InFlightPrompt(RunControl& control, std::size_t body_bytes)
+        : control_(control), bytes_(std::uint64_t{2} * body_bytes) {
+        control_.add_prompt(bytes_, tokstress::now());
+    }
+    ~InFlightPrompt() { control_.remove_prompt(bytes_); }
+    InFlightPrompt(const InFlightPrompt&) = delete;
+    InFlightPrompt& operator=(const InFlightPrompt&) = delete;
+    InFlightPrompt(InFlightPrompt&&) = delete;
+    InFlightPrompt& operator=(InFlightPrompt&&) = delete;
+
+private:
+    RunControl& control_;
+    std::uint64_t bytes_;
+};
+
+}  // namespace
+
 asio::awaitable<Worker::RequestResult> Worker::execute_one_request(PreparedRequest request,
                                                                    TimePoint scheduled,
                                                                    bool warmup) {
@@ -202,6 +225,8 @@ asio::awaitable<Worker::RequestResult> Worker::execute_one_request(PreparedReque
     rec.scheduled = scheduled;
     in_flight_.push_back(&rec);
     live_.started.fetch_add(1, std::memory_order_relaxed);
+    // Its prompt counts against the limit until this frame ends, on every path out of it.
+    const InFlightPrompt prompt(*shared_.control, request.http.body.size());
     if (!warmup && request.waited > Duration::zero()) {
         recorder_.record_prepare_wait(request.waited);
     }

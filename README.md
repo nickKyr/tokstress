@@ -628,7 +628,13 @@ Lengths are capped at 16,777,216 tokens (2^24): a mean, its upper end (mean + sp
 ready, the one being built, and those in flight. Above half of the machine's memory (or a
 container's memory limit) it stops with a usage error that names the flags to lower; above a tenth
 it warns. In open loop, the requests in flight are only an estimate (`--rate` x the request
-timeout, counted as at most 60 s), so they can make it warn but not stop.
+timeout, counted as at most 60 s), so they can make it warn but not stop. During the run, the
+prompts of the requests in flight are counted: if a server falls behind `--rate` and they pass
+the same line (half of memory, less what the run holds anyway), the run is aborted like
+`--abort-after`. Its partial results are kept, and it exits with 1. With `--dataset`, a file
+larger than half of memory is refused before it is loaded, and the estimate uses its longest
+prompt. The check counts prompts only. Per-request records and response buffers are not counted,
+and the other half of memory is the margin that covers them.
 
 ### Connecting and reconnecting
 

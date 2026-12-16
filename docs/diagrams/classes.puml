@@ -123,14 +123,19 @@ package report {
 
 package engine {
   class Engine {
+    + set_prompt_limit(bytes)
+    + set_dataset(rows)
     + run() : RunSummary
   }
   class RunControl <<atomics>> {
     + start(t0, end)
     + on_token(now)
     + on_result(kind : ErrorKind, now)
+    + add_prompt(bytes, now)
+    + remove_prompt(bytes)
     + aborted() : bool
   }
+  note right of RunControl : two causes of abort: --abort-after,\nand (open loop) prompts in flight\nabove half of memory less the certain part
   class Worker {
     - io : asio::io_context
     - rng : mt19937_64

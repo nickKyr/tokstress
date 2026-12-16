@@ -219,8 +219,8 @@ stats::RunSummary Engine::run(report::Reporter& reporter) {
         std::fprintf(stderr, "tokstress: warning: %s\n", w->c_str());
     }
 
-    std::shared_ptr<const std::vector<workload::GeneratedRequest>> jsonl_rows;
-    if (config_.workload == WorkloadKind::JsonlReplay) {
+    std::shared_ptr<const std::vector<workload::GeneratedRequest>> jsonl_rows = dataset_;
+    if (config_.workload == WorkloadKind::JsonlReplay && !jsonl_rows) {
         jsonl_rows = workload::JsonlReplayWorkload::load(config_.dataset_path).rows;
     }
 
@@ -247,7 +247,7 @@ stats::RunSummary Engine::run(report::Reporter& reporter) {
     }
 
     std::atomic<std::uint64_t> next_seq{0};
-    RunControl control(config_.abort_after);
+    RunControl control(config_.abort_after, prompt_limit_);
     const WorkerSharedState shared{&config_, backend_.get(), &next_seq, &control, dumper.get()};
 
     const auto share = [num_workers](unsigned total, unsigned worker) {

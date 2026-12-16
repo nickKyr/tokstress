@@ -36,6 +36,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   available (the machine's, or a container's limit) it stops with a usage error naming the flags
   to lower; above a tenth it warns. In open loop the requests in flight are an estimate and can
   only warn.
+- In open loop, a server that falls behind `--rate` could pile up requests in flight until the
+  machine ran out of memory. Their prompts are now counted during the run. Above half of memory,
+  less the prompts the run holds anyway, the run is aborted like `--abort-after`: partial
+  results, exit code 1, and a message that names the requests in flight, the bytes and the rate.
+- `--dataset` is checked too: a file larger than half of memory is a usage error before it is
+  loaded, and the memory estimate uses the longest prompt loaded. The file is loaded once per
+  invocation, not once per sweep step.
 
 ## [0.5.2] - 2026-12-15
 

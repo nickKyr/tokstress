@@ -40,6 +40,7 @@ add_executable(
   integration/test_errors.cpp
   integration/test_connection_faults.cpp
   integration/test_abort.cpp
+  integration/test_prompt_limit.cpp
   integration/test_address_book.cpp
   integration/test_request_timeout.cpp
   integration/test_ttft_timeout.cpp
