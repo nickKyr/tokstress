@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "tokstress/net/chunked_decoder.hpp"
+#include "tokstress/net/http_limits.hpp"
 #include "tokstress/net/retry_after.hpp"
 #include "tokstress/time.hpp"
 
@@ -284,9 +285,11 @@ asio::awaitable<HttpOutcome> Http1Client::send(const HttpRequest& request, const
     };
 
     // Waits until the line starting at `pos` is complete; nullopt (connection closed) if it fails.
+    // Malformed if more than `kMaxLineBytes` come before its LF: a line that never ends must not
+    // grow `buf` until a timeout fires.
     auto read_line = [&]() -> asio::awaitable<std::optional<Line>> {
         auto line = find_line(buf, pos);
-        while (!line) {
+        while (!line && buf.size() - pos <= kMaxLineBytes) {
             const auto err = co_await fill_more();
             if (err) {
                 close();
@@ -294,6 +297,11 @@ asio::awaitable<HttpOutcome> Http1Client::send(const HttpRequest& request, const
                 co_return std::nullopt;
             }
             line = find_line(buf, pos);
+        }
+        if (!line || line->next - 1 - pos > kMaxLineBytes) {
+            close();
+            outcome.error = ErrorKind::MalformedResponse;
+            co_return std::nullopt;
         }
         co_return line;
     };
@@ -333,6 +341,12 @@ asio::awaitable<HttpOutcome> Http1Client::send(const HttpRequest& request, const
     while (true) {
         const auto header = co_await read_line();
         if (!header) {
+            co_return outcome;
+        }
+        // `buf` holds the response from its first byte: `next` is the header section so far.
+        if (header->next > kMaxHeaderBytes) {
+            close();
+            outcome.error = ErrorKind::MalformedResponse;
             co_return outcome;
         }
         if (header->end == pos) {

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "tokstress/net/chunked_decoder.hpp"
+#include "tokstress/net/http_limits.hpp"
 #include "tokstress/sse/sse_event_assembler.hpp"
 
 using tokstress::net::ChunkedDecoder;
@@ -172,5 +173,42 @@ TEST(ChunkedDecoder, SseEventsSpanningChunkBoundariesAreAssembledWhole) {
         }
         EXPECT_EQ(decoder.status(), Status::Done);
         EXPECT_EQ(events, expected);
+    }
+}
+
+TEST(ChunkedDecoder, AFramingLineOfMoreThan64KiBIsMalformedAndNeverHeldWhole) {
+    using tokstress::net::kMaxLineBytes;
+    const auto ignore = [](std::string_view) {};
+    for (const std::string_view start : {"5;ext=", "0\r\nX-Trailer: "}) {
+        SCOPED_TRACE(start);
+        ChunkedDecoder decoder;
+        EXPECT_EQ(decoder.feed(start, ignore), Status::NeedMore);
+        const std::string piece(1000, 'x');
+        Status status = Status::NeedMore;
+        while (status == Status::NeedMore) {
+            status = decoder.feed(piece, ignore);
+            ASSERT_LE(decoder.buffered_bytes(), kMaxLineBytes);
+        }
+        EXPECT_EQ(status, Status::Malformed);
+    }
+}
+
+TEST(ChunkedDecoder, ALineOfExactly64KiBBeforeItsLfIsFine) {
+    using tokstress::net::kMaxLineBytes;
+    const auto ignore = [](std::string_view) {};
+    // "1;" and an extension, padded so that the line with its CR is exactly the limit.
+    std::string line = "1;e=";
+    line.append(kMaxLineBytes - line.size() - 1, 'v');
+    line += "\r";
+    ASSERT_EQ(line.size(), kMaxLineBytes);
+    {
+        ChunkedDecoder decoder;
+        EXPECT_EQ(decoder.feed(line + "\na\r\n0\r\n\r\n", ignore), Status::Done);
+    }
+    {
+        ChunkedDecoder decoder;
+        // "01": still a valid size, so only the length can make it malformed.
+        EXPECT_EQ(decoder.feed("0" + line + "\na\r\n0\r\n\r\n", ignore), Status::Malformed)
+            << "one byte more";
     }
 }

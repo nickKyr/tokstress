@@ -5,11 +5,13 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "test_helpers.hpp"
 #include "tokstress/engine/engine.hpp"
 #include "tokstress/net/http1_client.hpp"
+#include "tokstress/net/http_limits.hpp"
 #include "tokstress/report/reporter.hpp"
 
 using namespace tokstress;
@@ -171,6 +173,45 @@ TEST(RequestTimeout, ServerCloseIsStillADisconnect) {
     EXPECT_EQ(exchange({kLength + "abc", "", true}).outcome.error, ErrorKind::MidStreamDisconnect);
     EXPECT_EQ(exchange({"", "", true}).outcome.error, ErrorKind::NoResponse);
     EXPECT_TRUE(exchange({kUnframed + "abc", "", true}).outcome.ok) << "EOF ends an unframed body";
+}
+
+TEST(ResponseLimits, ALineThatNeverEndsIsMalformedNotATimeout) {
+    // 16 KiB every 20 ms, forever: the 64 KiB line limit ends it, not the 5 s request limit. The
+    // error kind says which; the time is only bounded by that limit, slow builds (TSan) included.
+    constexpr auto kLimit = 5s;
+    const std::string drip(std::size_t{16} << 10U, 'x');
+    for (const auto& [name, head] : std::vector<std::pair<std::string, std::string>>{
+             {"status line", "HTTP/1.1 200 "},
+             {"header line", kOk + "X-Long: "},
+             {"chunk-size line", kChunked + "5;ext="},
+             {"trailer", kChunked + "0\r\nX-Trailer: "},
+         }) {
+        SCOPED_TRACE(name);
+        const Result r = exchange({head, drip}, kTtft, kLimit);
+        EXPECT_EQ(to_string(r.outcome.error), "malformed_response") << "not request_timeout";
+        EXPECT_LT(r.elapsed, kLimit);
+    }
+}
+
+TEST(ResponseLimits, TooManyHeadersAreMalformed) {
+    // Each header line is short, but together they pass 64 KiB.
+    std::string headers;
+    for (int i = 0; headers.size() <= net::kMaxHeaderBytes; ++i) {
+        headers += "X-Header-" + std::to_string(i) + ": value\r\n";
+    }
+    const Result r = exchange({kOk + headers + "Content-Length: 2\r\n\r\nok", "", true}, kTtft, 5s);
+    EXPECT_EQ(to_string(r.outcome.error), "malformed_response");
+}
+
+TEST(ResponseLimits, LargeButReasonableHeadersAreFine) {
+    // 32 KiB of headers, one of them a 16 KiB line: well within both limits.
+    std::string headers = "X-Big: " + std::string(std::size_t{16} << 10U, 'b') + "\r\n";
+    for (int i = 0; headers.size() < (std::size_t{32} << 10U); ++i) {
+        headers += "X-Header-" + std::to_string(i) + ": value\r\n";
+    }
+    const Result r = exchange({kOk + headers + "Content-Length: 2\r\n\r\nok", "", true}, kTtft, 5s);
+    EXPECT_TRUE(r.outcome.ok) << to_string(r.outcome.error);
+    EXPECT_EQ(r.outcome.status, 200);
 }
 
 TEST(UnframedBody, IsNotKeptInMemoryAsItArrives) {

@@ -39,6 +39,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`ffffffffffffffff`, which used to wrap the arithmetic and end as a misleading error), no
   longer builds up in memory, and tokens inside a large chunk are now timestamped as they arrive,
   not all at the chunk's end. A chunk size of more than 16 hex digits is a malformed response.
+- A response line (the status line, a header, a chunk-size line or a trailer) of more than
+  64 KiB, or a header section of more than 64 KiB, is a malformed response. A server that never
+  ended a line made the buffer grow until a timeout fired.
 - A response with neither Content-Length nor chunking (its body ends when the server closes the
   connection) no longer keeps its whole body in memory while it streams in.
 - Parsing a read that holds many SSE lines is linear again: the parser searched for `\r` to the

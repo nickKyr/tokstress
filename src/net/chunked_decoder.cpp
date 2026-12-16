@@ -5,6 +5,8 @@
 #include <charconv>
 #include <system_error>
 
+#include "tokstress/net/http_limits.hpp"
+
 namespace tokstress::net {
 
 namespace {
@@ -52,7 +54,12 @@ ChunkedDecoder::Status ChunkedDecoder::feed(std::string_view bytes,
             case State::SizeLine:
             case State::Trailer: {
                 const auto newline = bytes.find('\n');
-                line_.append(bytes.substr(0, newline));
+                const auto piece = bytes.substr(0, newline);
+                if (line_.size() + piece.size() > kMaxLineBytes) {
+                    status_ = Status::Malformed;  // a line that does not end: never held whole
+                    break;
+                }
+                line_.append(piece);
                 if (newline == std::string_view::npos) {
                     return status_;  // the line goes on in the next piece
                 }

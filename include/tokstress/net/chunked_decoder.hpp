@@ -10,8 +10,9 @@ namespace tokstress::net {
 
 /// Decodes an HTTP/1.1 chunked body (RFC 9112 7.1) from bytes fed in any pieces. Chunk data is
 /// passed on as it arrives, never collected: whatever a chunk's size, the decoder holds at most
-/// one unfinished framing line (a chunk-size line or a trailer). Lines end in CRLF or, from lenient
-/// servers, a bare LF. Chunk extensions and trailers are read and ignored.
+/// one unfinished framing line (a chunk-size line or a trailer), of at most `kMaxLineBytes`: a
+/// longer one is malformed. Lines end in CRLF or, from lenient servers, a bare LF. Chunk
+/// extensions and trailers are read and ignored.
 class ChunkedDecoder {
 public:
     /// The most hex digits a chunk size may have: 16 cover any 64-bit size, so the counting down
@@ -30,7 +31,8 @@ public:
 
     [[nodiscard]] Status status() const noexcept { return status_; }
 
-    /// What the decoder holds between calls: an unfinished framing line, never chunk data.
+    /// What the decoder holds between calls: an unfinished framing line, never chunk data, and
+    /// never more than `kMaxLineBytes`.
     [[nodiscard]] std::size_t buffered_bytes() const noexcept { return line_.size(); }
 
 private:
