@@ -6,6 +6,7 @@
 #include <string>
 
 #include "openai_stream.hpp"
+#include "tokstress/config.hpp"
 
 namespace tokstress::backend {
 
@@ -17,8 +18,8 @@ void OpenAiChatAdapter::build_request(const workload::GeneratedRequest& req,
     for (const auto& m : req.messages) {
         messages.push_back({{"role", m.role}, {"content", m.content}});
     }
-    build_openai_request("/chat/completions", std::move(body), req, model, api_key, request_usage,
-                         out);
+    build_openai_request(tokstress::backend_route(tokstress::BackendKind::OpenAiChat),
+                         std::move(body), req, model, api_key, request_usage, out);
 }
 
 StreamEvent OpenAiChatAdapter::parse_event(std::string_view data) const {

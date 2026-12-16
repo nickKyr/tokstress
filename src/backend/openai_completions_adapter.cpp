@@ -6,6 +6,7 @@
 #include <string>
 
 #include "openai_stream.hpp"
+#include "tokstress/config.hpp"
 
 namespace tokstress::backend {
 
@@ -23,7 +24,8 @@ void OpenAiCompletionsAdapter::build_request(const workload::GeneratedRequest& r
     }
     nlohmann::json body;
     body["prompt"] = std::move(prompt);
-    build_openai_request("/completions", std::move(body), req, model, api_key, request_usage, out);
+    build_openai_request(tokstress::backend_route(tokstress::BackendKind::OpenAiCompletions),
+                         std::move(body), req, model, api_key, request_usage, out);
 }
 
 StreamEvent OpenAiCompletionsAdapter::parse_event(std::string_view data) const {

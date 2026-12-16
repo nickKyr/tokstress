@@ -6,6 +6,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- `summary.json` has `redirect_location`: where a redirect (3xx) sent the requests, or `null`.
+  `schema_version` is 8, the one change of layout in this release; `tokstress report` reads 8
+  and every older version.
 - Messages on stderr have three levels, each line starting with its prefix: `tokstress: error:`,
   `tokstress: warning:` and `tokstress: note:`, from `tokstress report` too. Errors that had no
   prefix (`error: ...`, `invalid configuration:`, a bad flag or config file) and notes that had
@@ -39,6 +42,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`ffffffffffffffff`, which used to wrap the arithmetic and end as a misleading error), no
   longer builds up in memory, and tokens inside a large chunk are now timestamped as they arrive,
   not all at the chunk's end. A chunk size of more than 16 hex digits is a malformed response.
+- A redirect (3xx) is an `http_error`. It used to reach the stream code, so every request failed
+  as `empty_response` with no explanation (for example `http://` to an HTTPS-only host). tokstress
+  does not follow redirects; a run that fails on them ends with `hint: the server redirected to
+  <location>`, plus `use --url <url>` when the location ends in the route tokstress appends, on
+  stderr, in the sweep table and on the report page. The location comes from the server: control
+  characters and escape sequences are replaced, credentials masked, and it is cut at 200
+  characters. A 3xx without a `Location` (such as 304) is an `http_error` with no hint.
 - Length and load settings that the standard library cannot use are usage errors: a negative
   `--input-spread`/`--output-spread` (it built a uniform distribution with its ends swapped, or a
   normal one with a negative standard deviation: undefined behaviour), a `--rate` that is NaN or

@@ -3,6 +3,8 @@
 #include <atomic>
 #include <cstddef>
 #include <deque>
+#include <optional>
+#include <string>
 #include <vector>
 
 #include "tokstress/stats/histogram.hpp"
@@ -71,11 +73,22 @@ public:
     }
     [[nodiscard]] const PrepareWaits& prepare_waits() const noexcept { return prepare_waits_; }
 
+    /// A redirect's `Location` (already made printable): the first one is kept, for the hint.
+    void note_redirect(const std::string& location) {
+        if (!redirect_location_ && !location.empty()) {
+            redirect_location_ = location;
+        }
+    }
+    [[nodiscard]] const std::optional<std::string>& redirect_location() const noexcept {
+        return redirect_location_;
+    }
+
 private:
     std::deque<RequestRecord> records_;
     Histogram itl_;
     Histogram schedule_delay_;
     PrepareWaits prepare_waits_;
+    std::optional<std::string> redirect_location_;
 };
 
 }  // namespace tokstress::stats

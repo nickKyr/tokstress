@@ -1,6 +1,7 @@
 #pragma once
 
 #include <asio.hpp>
+#include <cstddef>
 #include <functional>
 #include <optional>
 #include <string>
@@ -21,7 +22,13 @@ struct HttpOutcome {
     std::optional<TimePoint> first_byte_at;  ///< timestamped the instant any byte is read
     std::optional<Duration> retry_after;     ///< `Retry-After` of a 429 or 503
     bool keep_alive = true;                  ///< false if the server asked to close the socket
+    /// A 3xx's `Location`, made safe to print: credentials masked, control characters replaced,
+    /// at most `kMaxLocationChars`. Empty for any other status, or a 3xx without one.
+    std::string location;
 };
+
+/// The most of a redirect's `Location` that is kept, "..." included.
+inline constexpr std::size_t kMaxLocationChars = 200;
 
 /// Called once per raw body chunk (post chunked-decoding), in socket-read-sized pieces - not
 /// per token. SSE assembly, JSON parsing and per-token timestamping all happen in the caller;

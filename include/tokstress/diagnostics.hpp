@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <string>
 #include <string_view>
 
@@ -25,6 +26,27 @@ inline constexpr std::string_view kNotePrefix = "tokstress: note: ";
     }
     std::string out(kErrorPrefix);
     out.append(message).append("\nRun with --help for more information.\n");
+    return out;
+}
+
+/// `text` from a server, made safe to print and bounded: every byte outside printable ASCII
+/// (control characters, so escape sequences too, and anything non-ASCII) becomes '?', and text
+/// longer than `max_chars` is cut to that length, ending in "...".
+[[nodiscard]] inline std::string printable_text(std::string_view text, std::size_t max_chars) {
+    constexpr std::string_view ellipsis = "...";
+    const bool cut = text.size() > max_chars;
+    if (cut) {
+        text = text.substr(0, max_chars > ellipsis.size() ? max_chars - ellipsis.size() : 0);
+    }
+    std::string out;
+    out.reserve(text.size() + ellipsis.size());
+    for (const char c : text) {
+        const auto byte = static_cast<unsigned char>(c);
+        out.push_back(byte >= 0x20 && byte < 0x7f ? c : '?');
+    }
+    if (cut) {
+        out.append(ellipsis.substr(0, max_chars - out.size()));
+    }
     return out;
 }
 

@@ -165,7 +165,7 @@ TEST(ReportCommand, ANewerSummaryIsAClearErrorAndNoPage) {
     const auto r = run_report({dir.string()});
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(r.err.find((dir / "summary.json").string()), std::string::npos) << r.err;
-    EXPECT_NE(r.err.find("schema_version 99, newer than this tokstress reads (7)"),
+    EXPECT_NE(r.err.find("schema_version 99, newer than this tokstress reads (8)"),
               std::string::npos)
         << r.err;
     EXPECT_EQ(r.out, "");

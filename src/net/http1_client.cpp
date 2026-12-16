@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <utility>
 
+#include "tokstress/diagnostics.hpp"
 #include "tokstress/net/chunked_decoder.hpp"
 #include "tokstress/net/http_limits.hpp"
 #include "tokstress/net/retry_after.hpp"
@@ -377,6 +378,10 @@ asio::awaitable<HttpOutcome> Http1Client::send(const HttpRequest& request, const
                 } else if (ci_contains(value, "keep-alive")) {
                     keep_alive_asked = true;
                 }
+            } else if (name == "location" && outcome.status >= 300 && outcome.status < 400) {
+                // From the server: masked and made printable before anyone prints it.
+                outcome.location =
+                    printable_text(redact_url_credentials(std::string(value)), kMaxLocationChars);
             } else if (name == "content-encoding") {
                 content_encoding = ascii_lower(value);
             }
@@ -384,7 +389,9 @@ asio::awaitable<HttpOutcome> Http1Client::send(const HttpRequest& request, const
         pos = header->next;
     }
 
-    if (outcome.status >= 400) {
+    // A redirect is an error too: tokstress does not follow it (a benchmark measures the server it
+    // was pointed at), and its body is no stream.
+    if (outcome.status >= 300) {
         outcome.error = ErrorKind::HttpError;
         outcome.keep_alive = false;
         close();

@@ -40,6 +40,9 @@ struct RunSummary {
     std::string tokstress_version;            ///< the tokstress that ran it
     std::string platform;                     ///< where it ran: "macOS arm64", "Linux x86_64", ...
     std::optional<std::string> abort_reason;  ///< set if the run stopped early on errors
+    /// The `Location` of a redirect the server answered with (one of them, if several), made
+    /// printable; nullopt if there was none, or no 3xx had a `Location`.
+    std::optional<std::string> redirect_location;
 
     Percentiles ttft;
     Percentiles tpot;

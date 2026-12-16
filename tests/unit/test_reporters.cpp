@@ -98,7 +98,7 @@ TEST(JsonSummaryReporter, WritesParseableSummaryJson) {
     EXPECT_EQ(doc["cache_reported"], 9);
     EXPECT_DOUBLE_EQ(doc["mean_cached_prompt_tokens"].get<double>(), 128.0);
     EXPECT_DOUBLE_EQ(doc["cached_prompt_share"].get<double>(), 0.25);
-    EXPECT_EQ(doc["schema_version"], 7) << "bump on every layout change";
+    EXPECT_EQ(doc["schema_version"], 8) << "bump on every layout change";
     EXPECT_TRUE(doc["extra_body"].is_null());
     EXPECT_EQ(doc["seed"], 0);
     EXPECT_EQ(doc["seed_random"], false);
@@ -254,7 +254,7 @@ TEST(JsonSummaryReporter, WritesTheExtraBodyAsAnObjectOrNull) {
         } else {
             EXPECT_EQ(doc["extra_body"]["chat_template_kwargs"]["enable_thinking"], false);
         }
-        EXPECT_EQ(doc["schema_version"], 7);
+        EXPECT_EQ(doc["schema_version"], 8);
         std::filesystem::remove_all(dir);
     }
 }

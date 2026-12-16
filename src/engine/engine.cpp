@@ -369,6 +369,12 @@ stats::RunSummary Engine::run(report::Reporter& reporter) {
     if (control.aborted()) {
         summary.abort_reason = control.abort_reason();
     }
+    for (const auto& worker : workers) {
+        if (const auto& location = worker->recorder().redirect_location()) {
+            summary.redirect_location = location;
+            break;
+        }
+    }
     reporter.on_finish(summary, all_records);
     return summary;
 }

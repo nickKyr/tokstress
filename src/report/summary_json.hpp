@@ -11,7 +11,7 @@
 namespace tokstress::report {
 
 /// The newest `schema_version` of summary.json (written) and sweep.json; bump on every change.
-inline constexpr int kSummarySchemaVersion = 7;
+inline constexpr int kSummarySchemaVersion = 8;
 inline constexpr int kSweepSchemaVersion = 1;
 
 /// Histogram bins as `[[lo_ms, hi_ms, count], ...]`.

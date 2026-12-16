@@ -11,6 +11,7 @@
 #include "test_helpers.hpp"
 #include "tokstress/engine/engine.hpp"
 #include "tokstress/net/http1_client.hpp"
+#include "tokstress/net/http_client.hpp"
 #include "tokstress/net/http_limits.hpp"
 #include "tokstress/report/reporter.hpp"
 
@@ -237,6 +238,43 @@ TEST(Http10, KeepsTheConnectionOnlyWithConnectionKeepAlive) {
         EXPECT_TRUE(r.outcome.ok) << to_string(r.outcome.error);
         EXPECT_EQ(r.outcome.keep_alive, c.keep_alive);
     }
+}
+
+TEST(Redirect, Any3xxIsAnHttpErrorWithItsLocation) {
+    for (const int status : {301, 302, 303, 307, 308}) {
+        SCOPED_TRACE(status);
+        const std::string head = "HTTP/1.1 " + std::to_string(status) +
+                                 " Moved\r\nLocation: https://h/v1/chat/completions\r\n"
+                                 "Content-Length: 0\r\n\r\n";
+        const Result r = exchange({head, ""}, kTtft, 5s);
+        EXPECT_EQ(to_string(r.outcome.error), "http_error");
+        EXPECT_EQ(r.outcome.status, status);
+        EXPECT_EQ(r.outcome.location, "https://h/v1/chat/completions");
+    }
+    // 304 Not Modified has no Location: still an error, with nothing to point to.
+    const Result r = exchange({"HTTP/1.1 304 Not Modified\r\n\r\n", ""}, kTtft, 5s);
+    EXPECT_EQ(to_string(r.outcome.error), "http_error");
+    EXPECT_EQ(r.outcome.status, 304);
+    EXPECT_TRUE(r.outcome.location.empty());
+    // A Location on any other status is not a redirect and is not kept.
+    const Result not_found = exchange(
+        {"HTTP/1.1 404 Not Found\r\nLocation: /x\r\nContent-Length: 0\r\n\r\n", ""}, kTtft, 5s);
+    EXPECT_TRUE(not_found.outcome.location.empty());
+}
+
+TEST(Redirect, TheLocationIsMadePrintableCappedAndMasked) {
+    const auto location_of = [](const std::string& value) {
+        return exchange({"HTTP/1.1 301 Moved\r\nLocation: " + value + "\r\n\r\n", ""}, kTtft, 5s)
+            .outcome.location;
+    };
+    // An escape sequence that would recolour (or worse) the terminal it is printed to.
+    EXPECT_EQ(location_of("https://h/\x1b]0;pwned\x07\x1b[31mred"), "https://h/?]0;pwned??[31mred");
+    // 10 KB: kept to the cap, ending in "...".
+    const std::string kept = location_of("https://h/" + std::string(10'240, 'a'));
+    EXPECT_EQ(kept.size(), net::kMaxLocationChars);
+    EXPECT_TRUE(kept.ends_with("...")) << kept;
+    // Credentials never get as far as a message.
+    EXPECT_EQ(location_of("https://user:s3cret@h/v1"), "https://***@h/v1");
 }
 
 TEST(UnframedBody, IsNotKeptInMemoryAsItArrives) {

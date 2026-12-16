@@ -207,7 +207,7 @@ std::string sweep_conclusion(const SweepResult& result, const RunConfig& base, P
                 } else {
                     fmt::format_to(it, "no knee: no request succeeded at {} {}\n", name, level);
                 }
-                if (const auto hint = not_found_hint(result.steps.back().summary, base.url)) {
+                if (const auto hint = failure_hint(result.steps.back().summary, base)) {
                     fmt::format_to(it, "{}\n", *hint);
                 }
                 break;

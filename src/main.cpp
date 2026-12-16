@@ -111,7 +111,7 @@ struct RunInputs {
         std::cerr << kErrorPrefix << "run aborted: " << *summary.abort_reason << '\n';
     }
     if (summary.abort_reason || all_failed) {
-        if (const auto hint = report::not_found_hint(summary, cfg.url)) {
+        if (const auto hint = report::failure_hint(summary, cfg)) {
             // The hint starts with "hint: " where it stands alone (the sweep table, the page).
             std::string_view text = *hint;
             if (text.starts_with("hint: ")) {

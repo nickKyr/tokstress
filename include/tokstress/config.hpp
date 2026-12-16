@@ -41,6 +41,17 @@ enum class TokensFrom { UsageWithFallback, UsageStrict };
     return "unknown";
 }
 
+/// The route the backend appends to `--url`, e.g. "/chat/completions".
+[[nodiscard]] constexpr std::string_view backend_route(BackendKind backend) noexcept {
+    switch (backend) {
+        case BackendKind::OpenAiChat:
+            return "/chat/completions";
+        case BackendKind::OpenAiCompletions:
+            return "/completions";
+    }
+    return "";
+}
+
 /// A length distribution for synthetic input/output token counts.
 struct LengthDistribution {
     LengthDistKind kind = LengthDistKind::Fixed;

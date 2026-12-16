@@ -984,3 +984,45 @@ TEST(CliSubprocess, APasswordInTheUrlIsNeverPrintedOrWritten) {
     }
     std::filesystem::remove_all(dir);
 }
+
+TEST(CliSubprocess, ARedirectingServerGetsTheRedirectHintEverywhere) {
+    tokstress::mock::MockConfig mock_cfg;
+    mock_cfg.raw_response =
+        "HTTP/1.1 301 Moved Permanently\r\n"
+        "Location: https://api.example.invalid/v1/chat/completions\r\n"
+        "Content-Length: 0\r\n\r\n";
+    tokstress::mock::MockServer server(mock_cfg);
+    server.start();
+    const auto dir = std::filesystem::temp_directory_path() /
+                     ("tokstress_cli_redirect_" + std::to_string(::getpid()));
+    std::filesystem::remove_all(dir);
+    const std::string log = temp_log_path();
+    const std::string hint =
+        "the server redirected to https://api.example.invalid/v1/chat/completions: use --url "
+        "https://api.example.invalid/v1";
+
+    // The run: every request an http_error, and the hint on stderr.
+    EXPECT_EQ(run_cli("--url " + server.base_url() +
+                          "/v1 --model m --concurrency 2 --no-progress --duration 300ms "
+                          "--output-dir " +
+                          dir.string(),
+                      log),
+              1);
+    const std::string output = read_file(log);
+    EXPECT_NE(output.find("http_error"), std::string::npos) << output;
+    EXPECT_EQ(output.find("empty_response"), std::string::npos) << output;
+    EXPECT_NE(output.find("tokstress: note: " + hint), std::string::npos) << output;
+
+    // summary.json keeps the location, in schema 8.
+    const auto summary = nlohmann::json::parse(read_file(dir / "summary.json"));
+    EXPECT_EQ(summary["schema_version"], 8);
+    EXPECT_EQ(summary["redirect_location"], "https://api.example.invalid/v1/chat/completions");
+
+    // `tokstress report` builds the page again from it, hint included.
+    std::filesystem::remove(dir / "report.html");
+    EXPECT_EQ(run_cli("report " + dir.string(), log), 0) << read_file(log);
+    EXPECT_NE(read_file(dir / "report.html").find(hint), std::string::npos);
+
+    std::filesystem::remove_all(dir);
+    std::filesystem::remove(log);
+}

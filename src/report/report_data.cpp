@@ -326,7 +326,7 @@ private:
     for (const auto& notice : summary_notices(summary, platform)) {
         add(notice.level == SummaryNotice::Level::Warning ? "warning" : "note", notice.text);
     }
-    if (const auto hint = not_found_hint(summary, config.url)) {
+    if (const auto hint = failure_hint(summary, config)) {
         add("note", *hint);
     }
     // Not a warning about the data: about the server, but easy to miss in a tile. The same

@@ -17,6 +17,7 @@
 #include "summary_json.hpp"
 #include "tokstress/cli.hpp"
 #include "tokstress/diagnostics.hpp"
+#include "tokstress/net/http_client.hpp"
 #include "tokstress/report/html_page.hpp"
 #include "tokstress/report/html_reporter.hpp"
 
@@ -294,6 +295,11 @@ stats::RunSummary summary_from_json(const nlohmann::json& doc) {
         s.seed_random = doc.value("seed_random", false);
         if (doc.contains("abort_reason") && doc.at("abort_reason").is_string()) {
             s.abort_reason = doc.at("abort_reason").get<std::string>();
+        }
+        // Schema 8. Made printable again: the file may not come from this tokstress.
+        if (doc.contains("redirect_location") && doc.at("redirect_location").is_string()) {
+            s.redirect_location = printable_text(doc.at("redirect_location").get<std::string>(),
+                                                 net::kMaxLocationChars);
         }
         s.requests_per_s = doc.value("successful_requests_per_s", 0.0);
         s.attempted_per_s = doc.value("attempted_requests_per_s", 0.0);

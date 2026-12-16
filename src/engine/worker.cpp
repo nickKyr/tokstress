@@ -500,6 +500,7 @@ void Worker::finish_record(const Connection& connection, const net::HttpOutcome&
     }
     rec.http_status = static_cast<std::uint16_t>(outcome.status);
     rec.error = classify_response(outcome, stream, rec);
+    recorder_.note_redirect(outcome.location);
     if (rec.error == ErrorKind::None && !rec.warmup) {
         for (const Duration gap : stream.itl_gaps) {
             recorder_.record_itl(gap);

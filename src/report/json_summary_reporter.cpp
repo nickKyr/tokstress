@@ -70,6 +70,8 @@ nlohmann::json summary_json(const stats::RunSummary& summary, std::string_view e
         {"retries", summary.retries},
         {"abort_reason",
          summary.abort_reason ? nlohmann::json(*summary.abort_reason) : nlohmann::json(nullptr)},
+        {"redirect_location", summary.redirect_location ? nlohmann::json(*summary.redirect_location)
+                                                        : nlohmann::json(nullptr)},
         {"successful_requests_per_s", summary.requests_per_s},
         {"attempted_requests_per_s", summary.attempted_per_s},
         {"output_tokens_per_s", summary.output_tokens_per_s},
