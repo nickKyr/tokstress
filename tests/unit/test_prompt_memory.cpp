@@ -311,3 +311,30 @@ TEST(PromptLimitFromConfig, WhatToLowerFollowsThePrefixAndTheDataset) {
               "lower --rate or --request-timeout (which ends slow requests sooner), or use a "
               "dataset with shorter prompts");
 }
+
+TEST(FormatMemory, TheLargestUnitThatKeepsTheValueAtOneOrMore) {
+    EXPECT_EQ(engine::format_memory(0), "0 bytes");
+    EXPECT_EQ(engine::format_memory(1023), "1023 bytes");
+    EXPECT_EQ(engine::format_memory(1024), "1.0 KiB");
+    EXPECT_EQ(engine::format_memory(200'000), "195.3 KiB");
+    EXPECT_EQ(engine::format_memory(std::uint64_t{1} << 20U), "1.0 MiB");
+    EXPECT_EQ(engine::format_memory(kGiB / 2), "512.0 MiB");
+    EXPECT_EQ(engine::format_memory(kGiB), "1.0 GiB");
+    EXPECT_EQ(engine::format_memory(kGiB - 1), "1.0 GiB") << "not 1024.0 MiB";
+    EXPECT_EQ(engine::format_memory(16 * kGiB), "16.0 GiB");
+    EXPECT_EQ(engine::format_memory(std::uint64_t{3} << 40U), "3.0 TiB");
+    EXPECT_EQ(engine::format_memory(std::numeric_limits<std::uint64_t>::max()), "16777216.0 TiB");
+}
+
+TEST(PromptLimitReason, SmallLimitsAreNotShownAsZeroGiB) {
+    engine::PromptLimit limit;
+    limit.bytes = 1'000'000;
+    limit.available = 2'000'000;
+    limit.certain = 0;
+    limit.load = "--rate 100";
+    limit.lower = "lower --rate";
+    EXPECT_EQ(engine::prompt_limit_reason(limit, 25, 1'050'000),
+              "25 requests in flight held 1.0 MiB of prompts, above the 976.6 KiB limit (half of "
+              "the 1.9 MiB available, less 0 bytes for the prompts the run holds anyway): the "
+              "server fell behind --rate 100; lower --rate");
+}

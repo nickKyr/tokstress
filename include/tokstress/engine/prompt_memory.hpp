@@ -24,6 +24,10 @@ struct PromptMemory {
     [[nodiscard]] std::uint64_t total() const noexcept;
 };
 
+/// `bytes` for a message, in the largest unit that keeps it at 1 or more, with one decimal:
+/// "512 bytes", "4.0 KiB", "195.3 MiB", "7.6 GiB". Never "0.0 GiB" for a small limit.
+[[nodiscard]] std::string format_memory(std::uint64_t bytes);
+
 /// The longest request body the run sends, in bytes: ~4 characters per token of the input's upper
 /// end (within its bounds), plus the shared prefix with --prefix-groups, plus room for the JSON.
 [[nodiscard]] std::uint64_t longest_body_bytes(const RunConfig& config);

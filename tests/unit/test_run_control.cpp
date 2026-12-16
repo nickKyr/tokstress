@@ -194,10 +194,11 @@ TEST(RunControlPromptLimit, TheReasonNamesTheRequestsTheBytesAndThatTheServerFel
         control.add_prompt(std::uint64_t{2} << 30U, kT0);
     }
     ASSERT_TRUE(control.aborted());
-    EXPECT_EQ(control.abort_reason(),
-              "4 requests in flight held 8.0 GiB of prompts, above the 7.0 GiB limit (half of the "
-              "16.0 GiB available, less 0.5 GiB for the prompts the run holds anyway): the server "
-              "fell behind --rate 50; lower --rate");
+    EXPECT_EQ(
+        control.abort_reason(),
+        "4 requests in flight held 8.0 GiB of prompts, above the 7.0 GiB limit (half of the "
+        "16.0 GiB available, less 512.0 MiB for the prompts the run holds anyway): the server "
+        "fell behind --rate 50; lower --rate");
 }
 
 TEST(RunControlPromptLimit, TheFirstCauseWins) {

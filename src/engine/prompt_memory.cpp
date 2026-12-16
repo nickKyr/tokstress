@@ -3,6 +3,7 @@
 #include <fmt/format.h>
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -68,10 +69,6 @@ constexpr std::uint64_t kNoCgroupLimit = std::uint64_t{1} << 60U;
     return load;
 }
 
-[[nodiscard]] std::string gib(std::uint64_t bytes) {
-    return fmt::format("{:.1f} GiB", static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
-}
-
 [[nodiscard]] int percent(std::uint64_t part, std::uint64_t whole) {
     return static_cast<int>(
         std::lround(100.0 * static_cast<double>(part) / static_cast<double>(whole)));
@@ -119,6 +116,21 @@ constexpr std::uint64_t kNoCgroupLimit = std::uint64_t{1} << 60U;
 }
 
 }  // namespace
+
+std::string format_memory(std::uint64_t bytes) {
+    if (bytes < 1024) {
+        return fmt::format("{} bytes", bytes);
+    }
+    static constexpr std::array<const char*, 4> kUnits{"KiB", "MiB", "GiB", "TiB"};
+    double value = static_cast<double>(bytes) / 1024.0;
+    std::size_t unit = 0;
+    // Up a unit where one decimal would round to 1024.0: "1.0 GiB", never "1024.0 MiB".
+    while (value >= 1023.95 && unit + 1 < kUnits.size()) {
+        value /= 1024.0;
+        ++unit;
+    }
+    return fmt::format("{:.1f} {}", value, kUnits.at(unit));
+}
 
 std::uint64_t PromptMemory::total() const noexcept {
     return add(certain, estimated);
@@ -248,7 +260,8 @@ MemoryCheck check_prompt_memory(const RunConfig& config, const PromptMemory& mem
         return {MemoryVerdict::Error,
                 fmt::format("prompts would need at least about {} of memory, {}% of the {} "
                             "available: {}",
-                            gib(memory.certain), percent(memory.certain, available), gib(available),
+                            format_memory(memory.certain), percent(memory.certain, available),
+                            format_memory(available),
                             what_to_lower(config, config.mode == LoadMode::ClosedLoop))};
     }
     const std::uint64_t total = memory.total();
@@ -258,12 +271,13 @@ MemoryCheck check_prompt_memory(const RunConfig& config, const PromptMemory& mem
                     fmt::format("prompts may need about {} of memory, {}% of the {} available "
                                 "(an estimate: it counts --rate x min(--request-timeout, 60 s) "
                                 "requests in flight); to reduce it, {}",
-                                gib(total), percent(total, available), gib(available),
-                                what_to_lower(config, true))};
+                                format_memory(total), percent(total, available),
+                                format_memory(available), what_to_lower(config, true))};
         }
-        return {MemoryVerdict::Warning,
-                fmt::format("prompts will need about {} of memory, {}% of the {} available",
-                            gib(total), percent(total, available), gib(available))};
+        return {
+            MemoryVerdict::Warning,
+            fmt::format("prompts will need about {} of memory, {}% of the {} available",
+                        format_memory(total), percent(total, available), format_memory(available))};
     }
     return {};
 }
@@ -276,7 +290,7 @@ MemoryCheck check_dataset_file(std::string_view path, std::uint64_t bytes,
     return {
         MemoryVerdict::Error,
         fmt::format("--dataset {} is {}, more than half of the {} available: use a smaller file",
-                    path, gib(bytes), gib(*physical))};
+                    path, format_memory(bytes), format_memory(*physical))};
 }
 
 PromptLimit make_prompt_limit(const RunConfig& config, const PromptMemory& memory,
@@ -311,8 +325,8 @@ std::string prompt_limit_reason(const PromptLimit& limit, std::uint64_t requests
     return fmt::format(
         "{} requests in flight held {} of prompts, above the {} limit (half of the {} available, "
         "less {} for the prompts the run holds anyway): the server fell behind {}; {}",
-        requests, gib(bytes), gib(limit.bytes), gib(limit.available), gib(limit.certain),
-        limit.load, limit.lower);
+        requests, format_memory(bytes), format_memory(limit.bytes), format_memory(limit.available),
+        format_memory(limit.certain), limit.load, limit.lower);
 }
 
 }  // namespace tokstress::engine
