@@ -88,6 +88,48 @@ TEST(RequestPreparer, BuffersAtMostSomeMegabytesButAlwaysOneRequest) {
     EXPECT_GE(f.preparer.pop().http.body.size(), RequestPreparer::kMaxBufferedBytes);
 }
 
+TEST(RequestPreparer, BufferIsFullAtItsDepthOrItsByteLimitButNeverEmpty) {
+    constexpr auto kLimit = RequestPreparer::kMaxBufferedBytes;
+    EXPECT_FALSE(RequestPreparer::buffer_full(3, 100, 4));
+    EXPECT_TRUE(RequestPreparer::buffer_full(4, 100, 4)) << "at its depth";
+    EXPECT_FALSE(RequestPreparer::buffer_full(3, kLimit - 1, 100));
+    EXPECT_TRUE(RequestPreparer::buffer_full(3, kLimit, 100)) << "at the byte limit";
+    EXPECT_TRUE(RequestPreparer::buffer_full(1, 3 * kLimit, 100)) << "one huge request";
+    EXPECT_FALSE(RequestPreparer::buffer_full(0, kLimit, 100)) << "always at least one";
+}
+
+TEST(RequestPreparer, LargeRequestsStopAtTheByteLimitAndRefillBelowIt) {
+    // Each body is just over a third of the limit: three fill the buffer, two do not.
+    class LargeWorkload final : public workload::WorkloadSource {
+    public:
+        explicit LargeWorkload(std::atomic<int>& calls) : calls_(calls) {}
+        workload::GeneratedRequest next(std::uint64_t /*seq*/) override {
+            ++calls_;
+            workload::GeneratedRequest req;
+            req.messages.push_back(
+                {"user", std::string(RequestPreparer::kMaxBufferedBytes / 3, 'x')});
+            return req;
+        }
+        [[nodiscard]] bool is_deterministic() const override { return true; }
+
+    private:
+        std::atomic<int>& calls_;
+    };
+    std::atomic<int> calls{0};
+    std::atomic<std::uint64_t> next_seq{0};
+    const backend::OpenAiChatAdapter backend;
+    const RunConfig config;
+    RequestPreparer preparer(std::make_unique<LargeWorkload>(calls), backend, config, next_seq,
+                             100);
+    preparer.start();
+    // Full only once the third is in; it prepares the next only once it is no longer full.
+    preparer.wait_full();
+    EXPECT_EQ(calls, 3);
+    (void)preparer.pop();
+    preparer.wait_full();
+    EXPECT_EQ(calls, 4);
+}
+
 TEST(RequestPreparer, SaysHowLongPopWaitedAndZeroIfARequestWasReady) {
     class SlowWorkload final : public workload::WorkloadSource {
     public:

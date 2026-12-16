@@ -111,6 +111,10 @@ void prewarm(const std::vector<std::unique_ptr<Worker>>& workers, const std::str
 
 }  // namespace
 
+Engine::Engine(RunConfig config, WorkloadFactory workload) : Engine(std::move(config)) {
+    workload_ = std::move(workload);
+}
+
 Engine::Engine(RunConfig config) : config_(std::move(config)) {
     resolve_seed(config_);
     if (!config_.extra_body.empty()) {
@@ -256,7 +260,8 @@ stats::RunSummary Engine::run(report::Reporter& reporter) {
     workers.reserve(num_workers);
     for (unsigned i = 0; i < num_workers; ++i) {
         workers.push_back(std::make_unique<Worker>(
-            static_cast<std::uint16_t>(i), shared, make_workload(config_, jsonl_rows, i),
+            static_cast<std::uint16_t>(i), shared,
+            workload_ ? workload_(i) : make_workload(config_, jsonl_rows, i),
             make_arrival(config_, i, num_workers), endpoint, 256, live_counters[i],
             share(config_.concurrency, i), share(config_.max_connections, i),
             net::ConnectLimiter::share(connect_concurrency, i, num_workers), addresses));

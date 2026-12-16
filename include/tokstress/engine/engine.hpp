@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -47,7 +48,13 @@ public:
 /// `tokstress::validate()`.
 class Engine {
 public:
+    /// Makes worker `worker_id`'s workload, in place of the one `config` describes.
+    using WorkloadFactory =
+        std::function<std::unique_ptr<workload::WorkloadSource>(unsigned worker_id)>;
+
     explicit Engine(RunConfig config);
+    /// For tests: every worker's workload comes from `workload` (an empty one means the config's).
+    Engine(RunConfig config, WorkloadFactory workload);
 
     /// Throws `StartupError` if the host cannot be resolved, or if pre-warm is enabled and opens no
     /// connection on any worker. A run cut short by `abort_after` still returns (and reports) its
@@ -61,6 +68,7 @@ private:
     [[nodiscard]] unsigned resolve_workers() const;
 
     RunConfig config_;
+    WorkloadFactory workload_;  ///< empty: the workload `config_` describes
     std::unique_ptr<backend::BackendAdapter> backend_;
 };
 

@@ -1,18 +1,25 @@
 #include <gtest/gtest.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <memory>
+#include <nlohmann/json.hpp>
+#include <string>
 #include <thread>
 
 #include "test_helpers.hpp"
 #include "tokstress/arrival/arrival_process.hpp"
 #include "tokstress/backend/openai_chat_adapter.hpp"
 #include "tokstress/engine/engine.hpp"
+#include "tokstress/engine/request_preparer.hpp"
 #include "tokstress/engine/run_control.hpp"
 #include "tokstress/engine/worker.hpp"
+#include "tokstress/report/json_summary_reporter.hpp"
 #include "tokstress/report/reporter.hpp"
 
 // A worker whose requests are not prepared in time waits for them on its event loop, which delays
@@ -36,6 +43,30 @@ public:
     [[nodiscard]] bool is_deterministic() const override { return true; }
 
     static constexpr auto kDelay = 20ms;
+};
+
+/// Its first four requests are so large that together they fill the preparer's buffer
+/// (`kMaxBufferedBytes`), and are ready at once; every later one takes `kDelay`. So when the eight
+/// closed-loop slots start together, slots 5-8 find nothing ready and wait in pop(): starting
+/// eight slots takes far less than `kDelay`, on any machine, sanitizers included.
+class BigThenSlowWorkload final : public workload::WorkloadSource {
+public:
+    workload::GeneratedRequest next(std::uint64_t seq) override {
+        workload::GeneratedRequest req;
+        req.max_output_tokens = 1;
+        if (seq < kBig) {
+            req.messages.push_back(
+                {"user", std::string(engine::RequestPreparer::kMaxBufferedBytes / kBig, 'x')});
+            return req;
+        }
+        std::this_thread::sleep_for(kDelay);
+        req.messages.push_back({"user", "hello"});
+        return req;
+    }
+    [[nodiscard]] bool is_deterministic() const override { return true; }
+
+    static constexpr std::uint64_t kBig = 4;
+    static constexpr auto kDelay = 200ms;
 };
 
 }  // namespace
@@ -84,21 +115,36 @@ TEST(PrepareWaitsIntegration, TheEngineReportsThem) {
     mock::MockServer server(mock::MockConfig{});
     server.start();
 
-    // All streams start at once, but only a few prompts of this size (4 MB) fit in the 16 MiB kept
-    // ready, so the others wait for theirs.
     RunConfig cfg = test::config_for(server);
     cfg.workers = 1;
     cfg.concurrency = 8;
-    cfg.duration = 200ms;
-    cfg.input_len.mean = 1'000'000;
-    cfg.input_len.max_tokens = 1'000'000;
-    report::Reporter reporter;
-    const auto summary = engine::Engine(cfg).run(reporter);
+    cfg.duration = 2s;
+    cfg.output_dir = (std::filesystem::temp_directory_path() /
+                      ("tokstress_prepare_waits_" + std::to_string(::getpid())))
+                         .string();
+    report::JsonSummaryReporter reporter;
+    const auto summary = engine::Engine(cfg, [](unsigned /*worker*/) {
+                             return std::make_unique<BigThenSlowWorkload>();
+                         }).run(reporter);
 
-    EXPECT_GE(summary.prepare_waits.count, 1U);
-    EXPECT_GT(summary.prepare_waits.longest, Duration::zero());
+    // Slots 5-8 each waited for a request prepared after the run started; and more after them.
+    EXPECT_GE(summary.prepare_waits.count, 4U);
+    EXPECT_GT(summary.prepare_waits.longest, Duration(BigThenSlowWorkload::kDelay) / 2);
+    EXPECT_GE(summary.prepare_waits.total, summary.prepare_waits.longest);
     EXPECT_DOUBLE_EQ(summary.worst_worker_blocked_share,
                      std::chrono::duration<double>(summary.prepare_waits.total).count() /
-                         std::chrono::duration<double>(cfg.duration).count())
+                         std::chrono::duration<double>(summary.window).count())
         << "there is one worker";
+
+    // And summary.json says the same.
+    std::ifstream file(std::filesystem::path(cfg.output_dir) / "summary.json");
+    ASSERT_TRUE(file.is_open());
+    const auto json = nlohmann::json::parse(file);
+    const auto& waits = json.at("prepare_waits");
+    EXPECT_EQ(waits.at("count").get<std::uint64_t>(), summary.prepare_waits.count);
+    EXPECT_DOUBLE_EQ(waits.at("longest_ms").get<double>(),
+                     tokstress::to_millis(summary.prepare_waits.longest));
+    EXPECT_DOUBLE_EQ(waits.at("worst_worker_blocked_share").get<double>(),
+                     summary.worst_worker_blocked_share);
+    std::filesystem::remove_all(cfg.output_dir);
 }

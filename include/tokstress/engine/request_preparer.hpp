@@ -48,6 +48,13 @@ public:
     RequestPreparer(RequestPreparer&&) = delete;
     RequestPreparer& operator=(RequestPreparer&&) = delete;
 
+    /// Whether a buffer of `queued` requests with `bytes` of bodies is full: at `depth` requests,
+    /// or at `kMaxBufferedBytes` once it holds at least one (so a huge request is still prepared).
+    [[nodiscard]] static constexpr bool buffer_full(std::size_t queued, std::size_t bytes,
+                                                    std::size_t depth) noexcept {
+        return queued >= depth || (queued > 0 && bytes >= kMaxBufferedBytes);
+    }
+
     /// Starts the thread; call once, before the first `pop()`.
     void start();
     /// Blocks until the buffer is full.

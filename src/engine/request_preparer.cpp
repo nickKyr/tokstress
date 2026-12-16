@@ -57,7 +57,7 @@ PreparedRequest RequestPreparer::pop() {
 }
 
 bool RequestPreparer::full() const {
-    return queue_.size() >= depth_ || (!queue_.empty() && buffered_bytes_ >= kMaxBufferedBytes);
+    return buffer_full(queue_.size(), buffered_bytes_, depth_);
 }
 
 void RequestPreparer::run() {
