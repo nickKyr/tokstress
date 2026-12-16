@@ -25,6 +25,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   as before.
 - A chunk size too large for the client (more than 64 bits) is a malformed response; it used to
   wrap around and end the response early.
+- A response with neither Content-Length nor chunking (its body ends when the server closes the
+  connection) no longer keeps its whole body in memory while it streams in.
 - Any unexpected error ends in `error: ...` and exit code 1, never an abort; so does a mock server
   whose port is in use.
 - A length above 16,777,216 tokens is a usage error (exit code 2): `--input-mean`,

@@ -1,7 +1,10 @@
 #include <gtest/gtest.h>
 
 #include <asio.hpp>
+#include <cstddef>
+#include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "test_helpers.hpp"
@@ -168,6 +171,53 @@ TEST(RequestTimeout, ServerCloseIsStillADisconnect) {
     EXPECT_EQ(exchange({kLength + "abc", "", true}).outcome.error, ErrorKind::MidStreamDisconnect);
     EXPECT_EQ(exchange({"", "", true}).outcome.error, ErrorKind::NoResponse);
     EXPECT_TRUE(exchange({kUnframed + "abc", "", true}).outcome.ok) << "EOF ends an unframed body";
+}
+
+TEST(UnframedBody, IsNotKeptInMemoryAsItArrives) {
+    // A body with neither Content-Length nor chunking ends at EOF. What has been delivered must
+    // not stay in the read buffer: if it did, each piece would sit further into a growing buffer,
+    // at a new address every time. Reused, the buffer hands them out from a few addresses.
+    constexpr std::size_t kBody = std::size_t{8} << 20U;
+    const Script script{kUnframed + std::string(kBody, 'x'), "", true};
+    asio::io_context io;
+    asio::ip::tcp::acceptor acceptor(io,
+                                     asio::ip::tcp::endpoint(asio::ip::address_v4::loopback(), 0));
+    net::Endpoint endpoint;
+    endpoint.host = "127.0.0.1";
+    endpoint.port = std::to_string(acceptor.local_endpoint().port());
+    net::Http1Client client(io.get_executor(), endpoint, nullptr);
+
+    net::HttpOutcome outcome;
+    std::size_t received = 0;
+    std::size_t pieces = 0;
+    std::set<const char*> addresses;
+    asio::co_spawn(io, serve(acceptor, script), asio::detached);
+    asio::co_spawn(
+        io,
+        [&]() -> asio::awaitable<void> {
+            co_await client.ensure_connected(1s);
+            net::HttpRequest request;
+            request.target = "/x";
+            const auto started = tokstress::now();
+            const net::SendDeadlines deadlines{started + 10s, started + 10s, started + 10s};
+            outcome = co_await client.send(
+                request,
+                [&](std::string_view piece) {
+                    received += piece.size();
+                    ++pieces;
+                    addresses.insert(piece.data());
+                    return false;
+                },
+                deadlines, nullptr);
+            io.stop();
+        },
+        asio::detached);
+    io.run_for(10s);
+
+    EXPECT_TRUE(outcome.ok) << to_string(outcome.error);
+    EXPECT_EQ(received, kBody);
+    ASSERT_GT(pieces, 10U) << "the body must arrive in many reads for this test to mean anything";
+    EXPECT_LE(addresses.size(), 3U) << "in " << pieces << " pieces";
 }
 
 TEST(RequestTimeout, PassedDeadlineSendsNothingAndKeepsTheConnection) {

@@ -497,7 +497,9 @@ asio::awaitable<HttpOutcome> Http1Client::send(const HttpRequest& request, const
                 break;  // EOF marks the end of the body
             }
             deliver(std::string_view(buf).substr(pos));
-            pos = buf.size();
+            // All delivered: keep none of it, or the whole body would build up in `buf`.
+            buf.clear();
+            pos = 0;
         }
     }
 
